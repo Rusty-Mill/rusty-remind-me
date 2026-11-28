@@ -10,7 +10,7 @@ use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog}
 use remind_me_core::db::imports::ImportLedger;
 use remind_me_core::db::memories::{Memories, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_backfill::{plan, plan_with};
+use remind_me_core::dialog_backfill::{plan, Snapshot};
 use remind_me_core::dialog_exports::{ExportFiles, Exports, Limits};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
@@ -493,7 +493,9 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         let files = ExportFiles::read(dir, Limits::DEFAULT)?;
         let store = db.store();
         let exports = Exports::matched(&store, files)?;
-        plan_with(&store, Some(&exports))
+        let snapshot = Snapshot::take(&store, Some(exports))?;
+        let splits = snapshot.split();
+        snapshot.finish(&store, &splits)
     };
     let report = scan(&exports).unwrap();
 

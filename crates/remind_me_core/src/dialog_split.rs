@@ -97,26 +97,48 @@ pub(crate) enum FileOutcome {
     },
 }
 
-/// Split every imported file behind `rows`, reading archives from `store`
-/// and, for a file with no archive, its original export from `exports`.
+/// The bytes each imported file behind a set of rows is split by: its
+/// archive, else its supplied export, else none. Gathered under the store;
+/// [`split`] then needs no store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources(BTreeMap<String, Option<Vec<u8>>>);
+
+/// Gather the [`Sources`] of every imported file behind `rows`: archived
+/// bytes from `store`, and for a file with no archive, its original export
+/// taken out of `exports` (an archive wins).
 ///
 /// # Errors
 ///
-/// [`StoreError`] if an archive row, blob or export file cannot be read.
-pub fn resolve(store: &Store<'_>, rows: &[Memory], exports: Option<&Exports>) -> Result<Splits> {
-    let mut splits = Splits::default();
-    for (import_id, members) in by_import(rows) {
+/// [`StoreError`] if an archive row or blob cannot be read.
+pub fn sources(
+    store: &Store<'_>,
+    rows: &[Memory],
+    mut exports: Option<&mut Exports>,
+) -> Result<Sources> {
+    let mut out = BTreeMap::new();
+    for import_id in by_import(rows).into_keys() {
         let archived = archived_bytes(store, &import_id)
             .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
-        let bytes = match (archived, exports) {
+        let bytes = match (archived, exports.as_deref_mut()) {
             (Some(bytes), _) => Some(bytes),
-            (None, Some(exports)) => exports.bytes(&import_id).map(<[u8]>::to_vec),
+            (None, Some(exports)) => exports.take(&import_id),
             (None, None) => None,
         };
-        let outcome = split_file(&import_id, bytes.as_deref(), &members, MAX_SPANS);
+        out.insert(import_id, bytes);
+    }
+    Ok(Sources(out))
+}
+
+/// Split every imported file behind `rows` by its `sources`. Pure: parsing
+/// and matching need no store, so they run outside the database lock.
+pub fn split(rows: &[Memory], sources: &Sources) -> Splits {
+    let mut splits = Splits::default();
+    for (import_id, members) in by_import(rows) {
+        let bytes = sources.0.get(&import_id).and_then(Option::as_deref);
+        let outcome = split_file(&import_id, bytes, &members, MAX_SPANS);
         fold(&mut splits, &import_id, members.len() as u64, outcome);
     }
-    Ok(splits)
+    splits
 }
 
 /// Rows with no `capture_id` whose generated id would come from their file,

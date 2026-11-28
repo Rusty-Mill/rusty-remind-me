@@ -192,9 +192,9 @@ impl Exports {
         Ok(exports)
     }
 
-    /// The bytes of the export that produced `import_id`, as hashed.
-    pub fn bytes(&self, import_id: &str) -> Option<&[u8]> {
-        self.by_import.get(import_id).map(Vec::as_slice)
+    /// Take the bytes of the export that produced `import_id`, as hashed.
+    pub fn take(&mut self, import_id: &str) -> Option<Vec<u8>> {
+        self.by_import.remove(import_id)
     }
 }
 

@@ -573,17 +573,30 @@ fn to_value<T: Serialize>(result: crate::db::Result<T>) -> Result<Value, String>
 const EXPORT_SCAN_BUSY: &str =
     "dialogs backfill: another export-folder scan is running; retry when it ends";
 
-/// The backfill dry run against original exports: the folder is read and
-/// hashed (bounded) before the store lock is taken, one scan at a time in
-/// the daemon (D154).
+/// The backfill dry run against original exports, one scan at a time in
+/// the daemon (D154). The database lock is held only to read: the folder
+/// is read and hashed before it, the split runs between two short holds.
 fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
+    backfill_phased(db, dir, || {})
+}
+
+/// [`backfill_with_exports`], calling `between` while the split runs with
+/// no lock held: the seam a test pauses at.
+fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<Value, String> {
+    use crate::dialog_backfill::Snapshot;
     use crate::dialog_exports::{ExportFiles, Exports, Limits, ScanSlot};
     let _slot = ScanSlot::try_take().ok_or(EXPORT_SCAN_BUSY)?;
     let files = ExportFiles::read(dir, Limits::DEFAULT).map_err(|e| e.to_string())?;
-    let store = db.store();
-    let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
-    let report =
-        crate::dialog_backfill::plan_with(&store, Some(&exports)).map_err(|e| e.to_string())?;
+    let snapshot = {
+        let store = db.store();
+        let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
+        Snapshot::take(&store, Some(exports)).map_err(|e| e.to_string())?
+    };
+    between();
+    let splits = snapshot.split();
+    let report = snapshot
+        .finish(&db.store(), &splits)
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
@@ -624,6 +637,23 @@ mod tests {
         assert!(execute_on(&db, &op(dir.clone()))
             .into_result::<Value>()
             .is_ok());
+
+        // Paused between the reads, another request still takes the store:
+        // the split runs with no lock held. One test, as the scan slot is
+        // process-wide.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let phased = std::thread::scope(|scope| {
+            backfill_phased(&db, &dir, || {
+                scope.spawn(|| {
+                    let store = db.store();
+                    let _ = crate::db::memories::Memories::new(&store).get_live("nope");
+                    tx.send(()).unwrap();
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("a store read completed during the split");
+            })
+        });
+        assert!(phased.is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -22,7 +22,7 @@ use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
     as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
-use crate::dialog_split::{resolve, FallbackCount, Residual, SplitCount, Splits};
+use crate::dialog_split::{sources, split, FallbackCount, Residual, Sources, SplitCount, Splits};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -95,42 +95,80 @@ impl Report {
 ///
 /// [`crate::db::StoreError`] if either store cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
-    plan_with(store, None)
+    let snapshot = Snapshot::take(store, None)?;
+    let splits = snapshot.split();
+    snapshot.finish(store, &splits)
 }
 
-/// [`plan`], also splitting files with no archive by the original exports
-/// matched in `exports` (D154).
-///
-/// # Errors
-///
-/// [`crate::db::StoreError`] if either store cannot be read.
-pub fn plan_with(store: &Store<'_>, exports: Option<&Exports>) -> Result<Report> {
-    let memories = Memories::new(store);
-    let rows = memories.exportable(false, Some(DIALOG_CATEGORY), &[])?;
-    let mut report = Report {
-        live: rows.len() as u64,
-        sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
-        ..Report::default()
-    };
-    report.export_dir = exports.map(|e| e.count.clone());
-    let splits = resolve(store, &rows, exports)?;
-    count_minted(&rows, &splits, &mut report);
-    report.conversation_split = splits.split.clone();
-    report.conversation_fallback = splits.fallback.clone();
-    report.residual_rows = splits.residual.clone();
-    let mut movable: HashMap<String, Memory> =
-        rows.into_iter().map(|m| (m.id.clone(), m)).collect();
-    let mut stored = compare_store(store, &memories, &splits, &mut movable, &mut report)?;
-    report.store_rows = stored.len() as u64;
-    report.store_digest = digest(&stored);
-    for m in movable.values() {
-        report.would_append += 1;
-        report.would_append_bytes += m.content.len() as u64;
-        stored.push(record(m, &splits).canonical_hash());
+/// What the dry run reads from the store before it splits: the live dialog
+/// rows and the bytes their imported files split by. Lets a caller holding
+/// the database lock take it, release the lock for [`Snapshot::split`],
+/// and take it again for [`Snapshot::finish`].
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    rows: Vec<Memory>,
+    sources: Sources,
+    export_dir: Option<ExportDirCount>,
+}
+
+impl Snapshot {
+    /// Read the live dialog rows and their files' bytes: archives first,
+    /// then the original exports in `exports` (D154).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::db::StoreError`] if the store or an archive cannot be read.
+    pub fn take(store: &Store<'_>, mut exports: Option<Exports>) -> Result<Self> {
+        let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
+        let export_dir = exports.as_ref().map(|e| e.count.clone());
+        let sources = sources(store, &rows, exports.as_mut())?;
+        Ok(Self {
+            rows,
+            sources,
+            export_dir,
+        })
     }
-    report.target_rows = stored.len() as u64;
-    report.target_digest = digest(&stored);
-    Ok(report)
+
+    /// Split the imported files by conversation. Takes no store, so the
+    /// parsing and matching run without the database lock.
+    pub fn split(&self) -> Splits {
+        split(&self.rows, &self.sources)
+    }
+
+    /// Compare against the dialog store and count, with the `splits` from
+    /// [`Snapshot::split`]. A capture committed since [`Snapshot::take`]
+    /// is looked up again, as before.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::db::StoreError`] if either store cannot be read.
+    pub fn finish(self, store: &Store<'_>, splits: &Splits) -> Result<Report> {
+        let memories = Memories::new(store);
+        let rows = self.rows;
+        let mut report = Report {
+            live: rows.len() as u64,
+            sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
+            export_dir: self.export_dir,
+            ..Report::default()
+        };
+        count_minted(&rows, splits, &mut report);
+        report.conversation_split = splits.split.clone();
+        report.conversation_fallback = splits.fallback.clone();
+        report.residual_rows = splits.residual.clone();
+        let mut movable: HashMap<String, Memory> =
+            rows.into_iter().map(|m| (m.id.clone(), m)).collect();
+        let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
+        report.store_rows = stored.len() as u64;
+        report.store_digest = digest(&stored);
+        for m in movable.values() {
+            report.would_append += 1;
+            report.would_append_bytes += m.content.len() as u64;
+            stored.push(record(m, splits).canonical_hash());
+        }
+        report.target_rows = stored.len() as u64;
+        report.target_digest = digest(&stored);
+        Ok(report)
+    }
 }
 
 /// The store row `m` would become: its D150 record, with the conversation's
