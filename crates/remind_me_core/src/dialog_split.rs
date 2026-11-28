@@ -18,6 +18,7 @@
 use crate::archive::archived_bytes;
 use crate::blobs::content_key;
 use crate::db::{Result, Store, StoreError};
+use crate::dialog_exports::Exports;
 use crate::dialog_reconcile::{group_key, mint_group, MintKey, MINTED_PREFIX};
 use crate::importer::{extract_messages_with_tools, filter_messages};
 use crate::models::Memory;
@@ -28,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Why a file kept one generated id for all its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fallback {
-    /// No archive row, or its blob is gone.
+    /// No archive row, or its blob is gone, and no supplied export file
+    /// hashes to the import.
     NoArchive,
     /// The archived bytes are not a JSON list of conversations.
     NotAConversationList,
@@ -95,16 +97,22 @@ pub(crate) enum FileOutcome {
     },
 }
 
-/// Split every imported file behind `rows`, reading archives from `store`.
+/// Split every imported file behind `rows`, reading archives from `store`
+/// and, for a file with no archive, its original export from `exports`.
 ///
 /// # Errors
 ///
-/// [`StoreError`] if an archive row or blob cannot be read.
-pub fn resolve(store: &Store<'_>, rows: &[Memory]) -> Result<Splits> {
+/// [`StoreError`] if an archive row, blob or export file cannot be read.
+pub fn resolve(store: &Store<'_>, rows: &[Memory], exports: Option<&Exports>) -> Result<Splits> {
     let mut splits = Splits::default();
     for (import_id, members) in by_import(rows) {
-        let bytes = archived_bytes(store, &import_id)
+        let archived = archived_bytes(store, &import_id)
             .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
+        let bytes = match (archived, exports) {
+            (Some(bytes), _) => Some(bytes),
+            (None, Some(exports)) => exports.bytes(&import_id)?,
+            (None, None) => None,
+        };
         let outcome = split_file(&import_id, bytes.as_deref(), &members, MAX_SPANS);
         fold(&mut splits, &import_id, members.len() as u64, outcome);
     }

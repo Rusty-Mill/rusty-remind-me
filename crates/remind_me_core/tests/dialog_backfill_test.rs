@@ -7,9 +7,10 @@ mod test_env;
 use remind_me_core::blobs::{content_key, BlobStore};
 use remind_me_core::capture::auto_capture;
 use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
+use remind_me_core::db::imports::ImportLedger;
 use remind_me_core::db::memories::{Memories, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_backfill::plan;
+use remind_me_core::dialog_backfill::{plan, plan_with};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
 use std::path::{Path, PathBuf};
@@ -365,10 +366,9 @@ fn separators_in_source_or_session_never_merge_two_conversations() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A July-style import: one archived chat export holding two
-/// conversations, its rows carrying only `metadata.import_id` (D152).
-fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
-    let export = serde_json::json!([
+/// The two-conversation chat export the July-style fixture imported.
+fn export_bytes() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!([
         { "uuid": "c1", "chat_messages": [
             { "sender": "human", "text": "how do tides work" },
             { "sender": "assistant", "text": "the moon pulls the sea" },
@@ -376,9 +376,15 @@ fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
         { "uuid": "c2", "chat_messages": [
             { "sender": "human", "text": "best bread flour" },
         ]},
-    ]);
+    ]))
+    .unwrap()
+}
+
+/// A July-style import: one archived chat export holding two
+/// conversations, its rows carrying only `metadata.import_id` (D152).
+fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
     if archive {
-        let bytes = serde_json::to_vec(&export).unwrap();
+        let bytes = export_bytes();
         test_env::set_var(
             remind_me_core::archive::ARCHIVE_DIR_ENV,
             dir.join("archive"),
@@ -455,5 +461,53 @@ fn an_export_with_no_archive_keeps_one_id_and_says_so() {
     assert_eq!(fallback.import_ids, ["imp_gone"]);
     assert_eq!(report.minted_by_key["import"].groups, 1);
     assert!(!report.minted_by_key.contains_key("conversation"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("exportdir");
+    archived_export(&db, &dir, "imp_july", false);
+    let bytes = export_bytes();
+    ImportLedger::new(&db.store())
+        .record_chat(
+            "imp_july",
+            "conversations.json",
+            &sha256::digest(&bytes)[..16],
+            "2026-07-01T00:00:00Z",
+            "{}",
+        )
+        .unwrap();
+    let exports = dir.join("exports");
+    std::fs::create_dir_all(exports.join("nested")).unwrap();
+    // Renamed on disk: the hash, not the name, finds the import.
+    std::fs::write(exports.join("renamed.json"), &bytes).unwrap();
+    std::fs::write(exports.join("other.json"), b"[]").unwrap();
+    std::fs::write(exports.join("nested").join("deep.json"), &bytes).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(exports.join("renamed.json"), exports.join("link.json")).unwrap();
+
+    let report = plan_with(&db.store(), Some(&exports)).unwrap();
+
+    let scan = report.export_dir.clone().expect("folder scanned");
+    assert_eq!((scan.files, scan.matched, scan.unmatched), (2, 1, 1));
+    assert_eq!(
+        scan.skipped,
+        if cfg!(unix) { 2 } else { 1 },
+        "folder and link unread"
+    );
+    assert_eq!(report.minted_by_key["conversation"].groups, 2);
+    assert_eq!(report.conversation_split.files, 1);
+    assert!(!report.conversation_fallback.contains_key("no_archive"));
+    let again = plan_with(&db.store(), Some(&exports)).unwrap();
+    assert_eq!(again.target_digest, report.target_digest, "stable ids");
+    let without = plan(&db.store()).unwrap();
+    assert_ne!(
+        without.target_digest, report.target_digest,
+        "bytes bind the digest"
+    );
+    assert_eq!(without.export_dir, None);
+    assert!(plan_with(&db.store(), Some(&dir.join("missing"))).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }

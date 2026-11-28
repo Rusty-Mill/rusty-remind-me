@@ -145,7 +145,12 @@ pub enum Op {
         keep: bool,
     },
     /// Dry run of the dialog backfill; see [`crate::dialog_backfill`].
-    DialogsBackfill,
+    /// `export_dir` absolute: original chat exports for files with no
+    /// archive.
+    DialogsBackfill {
+        #[serde(default)]
+        export_dir: Option<PathBuf>,
+    },
     /// The session subcommands (`crate::session_ops`). Paths are absolute.
     SessionStart {
         session_id: String,
@@ -427,7 +432,10 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             };
             to_value(crate::dialog_reconcile::check(store, depth))
         }
-        Op::DialogsBackfill => to_value(crate::dialog_backfill::plan(store)),
+        Op::DialogsBackfill { export_dir } => to_value(crate::dialog_backfill::plan_with(
+            store,
+            export_dir.as_deref(),
+        )),
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,
             scratch.as_deref(),
@@ -561,6 +569,12 @@ mod tests {
     use super::*;
     use crate::models::Memory;
     use crate::Database;
+
+    #[test]
+    fn a_backfill_request_without_an_export_dir_still_parses() {
+        let op: Op = serde_json::from_str(r#"{"op":"dialogs_backfill"}"#).unwrap();
+        assert!(matches!(op, Op::DialogsBackfill { export_dir: None }));
+    }
 
     fn add(store: &Store<'_>, content: &str) -> Memory {
         let input = MemoryAddInput {

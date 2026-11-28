@@ -18,6 +18,7 @@ use crate::db::dialogs::DialogStore;
 use crate::db::memories::Memories;
 use crate::db::sqlite::SqliteDialogs;
 use crate::db::{Result, Store};
+use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
     as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
@@ -25,6 +26,7 @@ use crate::dialog_split::{resolve, FallbackCount, Residual, SplitCount, Splits};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 /// What a backfill would do. Lists hold dialog ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,9 @@ pub struct Report {
     pub conversation_fallback: BTreeMap<String, FallbackCount>,
     /// Rows of split files that kept the file's id.
     pub residual_rows: Residual,
+    /// The supplied export folder's scan, when `--export-dir` was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_dir: Option<ExportDirCount>,
     /// Store rows whose blob is missing or the wrong size.
     pub blob_missing: Vec<String>,
     pub blob_mismatch: Vec<String>,
@@ -91,6 +96,20 @@ impl Report {
 ///
 /// [`crate::db::StoreError`] if either store cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
+    plan_with(store, None)
+}
+
+/// [`plan`], also splitting files with no archive by the original exports
+/// in `export_dir` (one level deep, matched by the import ledger's hash).
+///
+/// # Errors
+///
+/// [`crate::db::StoreError`] if either store, the folder or a file in it
+/// cannot be read.
+pub fn plan_with(store: &Store<'_>, export_dir: Option<&Path>) -> Result<Report> {
+    let exports = export_dir
+        .map(|dir| Exports::scan(store, dir))
+        .transpose()?;
     let memories = Memories::new(store);
     let rows = memories.exportable(false, Some(DIALOG_CATEGORY), &[])?;
     let mut report = Report {
@@ -98,7 +117,8 @@ pub fn plan(store: &Store<'_>) -> Result<Report> {
         sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
         ..Report::default()
     };
-    let splits = resolve(store, &rows)?;
+    report.export_dir = exports.as_ref().map(|e| e.count.clone());
+    let splits = resolve(store, &rows, exports.as_ref())?;
     count_minted(&rows, &splits, &mut report);
     report.conversation_split = splits.split.clone();
     report.conversation_fallback = splits.fallback.clone();
