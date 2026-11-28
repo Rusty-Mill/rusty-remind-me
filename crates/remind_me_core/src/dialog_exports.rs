@@ -12,7 +12,15 @@
 //! daemon's database lock: [`ExportFiles::read`] reads and hashes every
 //! file, within [`Limits`], with no store; [`Exports::matched`] then only
 //! looks the hashes up. The bytes kept are the very bytes that were hashed,
-//! so a file changed on disk afterwards cannot reach the split.
+//! so a file changed on disk afterwards cannot reach the split. Only one
+//! scan runs per process at a time ([`ScanSlot`]), so concurrent requests
+//! cannot each hold [`Limits::total_bytes`].
+//!
+//! Precondition: the folder is trusted and stable while it is read, as
+//! the operator's own copy of their exports. Symlinks and subfolders are
+//! skipped by their entry type, and an opened handle must still be a
+//! regular file, but an entry swapped for a symlink to another regular
+//! file between those two checks is not detected.
 
 use crate::db::imports::ImportLedger;
 use crate::db::{Result, Store, StoreError};
@@ -21,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a scan of the export folder found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +64,30 @@ impl Limits {
         file_bytes: 512 << 20,
         total_bytes: 1 << 30,
     };
+}
+
+/// Whether a scan is running in this process.
+static SCANNING: AtomicBool = AtomicBool::new(false);
+
+/// The one export-folder scan allowed at a time in this process; the slot
+/// frees when this is dropped.
+#[derive(Debug)]
+pub struct ScanSlot(());
+
+impl ScanSlot {
+    /// Take the slot, or `None` while another scan holds it.
+    pub fn try_take() -> Option<Self> {
+        SCANNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(()))
+    }
+}
+
+impl Drop for ScanSlot {
+    fn drop(&mut self) {
+        SCANNING.store(false, Ordering::Release);
+    }
 }
 
 /// Every regular file directly in a folder, read and hashed, with no store.
@@ -112,6 +145,10 @@ fn read_bounded(path: &Path, len: u64, cap: u64) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let file = std::fs::File::open(path).map_err(|e| io_error(path, &e))?;
+    let opened = file.metadata().map_err(|e| io_error(path, &e))?;
+    if !opened.is_file() {
+        return Err(over(path, "is no longer a regular file".into()));
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
     file.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)

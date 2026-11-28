@@ -569,10 +569,16 @@ fn to_value<T: Serialize>(result: crate::db::Result<T>) -> Result<Value, String>
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
+/// Refusal while another export-folder scan runs.
+const EXPORT_SCAN_BUSY: &str =
+    "dialogs backfill: another export-folder scan is running; retry when it ends";
+
 /// The backfill dry run against original exports: the folder is read and
-/// hashed (bounded) before the store lock is taken (D154).
+/// hashed (bounded) before the store lock is taken, one scan at a time in
+/// the daemon (D154).
 fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
-    use crate::dialog_exports::{ExportFiles, Exports, Limits};
+    use crate::dialog_exports::{ExportFiles, Exports, Limits, ScanSlot};
+    let _slot = ScanSlot::try_take().ok_or(EXPORT_SCAN_BUSY)?;
     let files = ExportFiles::read(dir, Limits::DEFAULT).map_err(|e| e.to_string())?;
     let store = db.store();
     let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
@@ -607,6 +613,17 @@ mod tests {
             execute(&db.store(), &op(dir.clone())),
             OpReply::Err(_)
         ));
+        let held = crate::dialog_exports::ScanSlot::try_take().expect("slot free");
+        let busy = execute_on(&db, &op(dir.clone())).into_result::<Value>();
+        assert_eq!(
+            busy,
+            Err(EXPORT_SCAN_BUSY.to_string()),
+            "one scan at a time"
+        );
+        drop(held);
+        assert!(execute_on(&db, &op(dir.clone()))
+            .into_result::<Value>()
+            .is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
