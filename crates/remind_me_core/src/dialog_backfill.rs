@@ -17,7 +17,7 @@ use crate::db::dialogs::DialogRecord;
 use crate::db::dialogs::DialogStore;
 use crate::db::memories::Memories;
 use crate::db::sqlite::SqliteDialogs;
-use crate::db::{Result, Store};
+use crate::db::{Result, Store, StoreError};
 use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
     as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
@@ -97,7 +97,26 @@ impl Report {
 pub fn plan(store: &Store<'_>) -> Result<Report> {
     let snapshot = Snapshot::take(store, None)?;
     let splits = snapshot.split();
-    snapshot.finish(store, &splits)
+    match snapshot.finish(store, &splits)? {
+        Finished::Report(report) => Ok(*report),
+        // One store throughout holds the database lock, so nothing can
+        // change in between; say so rather than panic if it ever does.
+        Finished::Stale => Err(StoreError::Engine(STALE.to_owned())),
+    }
+}
+
+/// Why a dry run gave no report: its inputs changed between the snapshot
+/// and the report (D163). Nothing was planned; run it again.
+pub const STALE: &str =
+    "dialogs backfill: the dialog rows or their sources changed during the dry run; retry";
+
+/// What [`Snapshot::finish`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finished {
+    /// The inputs were unchanged: the plan.
+    Report(Box<Report>),
+    /// The inputs changed after [`Snapshot::take`]: no report; retry.
+    Stale,
 }
 
 /// What the dry run reads from the store before it splits: the live dialog
@@ -109,6 +128,8 @@ pub struct Snapshot {
     rows: Vec<Memory>,
     sources: Sources,
     export_dir: Option<ExportDirCount>,
+    /// [`revision`] at the time of the take.
+    revision: String,
 }
 
 impl Snapshot {
@@ -122,10 +143,12 @@ impl Snapshot {
         let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
         let export_dir = exports.as_ref().map(|e| e.count.clone());
         let sources = sources(store, &rows, exports.as_mut())?;
+        let revision = revision(store, &rows, &sources)?;
         Ok(Self {
             rows,
             sources,
             export_dir,
+            revision,
         })
     }
 
@@ -136,14 +159,20 @@ impl Snapshot {
     }
 
     /// Compare against the dialog store and count, with the `splits` from
-    /// [`Snapshot::split`]. A capture committed since [`Snapshot::take`]
-    /// is looked up again, as before.
+    /// [`Snapshot::split`]. First reads the dialog rows and their sources
+    /// again: if any was added, edited or removed since [`Snapshot::take`],
+    /// the snapshot is stale and no report is built (D163). A capture
+    /// committed in between is looked up again, as before.
     ///
     /// # Errors
     ///
     /// [`crate::db::StoreError`] if either store cannot be read.
-    pub fn finish(self, store: &Store<'_>, splits: &Splits) -> Result<Report> {
+    pub fn finish(self, store: &Store<'_>, splits: &Splits) -> Result<Finished> {
         let memories = Memories::new(store);
+        let now = memories.exportable(false, Some(DIALOG_CATEGORY), &[])?;
+        if revision(store, &now, &self.sources)? != self.revision {
+            return Ok(Finished::Stale);
+        }
         let rows = self.rows;
         let mut report = Report {
             live: rows.len() as u64,
@@ -167,8 +196,39 @@ impl Snapshot {
         }
         report.target_rows = stored.len() as u64;
         report.target_digest = digest(&stored);
-        Ok(report)
+        Ok(Finished::Report(Box::new(report)))
     }
+}
+
+/// A fingerprint of the dry run's inputs: every live dialog row's columns
+/// that the plan reads (not its access counters), and what each imported
+/// file's bytes came from ([`Sources::identities`]).
+fn revision(store: &Store<'_>, rows: &[Memory], sources: &Sources) -> Result<String> {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|m| {
+            let columns = serde_json::json!([
+                m.id,
+                m.content,
+                m.category,
+                m.tags,
+                m.source,
+                m.metadata,
+                m.created_at,
+                m.updated_at,
+                m.capture_id,
+                m.doc_id,
+                m.chunk_index,
+                m.sensitive,
+            ]);
+            format!("row\t{}", sha256::digest(columns.to_string()))
+        })
+        .collect();
+    for (import_id, identity) in sources.identities(store)? {
+        lines.push(format!("source\t{import_id}\t{identity}"));
+    }
+    lines.sort_unstable();
+    Ok(sha256::digest(lines.join("\n")))
 }
 
 /// The store row `m` would become: its D150 record, with the conversation's

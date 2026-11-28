@@ -583,7 +583,7 @@ fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
 /// [`backfill_with_exports`], calling `between` while the split runs with
 /// no lock held: the seam a test pauses at.
 fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<Value, String> {
-    use crate::dialog_backfill::Snapshot;
+    use crate::dialog_backfill::{Finished, Snapshot, STALE};
     use crate::dialog_exports::{ExportFiles, Exports, Limits, ScanSlot};
     let _slot = ScanSlot::try_take().ok_or(EXPORT_SCAN_BUSY)?;
     let files = ExportFiles::read(dir, Limits::DEFAULT).map_err(|e| e.to_string())?;
@@ -594,10 +594,13 @@ fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<
     };
     between();
     let splits = snapshot.split();
-    let report = snapshot
+    let finished = snapshot
         .finish(&db.store(), &splits)
         .map_err(|e| e.to_string())?;
-    serde_json::to_value(report).map_err(|e| e.to_string())
+    match finished {
+        Finished::Report(report) => serde_json::to_value(report).map_err(|e| e.to_string()),
+        Finished::Stale => Err(STALE.to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -641,19 +644,41 @@ mod tests {
         // Paused between the reads, another request still takes the store:
         // the split runs with no lock held. One test, as the scan slot is
         // process-wide.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let phased = std::thread::scope(|scope| {
-            backfill_phased(&db, &dir, || {
-                scope.spawn(|| {
-                    let store = db.store();
-                    let _ = crate::db::memories::Memories::new(&store).get_live("nope");
-                    tx.send(()).unwrap();
-                });
-                rx.recv_timeout(std::time::Duration::from_secs(10))
-                    .expect("a store read completed during the split");
+        let now = "2026-11-28T00:00:00Z";
+        crate::db::memories::Memories::new(&db.store())
+            .insert(&crate::db::memories::NewMemory {
+                category: crate::models::DIALOG_CATEGORY.into(),
+                ..crate::db::memories::NewMemory::new("mem_pause", "before the pause", now)
             })
-        });
-        assert!(phased.is_ok());
+            .unwrap();
+        let paused = |edit: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                backfill_phased(&db, &dir, || {
+                    scope.spawn(|| {
+                        let store = db.store();
+                        let memories = crate::db::memories::Memories::new(&store);
+                        let _ = memories.get_live("mem_pause");
+                        if edit {
+                            let edit = crate::db::memories::MemoryEdit {
+                                content: Some("edited during the pause".into()),
+                                ..crate::db::memories::MemoryEdit::at("2026-11-28T00:00:01Z")
+                            };
+                            memories.apply_edit("mem_pause", &edit).unwrap();
+                        }
+                        tx.send(()).unwrap();
+                    });
+                    rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .expect("a store request completed during the split");
+                })
+            })
+        };
+        assert!(paused(false).is_ok(), "a read leaves the snapshot current");
+        assert_eq!(
+            paused(true),
+            Err(crate::dialog_backfill::STALE.to_owned()),
+            "an edit makes it stale: retry, no report"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

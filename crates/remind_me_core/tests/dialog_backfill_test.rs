@@ -8,9 +8,9 @@ use remind_me_core::blobs::{content_key, BlobStore};
 use remind_me_core::capture::auto_capture;
 use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
 use remind_me_core::db::imports::ImportLedger;
-use remind_me_core::db::memories::{Memories, NewMemory};
+use remind_me_core::db::memories::{Memories, MemoryEdit, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_backfill::{plan, Snapshot};
+use remind_me_core::dialog_backfill::{plan, Finished, Snapshot};
 use remind_me_core::dialog_exports::{ExportFiles, Exports, Limits};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
@@ -385,21 +385,7 @@ fn export_bytes() -> Vec<u8> {
 /// conversations, its rows carrying only `metadata.import_id` (D152).
 fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
     if archive {
-        let bytes = export_bytes();
-        test_env::set_var(
-            remind_me_core::archive::ARCHIVE_DIR_ENV,
-            dir.join("archive"),
-        );
-        remind_me_core::archive::store(
-            &db.store(),
-            import_id,
-            "conversations.json",
-            &content_key(&bytes),
-            &bytes,
-        )
-        .unwrap()
-        .unwrap();
-        test_env::remove_var(remind_me_core::archive::ARCHIVE_DIR_ENV);
+        archive_export(db, dir, import_id);
     }
     let now = chrono::Utc::now().to_rfc3339();
     let db_store = db.store();
@@ -495,7 +481,10 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         let exports = Exports::matched(&store, files)?;
         let snapshot = Snapshot::take(&store, Some(exports))?;
         let splits = snapshot.split();
-        snapshot.finish(&store, &splits)
+        match snapshot.finish(&store, &splits)? {
+            Finished::Report(report) => Ok::<_, remind_me_core::db::StoreError>(*report),
+            Finished::Stale => panic!("nothing changed under one store"),
+        }
     };
     let report = scan(&exports).unwrap();
 
@@ -519,4 +508,61 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
     assert_eq!(without.export_dir, None);
     assert!(scan(&dir.join("missing")).is_err());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_snapshot_whose_rows_or_sources_change_is_stale() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("stale");
+    archived_export(&db, &dir, "imp_stale", false);
+    let finish_after = |change: &dyn Fn()| {
+        let snapshot = Snapshot::take(&db.store(), None).unwrap();
+        let splits = snapshot.split();
+        change();
+        snapshot.finish(&db.store(), &splits).unwrap()
+    };
+    let memories = |f: &dyn Fn(&Memories<'_>)| f(&Memories::new(&db.store()));
+
+    assert!(matches!(finish_after(&|| {}), Finished::Report(_)));
+    assert!(matches!(
+        finish_after(&|| memories(&|m| {
+            let edit = MemoryEdit {
+                content: Some("how do tides work, really".into()),
+                ..MemoryEdit::at("2026-11-28T00:00:01Z")
+            };
+            m.apply_edit("mem_t1", &edit).unwrap();
+        })),
+        Finished::Stale
+    ));
+    assert!(matches!(
+        finish_after(&|| memories(&|m| {
+            m.delete_live("mem_x1", None).unwrap();
+        })),
+        Finished::Stale
+    ));
+    // The file gains an archive: the bytes it splits by would differ.
+    assert!(matches!(
+        finish_after(&|| archive_export(&db, &dir, "imp_stale")),
+        Finished::Stale
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Archive [`export_bytes`] for `import_id`, adding no rows.
+fn archive_export(db: &Database, dir: &Path, import_id: &str) {
+    let bytes = export_bytes();
+    test_env::set_var(
+        remind_me_core::archive::ARCHIVE_DIR_ENV,
+        dir.join("archive"),
+    );
+    remind_me_core::archive::store(
+        &db.store(),
+        import_id,
+        "conversations.json",
+        &content_key(&bytes),
+        &bytes,
+    )
+    .unwrap()
+    .unwrap();
+    test_env::remove_var(remind_me_core::archive::ARCHIVE_DIR_ENV);
 }

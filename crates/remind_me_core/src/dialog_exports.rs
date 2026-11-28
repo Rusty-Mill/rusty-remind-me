@@ -159,7 +159,8 @@ fn read_bounded(path: &Path, len: u64, cap: u64) -> Result<Option<Vec<u8>>> {
 /// Export bytes by the import id they produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exports {
-    by_import: HashMap<String, Vec<u8>>,
+    /// Import id to the matched file's ledger hash and its bytes.
+    by_import: HashMap<String, (String, Vec<u8>)>,
     pub count: ExportDirCount,
 }
 
@@ -184,7 +185,7 @@ impl Exports {
             match ledger.chat_import_with_hash(&hash)? {
                 Some(import_id) => {
                     exports.count.matched += 1;
-                    exports.by_import.insert(import_id, bytes);
+                    exports.by_import.insert(import_id, (hash, bytes));
                 }
                 None => exports.count.unmatched += 1,
             }
@@ -192,8 +193,9 @@ impl Exports {
         Ok(exports)
     }
 
-    /// Take the bytes of the export that produced `import_id`, as hashed.
-    pub fn take(&mut self, import_id: &str) -> Option<Vec<u8>> {
+    /// Take the ledger hash and bytes of the export that produced
+    /// `import_id`, as hashed.
+    pub fn take(&mut self, import_id: &str) -> Option<(String, Vec<u8>)> {
         self.by_import.remove(import_id)
     }
 }

@@ -17,6 +17,8 @@
 
 use crate::archive::archived_bytes;
 use crate::blobs::content_key;
+use crate::db::archives::Archives;
+use crate::db::imports::ImportLedger;
 use crate::db::{Result, Store, StoreError};
 use crate::dialog_exports::Exports;
 use crate::dialog_reconcile::{group_key, mint_group, MintKey, MINTED_PREFIX};
@@ -101,7 +103,42 @@ pub(crate) enum FileOutcome {
 /// archive, else its supplied export, else none. Gathered under the store;
 /// [`split`] then needs no store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sources(BTreeMap<String, Option<Vec<u8>>>);
+pub struct Sources(BTreeMap<String, Source>);
+
+/// One imported file's bytes, and the ledger hash of the export they came
+/// from when they did not come from an archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    bytes: Option<Vec<u8>>,
+    export_hash: Option<String>,
+}
+
+impl Sources {
+    /// What each file's bytes came from, read from `store` now: its archive
+    /// hash, else the export hash the ledger still maps to it, else nothing.
+    /// Equal results before and after a pause mean the same sources.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the archive table or the ledger cannot be read.
+    pub fn identities(&self, store: &Store<'_>) -> Result<BTreeMap<String, String>> {
+        let archives = Archives::new(store);
+        let ledger = ImportLedger::new(store);
+        let mut out = BTreeMap::new();
+        for (import_id, source) in &self.0 {
+            let identity = match (archives.blob_of(import_id)?, &source.export_hash) {
+                (Some((_, hash)), _) => format!("archive:{hash}"),
+                (None, Some(hash)) => match ledger.chat_import_with_hash(hash)? {
+                    Some(id) if id == *import_id => format!("export:{hash}"),
+                    _ => format!("export-unlisted:{hash}"),
+                },
+                (None, None) => "none".to_owned(),
+            };
+            out.insert(import_id.clone(), identity);
+        }
+        Ok(out)
+    }
+}
 
 /// Gather the [`Sources`] of every imported file behind `rows`: archived
 /// bytes from `store`, and for a file with no archive, its original export
@@ -119,12 +156,21 @@ pub fn sources(
     for import_id in by_import(rows).into_keys() {
         let archived = archived_bytes(store, &import_id)
             .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
-        let bytes = match (archived, exports.as_deref_mut()) {
-            (Some(bytes), _) => Some(bytes),
-            (None, Some(exports)) => exports.take(&import_id),
-            (None, None) => None,
+        let source = match (archived, exports.as_deref_mut()) {
+            (Some(bytes), _) => Source {
+                bytes: Some(bytes),
+                export_hash: None,
+            },
+            (None, Some(exports)) => exports
+                .take(&import_id)
+                .map(|(hash, bytes)| Source {
+                    bytes: Some(bytes),
+                    export_hash: Some(hash),
+                })
+                .unwrap_or_default(),
+            (None, None) => Source::default(),
         };
-        out.insert(import_id, bytes);
+        out.insert(import_id, source);
     }
     Ok(Sources(out))
 }
@@ -134,7 +180,7 @@ pub fn sources(
 pub fn split(rows: &[Memory], sources: &Sources) -> Splits {
     let mut splits = Splits::default();
     for (import_id, members) in by_import(rows) {
-        let bytes = sources.0.get(&import_id).and_then(Option::as_deref);
+        let bytes = sources.0.get(&import_id).and_then(|s| s.bytes.as_deref());
         let outcome = split_file(&import_id, bytes, &members, MAX_SPANS);
         fold(&mut splits, &import_id, members.len() as u64, outcome);
     }
