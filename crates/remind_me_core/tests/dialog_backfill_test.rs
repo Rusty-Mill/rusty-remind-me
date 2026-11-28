@@ -11,6 +11,7 @@ use remind_me_core::db::imports::ImportLedger;
 use remind_me_core::db::memories::{Memories, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
 use remind_me_core::dialog_backfill::{plan, plan_with};
+use remind_me_core::dialog_exports::{ExportFiles, Exports, Limits};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
 use std::path::{Path, PathBuf};
@@ -488,19 +489,25 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(exports.join("renamed.json"), exports.join("link.json")).unwrap();
 
-    let report = plan_with(&db.store(), Some(&exports)).unwrap();
+    let scan = |dir: &Path| {
+        let files = ExportFiles::read(dir, Limits::DEFAULT)?;
+        let store = db.store();
+        let exports = Exports::matched(&store, files)?;
+        plan_with(&store, Some(&exports))
+    };
+    let report = scan(&exports).unwrap();
 
-    let scan = report.export_dir.clone().expect("folder scanned");
-    assert_eq!((scan.files, scan.matched, scan.unmatched), (2, 1, 1));
+    let count = report.export_dir.clone().expect("folder scanned");
+    assert_eq!((count.files, count.matched, count.unmatched), (2, 1, 1));
     assert_eq!(
-        scan.skipped,
+        count.skipped,
         if cfg!(unix) { 2 } else { 1 },
         "folder and link unread"
     );
     assert_eq!(report.minted_by_key["conversation"].groups, 2);
     assert_eq!(report.conversation_split.files, 1);
     assert!(!report.conversation_fallback.contains_key("no_archive"));
-    let again = plan_with(&db.store(), Some(&exports)).unwrap();
+    let again = scan(&exports).unwrap();
     assert_eq!(again.target_digest, report.target_digest, "stable ids");
     let without = plan(&db.store()).unwrap();
     assert_ne!(
@@ -508,6 +515,6 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         "bytes bind the digest"
     );
     assert_eq!(without.export_dir, None);
-    assert!(plan_with(&db.store(), Some(&dir.join("missing"))).is_err());
+    assert!(scan(&dir.join("missing")).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }

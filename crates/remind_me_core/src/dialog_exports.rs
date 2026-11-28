@@ -1,19 +1,25 @@
 //! Original chat exports supplied by hand for the dialog backfill dry run
-//! (#528, Nano's "Supply the original exports"). Read only.
+//! (#528, Nano's "Supply the original exports", D154). Read only.
 //!
 //! The July imports were written before raw transcripts were archived, so
 //! `dialog_split` has no bytes to split them by. Nano can point the dry run
 //! at a folder of the original export files instead. Each file is matched
 //! to the import it produced by the content hash the import ledger
 //! recorded (`chat_imports.hash`), never by its name, so a renamed or stray
-//! file cannot take another import's place.
+//! file cannot take another import's place (D155).
+//!
+//! The folder is read in two steps so bulk file I/O never runs under the
+//! daemon's database lock: [`ExportFiles::read`] reads and hashes every
+//! file, within [`Limits`], with no store; [`Exports::matched`] then only
+//! looks the hashes up. The bytes kept are the very bytes that were hashed,
+//! so a file changed on disk afterwards cannot reach the split.
 
 use crate::db::imports::ImportLedger;
 use crate::db::{Result, Store, StoreError};
 use crate::importer::hash_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// What a scan of the export folder found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,40 +34,111 @@ pub struct ExportDirCount {
     pub skipped: u64,
 }
 
-/// Export files, and the hash they were matched by, by the import id they
-/// produced.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Exports {
-    by_import: HashMap<String, (PathBuf, String)>,
-    pub count: ExportDirCount,
+/// Bounds on one scan, so a wrong folder fails fast instead of filling
+/// memory: every file read is held until its hash is looked up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Most regular files read.
+    pub files: u64,
+    /// Largest single file, in bytes.
+    pub file_bytes: u64,
+    /// Most bytes read in all.
+    pub total_bytes: u64,
 }
 
-impl Exports {
-    /// Hash every regular file directly in `dir` and look each up in the
-    /// import ledger. Symlinks and subfolders are skipped, never followed.
+impl Limits {
+    /// 256 files, 512 MiB each, 1 GiB in all: well above one person's chat
+    /// exports, well below the host's memory.
+    pub const DEFAULT: Self = Self {
+        files: 256,
+        file_bytes: 512 << 20,
+        total_bytes: 1 << 30,
+    };
+}
+
+/// Every regular file directly in a folder, read and hashed, with no store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportFiles {
+    /// Hash and bytes of each file read.
+    files: Vec<(String, Vec<u8>)>,
+    skipped: u64,
+}
+
+impl ExportFiles {
+    /// Read and hash every regular file directly in `dir`. Symlinks and
+    /// subfolders are skipped, never followed.
     ///
     /// # Errors
     ///
     /// [`StoreError`] if `dir` or a file in it cannot be read, or the
-    /// ledger cannot be queried.
-    pub fn scan(store: &Store<'_>, dir: &Path) -> Result<Self> {
-        let ledger = ImportLedger::new(store);
-        let mut exports = Self::default();
+    /// folder is over `limits`.
+    pub fn read(dir: &Path, limits: Limits) -> Result<Self> {
+        let mut out = Self::default();
+        let mut total: u64 = 0;
         let entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
         for entry in entries {
             let path = entry.map_err(|e| io_error(dir, &e))?.path();
             let meta = std::fs::symlink_metadata(&path).map_err(|e| io_error(&path, &e))?;
             if !meta.is_file() {
-                exports.count.skipped += 1;
+                out.skipped += 1;
                 continue;
             }
-            let bytes = std::fs::read(&path).map_err(|e| io_error(&path, &e))?;
-            exports.count.files += 1;
-            let hash = hash_bytes(&bytes);
+            if out.files.len() as u64 == limits.files {
+                return Err(over(dir, format!("more than {} files", limits.files)));
+            }
+            let bytes = read_bounded(&path, meta.len(), limits.file_bytes)?;
+            total += bytes.len() as u64;
+            if total > limits.total_bytes {
+                return Err(over(dir, format!("more than {} bytes", limits.total_bytes)));
+            }
+            out.files.push((hash_bytes(&bytes), bytes));
+        }
+        Ok(out)
+    }
+}
+
+/// Read `path`, refusing it past `max` bytes both by its size now and by
+/// what was actually read, in case it grew.
+fn read_bounded(path: &Path, len: u64, max: u64) -> Result<Vec<u8>> {
+    if len > max {
+        return Err(over(path, format!("{len} bytes, more than {max}")));
+    }
+    let bytes = std::fs::read(path).map_err(|e| io_error(path, &e))?;
+    if bytes.len() as u64 > max {
+        return Err(over(path, format!("grew past {max} bytes")));
+    }
+    Ok(bytes)
+}
+
+/// Export bytes by the import id they produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exports {
+    by_import: HashMap<String, Vec<u8>>,
+    pub count: ExportDirCount,
+}
+
+impl Exports {
+    /// Look each file's hash up in the import ledger, keeping only the
+    /// bytes of files that produced an import. No file is read here.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the ledger cannot be queried.
+    pub fn matched(store: &Store<'_>, files: ExportFiles) -> Result<Self> {
+        let ledger = ImportLedger::new(store);
+        let mut exports = Self {
+            count: ExportDirCount {
+                files: files.files.len() as u64,
+                skipped: files.skipped,
+                ..ExportDirCount::default()
+            },
+            ..Self::default()
+        };
+        for (hash, bytes) in files.files {
             match ledger.chat_import_with_hash(&hash)? {
                 Some(import_id) => {
                     exports.count.matched += 1;
-                    exports.by_import.insert(import_id, (path, hash));
+                    exports.by_import.insert(import_id, bytes);
                 }
                 None => exports.count.unmatched += 1,
             }
@@ -69,26 +146,9 @@ impl Exports {
         Ok(exports)
     }
 
-    /// The bytes of the export that produced `import_id`, if one was found.
-    /// They are read again, so only the path is held between scan and split,
-    /// and must still hash to what the scan matched.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] if the file cannot be read again or changed since the
-    /// scan.
-    pub fn bytes(&self, import_id: &str) -> Result<Option<Vec<u8>>> {
-        let Some((path, hash)) = self.by_import.get(import_id) else {
-            return Ok(None);
-        };
-        let bytes = std::fs::read(path).map_err(|e| io_error(path, &e))?;
-        if hash_bytes(&bytes) != *hash {
-            return Err(StoreError::Engine(format!(
-                "export {} changed during the dry run",
-                path.display()
-            )));
-        }
-        Ok(Some(bytes))
+    /// The bytes of the export that produced `import_id`, as hashed.
+    pub fn bytes(&self, import_id: &str) -> Option<&[u8]> {
+        self.by_import.get(import_id).map(Vec::as_slice)
     }
 }
 
@@ -96,25 +156,69 @@ fn io_error(path: &Path, e: &std::io::Error) -> StoreError {
     StoreError::Engine(format!("export {}: {e}", path.display()))
 }
 
+fn over(path: &Path, why: String) -> StoreError {
+    StoreError::Engine(format!("export {}: {why}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_export_changed_after_the_scan_is_refused() {
-        let dir = std::env::temp_dir().join(format!("rm-exports-{}", std::process::id()));
+    fn folder(name: &str, files: &[(&str, usize)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rm-exports-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("conversations.json");
-        std::fs::write(&path, b"[1]").unwrap();
-        let exports = Exports {
-            by_import: HashMap::from([("imp".to_string(), (path.clone(), hash_bytes(b"[1]")))]),
-            count: ExportDirCount::default(),
-        };
+        for (file, len) in files {
+            std::fs::write(dir.join(file), vec![b'x'; *len]).unwrap();
+        }
+        dir
+    }
 
-        assert_eq!(exports.bytes("imp").unwrap().as_deref(), Some(&b"[1]"[..]));
-        assert_eq!(exports.bytes("other").unwrap(), None);
-        std::fs::write(&path, b"[2]").unwrap();
-        assert!(exports.bytes("imp").is_err(), "replaced after the scan");
+    fn limits(files: u64, file_bytes: u64, total_bytes: u64) -> Limits {
+        Limits {
+            files,
+            file_bytes,
+            total_bytes,
+        }
+    }
+
+    #[test]
+    fn a_folder_exactly_at_every_limit_is_read() {
+        let dir = folder("at", &[("a", 4), ("b", 4)]);
+
+        let read = ExportFiles::read(&dir, limits(2, 4, 8)).unwrap();
+
+        assert_eq!(read.files.len(), 2);
+        assert_eq!(
+            read.files[0].0,
+            hash_bytes(&read.files[0].1),
+            "bytes as hashed"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_folder_over_any_limit_is_refused() {
+        let dir = folder("over", &[("a", 4), ("b", 4)]);
+
+        assert!(ExportFiles::read(&dir, limits(1, 4, 8)).is_err(), "files");
+        assert!(
+            ExportFiles::read(&dir, limits(2, 3, 8)).is_err(),
+            "one file"
+        );
+        assert!(ExportFiles::read(&dir, limits(2, 4, 7)).is_err(), "total");
+        assert!(ExportFiles::read(&dir.join("missing"), Limits::DEFAULT).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folders_do_not_count_against_the_file_limit() {
+        let dir = folder("skip", &[("a", 1)]);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+
+        let read = ExportFiles::read(&dir, limits(1, 1, 1)).unwrap();
+
+        assert_eq!((read.files.len(), read.skipped), (1, 1));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

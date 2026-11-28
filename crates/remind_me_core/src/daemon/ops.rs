@@ -14,7 +14,7 @@ use crate::{db::queries, entity, entity_duplicates, session_ops, stats, wiki, wi
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -260,10 +260,12 @@ pub enum TopicAction {
     Retire { topic: String },
 }
 
-/// Run an operation against `db`. Every operation but the three that call a
-/// model runs under one store handle; [`Op::WikiAutoCompile`],
-/// [`Op::TopicsName`] and [`Op::RoutingEval`] take the database, so the
-/// handle, which holds the database lock, is not held while a model runs.
+/// Run an operation against `db`. Every operation but four runs under one
+/// store handle; [`Op::WikiAutoCompile`], [`Op::TopicsName`] and
+/// [`Op::RoutingEval`] take the database, so the handle, which holds the
+/// database lock, is not held while a model runs, and
+/// [`Op::DialogsBackfill`] with an export folder reads that folder before
+/// it takes the handle.
 pub fn execute_on(db: &Database, op: &Op) -> OpReply {
     let result = match op {
         Op::WikiAutoCompile {
@@ -285,6 +287,9 @@ pub fn execute_on(db: &Database, op: &Op) -> OpReply {
         }
         Op::RoutingEval { request } => crate::routing::eval_on(db, request)
             .and_then(|outcome| serde_json::to_value(outcome).map_err(|e| e.to_string())),
+        Op::DialogsBackfill {
+            export_dir: Some(dir),
+        } => backfill_with_exports(db, dir),
         _ => return execute(&db.store(), op),
     };
     match result {
@@ -432,10 +437,10 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             };
             to_value(crate::dialog_reconcile::check(store, depth))
         }
-        Op::DialogsBackfill { export_dir } => to_value(crate::dialog_backfill::plan_with(
-            store,
-            export_dir.as_deref(),
-        )),
+        Op::DialogsBackfill { export_dir: None } => to_value(crate::dialog_backfill::plan(store)),
+        Op::DialogsBackfill {
+            export_dir: Some(_),
+        } => Err("dialogs backfill with an export folder needs the database, not a store".into()),
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,
             scratch.as_deref(),
@@ -564,11 +569,46 @@ fn to_value<T: Serialize>(result: crate::db::Result<T>) -> Result<Value, String>
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
+/// The backfill dry run against original exports: the folder is read and
+/// hashed (bounded) before the store lock is taken (D154).
+fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
+    use crate::dialog_exports::{ExportFiles, Exports, Limits};
+    let files = ExportFiles::read(dir, Limits::DEFAULT).map_err(|e| e.to_string())?;
+    let store = db.store();
+    let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
+    let report =
+        crate::dialog_backfill::plan_with(&store, Some(&exports)).map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Memory;
     use crate::Database;
+
+    #[test]
+    fn a_backfill_with_an_export_dir_reads_it_before_taking_the_store() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("rm-ops-exports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let op = |export_dir: PathBuf| Op::DialogsBackfill {
+            export_dir: Some(export_dir),
+        };
+
+        let report: crate::dialog_backfill::Report =
+            execute_on(&db, &op(dir.clone())).into_result().unwrap();
+        assert_eq!(report.export_dir.map(|c| c.files), Some(0));
+        assert!(matches!(
+            execute_on(&db, &op(dir.join("missing"))),
+            OpReply::Err(_)
+        ));
+        assert!(matches!(
+            execute(&db.store(), &op(dir.clone())),
+            OpReply::Err(_)
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_backfill_request_without_an_export_dir_still_parses() {

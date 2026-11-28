@@ -110,7 +110,7 @@ pub fn resolve(store: &Store<'_>, rows: &[Memory], exports: Option<&Exports>) ->
             .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
         let bytes = match (archived, exports) {
             (Some(bytes), _) => Some(bytes),
-            (None, Some(exports)) => exports.bytes(&import_id)?,
+            (None, Some(exports)) => exports.bytes(&import_id).map(<[u8]>::to_vec),
             (None, None) => None,
         };
         let outcome = split_file(&import_id, bytes.as_deref(), &members, MAX_SPANS);
