@@ -140,7 +140,7 @@ impl ExportFiles {
 /// Read `path` through a reader capped at `cap` + 1 bytes, so a file that
 /// is, or grows, larger than `cap` is refused without being read whole.
 /// `None` when it is over.
-fn read_bounded(path: &Path, len: u64, cap: u64) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_bounded(path: &Path, len: u64, cap: u64) -> Result<Option<Vec<u8>>> {
     if len > cap {
         return Ok(None);
     }

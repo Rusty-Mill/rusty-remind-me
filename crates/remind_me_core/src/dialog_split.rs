@@ -15,18 +15,18 @@
 //! Every id is a pure function of the live rows and the archive bytes, so the
 //! dry run's target digest binds the apply (D77, D145).
 
-use crate::archive::archived_bytes;
 use crate::blobs::content_key;
 use crate::db::archives::Archives;
 use crate::db::imports::ImportLedger;
 use crate::db::{Result, Store, StoreError};
-use crate::dialog_exports::Exports;
+use crate::dialog_exports::{read_bounded, Exports};
 use crate::dialog_reconcile::{group_key, mint_group, MintKey, MINTED_PREFIX};
 use crate::importer::{extract_messages_with_tools, filter_messages};
 use crate::models::Memory;
 use crate::redact::{redact, REDACTED_PREFIX};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 /// Why a file kept one generated id for all its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -152,10 +152,14 @@ pub fn sources(
     rows: &[Memory],
     mut exports: Option<&mut Exports>,
 ) -> Result<Sources> {
+    let archives = Archives::new(store);
+    let mut budget = MAX_ARCHIVE_BYTES;
     let mut out = BTreeMap::new();
     for import_id in by_import(rows).into_keys() {
-        let archived = archived_bytes(store, &import_id)
-            .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
+        let archived = match archives.blob_of(&import_id)? {
+            Some((path, _)) => read_archive(Path::new(&path), &mut budget)?,
+            None => None,
+        };
         let source = match (archived, exports.as_deref_mut()) {
             (Some(bytes), _) => Source {
                 bytes: Some(bytes),
@@ -173,6 +177,38 @@ pub fn sources(
         out.insert(import_id, source);
     }
     Ok(Sources(out))
+}
+
+/// Most archive bytes one snapshot holds at once, across every file
+/// behind the rows. Over it, the dry run is refused rather than risk the
+/// daemon's memory; the export folder has its own limits.
+pub const MAX_ARCHIVE_BYTES: u64 = 1 << 30;
+
+/// Read one archive blob within what is left of `budget`, taking its size
+/// from it. `None` when the blob is gone, as `archive::archived_bytes`.
+///
+/// # Errors
+///
+/// [`StoreError`] if the blob cannot be read, or would overrun `budget`.
+fn read_archive(path: &Path, budget: &mut u64) -> Result<Option<Vec<u8>>> {
+    let len = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(StoreError::Engine(format!(
+                "archive {}: {e}",
+                path.display()
+            )))
+        }
+    };
+    let Some(bytes) = read_bounded(path, len, *budget)? else {
+        return Err(StoreError::Engine(format!(
+            "archives behind the dialog rows exceed {MAX_ARCHIVE_BYTES} bytes in all, at {}",
+            path.display()
+        )));
+    };
+    *budget -= bytes.len() as u64;
+    Ok(Some(bytes))
 }
 
 /// Split every imported file behind `rows` by its `sources`. Pure: parsing
@@ -776,5 +812,24 @@ mod tests {
             assigned(&split_file("imp1", Some(&bytes), &refs, 1)).len(),
             1
         );
+    }
+
+    #[test]
+    fn archives_are_read_within_one_budget_for_the_snapshot() {
+        let dir = std::env::temp_dir().join(format!("rm-split-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&a, [1u8; 6]).unwrap();
+        std::fs::write(&b, [2u8; 5]).unwrap();
+
+        let mut budget = 10;
+        assert_eq!(read_archive(&a, &mut budget).unwrap(), Some(vec![1; 6]));
+        assert_eq!(budget, 4);
+        assert!(read_archive(&b, &mut budget).is_err(), "6 + 5 is over 10");
+        assert_eq!(read_archive(&dir.join("gone"), &mut budget).unwrap(), None);
+        let mut exact = 11;
+        assert!(read_archive(&a, &mut exact).is_ok() && read_archive(&b, &mut exact).is_ok());
+        assert_eq!(exact, 0, "exactly at the budget is read");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
