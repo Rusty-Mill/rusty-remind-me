@@ -19,6 +19,7 @@ use crate::db::{Result, Store, StoreError};
 use crate::importer::hash_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
 /// What a scan of the export folder found.
@@ -86,28 +87,36 @@ impl ExportFiles {
             if out.files.len() as u64 == limits.files {
                 return Err(over(dir, format!("more than {} files", limits.files)));
             }
-            let bytes = read_bounded(&path, meta.len(), limits.file_bytes)?;
+            let left = limits.total_bytes - total;
+            let cap = limits.file_bytes.min(left);
+            let Some(bytes) = read_bounded(&path, meta.len(), cap)? else {
+                let why = if cap < limits.file_bytes {
+                    format!("more than {} bytes", limits.total_bytes)
+                } else {
+                    format!("{} over {} bytes", path.display(), limits.file_bytes)
+                };
+                return Err(over(dir, why));
+            };
             total += bytes.len() as u64;
-            if total > limits.total_bytes {
-                return Err(over(dir, format!("more than {} bytes", limits.total_bytes)));
-            }
             out.files.push((hash_bytes(&bytes), bytes));
         }
         Ok(out)
     }
 }
 
-/// Read `path`, refusing it past `max` bytes both by its size now and by
-/// what was actually read, in case it grew.
-fn read_bounded(path: &Path, len: u64, max: u64) -> Result<Vec<u8>> {
-    if len > max {
-        return Err(over(path, format!("{len} bytes, more than {max}")));
+/// Read `path` through a reader capped at `cap` + 1 bytes, so a file that
+/// is, or grows, larger than `cap` is refused without being read whole.
+/// `None` when it is over.
+fn read_bounded(path: &Path, len: u64, cap: u64) -> Result<Option<Vec<u8>>> {
+    if len > cap {
+        return Ok(None);
     }
-    let bytes = std::fs::read(path).map_err(|e| io_error(path, &e))?;
-    if bytes.len() as u64 > max {
-        return Err(over(path, format!("grew past {max} bytes")));
-    }
-    Ok(bytes)
+    let file = std::fs::File::open(path).map_err(|e| io_error(path, &e))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_error(path, &e))?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
 }
 
 /// Export bytes by the import id they produced.
@@ -219,6 +228,23 @@ mod tests {
         let read = ExportFiles::read(&dir, limits(1, 1, 1)).unwrap();
 
         assert_eq!((read.files.len(), read.skipped), (1, 1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_larger_than_its_size_said_is_refused_without_reading_it_whole() {
+        let dir = folder("grew", &[("a", 10)]);
+        let path = dir.join("a");
+
+        assert_eq!(
+            read_bounded(&path, 4, 4).unwrap(),
+            None,
+            "grew past the cap"
+        );
+        assert_eq!(
+            read_bounded(&path, 10, 10).unwrap().map(|b| b.len()),
+            Some(10)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
