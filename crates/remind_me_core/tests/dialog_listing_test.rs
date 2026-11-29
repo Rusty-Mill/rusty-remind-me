@@ -1,20 +1,32 @@
-//! #1650, D172: a dated dialog listing (no query, bounded window, category
-//! dialog) reads the dialog store beside the database. `since` is inclusive,
-//! `until` exclusive; a missing store is an error, not a fall back.
+//! #1650, D172, D175: a dated dialog listing (no query, bounded window,
+//! category dialog) lists only dialogs the dialog store holds in the window,
+//! and `memories` stays the authority on what a caller may see. `since` is
+//! inclusive, `until` exclusive; a missing store is an error, not a fall back.
+
+#[path = "../src/test_env.rs"]
+mod test_env;
 
 use chrono::{DateTime, Utc};
 use remind_me_core::blobs::BlobStore;
+use remind_me_core::capture::auto_capture;
 use remind_me_core::db::dialogs::{dir_beside, DialogLog, NewDialog};
 use remind_me_core::db::queries;
 use remind_me_core::db::sqlite::SqliteDialogs;
 use remind_me_core::db::Store;
+use remind_me_core::dialog_shadow::ENV;
+use remind_me_core::retrieval::Deadline;
+use remind_me_core::testing;
 use remind_me_core::time_window::{RawTimeWindow, TimeWindow};
-use remind_me_core::{Database, MemorySearchInput};
+use remind_me_core::{AutoCaptureInput, Database, MemorySearchInput};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const T1: &str = "2026-11-01T00:00:00+00:00";
 const T2: &str = "2026-11-02T00:00:00+00:00";
 const T3: &str = "2026-11-03T00:00:00+00:00";
+
+/// The shadow flag is process-global.
+static LOCK: Mutex<()> = Mutex::new(());
 
 fn fresh() -> (PathBuf, Database) {
     let dir = std::env::temp_dir().join(format!("rrm_listing_{}", uuid::Uuid::new_v4().simple()));
@@ -23,9 +35,26 @@ fn fresh() -> (PathBuf, Database) {
     (dir, db)
 }
 
-/// Append a dialog straight to the store beside `dir`'s database: it has no
-/// `memories` row, so a hit proves the listing read the store.
-fn append(dir: &Path, id: &str, session: Option<&str>, project: Option<&str>, at: &str) {
+/// A dialog in `memories` only, created at `at`. Its id.
+fn memory_row(db: &Database, text: &str, at: &str) -> String {
+    test_env::remove_var(ENV);
+    let input = AutoCaptureInput {
+        conversation: format!("user: {text}\nassistant: noted"),
+        summary: format!("About {text}."),
+        title: String::new(),
+        tags: vec![],
+        category: "conversation".into(),
+        metadata: serde_json::json!({}),
+        project: None,
+    };
+    let store = db.store();
+    let id = auto_capture(&store, &input).unwrap().dialog_id;
+    testing::set_memory_column(&store, &id, "created_at", at.to_string()).unwrap();
+    id
+}
+
+/// The same dialog in the dialog store beside `dir`'s database.
+fn store_row(dir: &Path, id: &str, session: Option<&str>, project: Option<&str>, at: &str) {
     let store = dir_beside(&dir.join("remind_me.db")).unwrap();
     let mut log = DialogLog::new(
         SqliteDialogs::open(&store).unwrap(),
@@ -37,7 +66,7 @@ fn append(dir: &Path, id: &str, session: Option<&str>, project: Option<&str>, at
         session_id: session,
         project,
         created_at: at,
-        body: &format!("body of {id}"),
+        body: "body",
     })
     .unwrap();
 }
@@ -75,80 +104,131 @@ fn ids(store: &Store<'_>, input: &MemorySearchInput) -> Vec<String> {
         .collect()
 }
 
-fn seeded() -> (PathBuf, Database) {
+/// Three dialogs at T1..T3, in `memories` and in the store. Their ids.
+fn seeded() -> (PathBuf, Database, [String; 3]) {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = fresh();
-    append(&dir, "one", Some("s1"), Some("alpha"), T1);
-    append(&dir, "two", Some("s2"), Some("beta"), T2);
-    append(&dir, "three", Some("s1"), Some("alpha"), T3);
-    (dir, db)
+    let ids = [("one", T1), ("two", T2), ("three", T3)].map(|(text, at)| {
+        let id = memory_row(&db, text, at);
+        store_row(&dir, &id, None, None, at);
+        id
+    });
+    (dir, db, ids)
 }
 
 #[test]
 fn a_missing_store_is_reported_not_replaced_by_memories() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, db) = fresh();
+    memory_row(&db, "one", T1);
     let err = queries::search_memories(&db.store(), &input(window(Some(T1), None))).unwrap_err();
     assert!(err.to_string().contains("dialog store is missing"), "{err}");
 }
 
 #[test]
-fn an_empty_store_lists_nothing() {
+fn an_empty_store_lists_nothing_even_when_memories_has_dialogs() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = fresh();
+    memory_row(&db, "one", T1);
     SqliteDialogs::open(&dir_beside(&dir.join("remind_me.db")).unwrap()).unwrap();
     assert!(ids(&db.store(), &input(window(Some(T1), None))).is_empty());
 }
 
 #[test]
-fn the_store_is_listed_newest_first_with_capture_id_source_and_time() {
-    let (_dir, db) = seeded();
+fn the_window_is_listed_newest_first_with_capture_id_source_and_time() {
+    let (_dir, db, [one, two, three]) = seeded();
     let found = queries::search_memories(&db.store(), &input(window(Some(T1), None))).unwrap();
-    let got: Vec<_> = found.iter().map(|r| r.memory.id.as_str()).collect();
-    assert_eq!(got, ["three", "two", "one"]);
+    let got: Vec<_> = found.iter().map(|r| r.memory.id.clone()).collect();
+    assert_eq!(got, [three, two, one]);
     let top = &found[0].memory;
-    assert_eq!(top.capture_id.as_deref(), Some("cap_three"));
-    assert_eq!(top.source, "dialog_store");
+    assert!(top.capture_id.is_some() && !top.source.is_empty());
     assert_eq!(top.created_at, T3);
-    assert_eq!(top.content, "body of three");
 }
 
 #[test]
 fn a_range_with_no_dialogs_is_empty() {
-    let (_dir, db) = seeded();
+    let (_dir, db, _) = seeded();
     let range = window(Some("2026-11-10T00:00:00Z"), Some("2026-11-11T00:00:00Z"));
     assert!(ids(&db.store(), &input(range)).is_empty());
 }
 
 #[test]
 fn since_is_inclusive_and_until_is_exclusive() {
-    let (_dir, db) = seeded();
+    let (_dir, db, [one, two, three]) = seeded();
     let store = db.store();
-    assert_eq!(ids(&store, &input(window(Some(T2), Some(T3)))), ["two"]);
     assert_eq!(
-        ids(&store, &input(window(Some(T2), None))),
-        ["three", "two"]
+        ids(&store, &input(window(Some(T2), Some(T3)))),
+        [two.clone()]
     );
-    assert_eq!(ids(&store, &input(window(None, Some(T2)))), ["one"]);
+    assert_eq!(ids(&store, &input(window(Some(T2), None))), [three, two]);
+    assert_eq!(ids(&store, &input(window(None, Some(T2)))), [one]);
+}
+
+#[test]
+fn a_dialog_the_store_lacks_or_memories_lacks_is_not_listed() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh();
+    let both = memory_row(&db, "both", T2);
+    store_row(&dir, &both, None, None, T2);
+    memory_row(&db, "memories only", T3);
+    store_row(&dir, "orphan", None, None, T1);
+    assert_eq!(ids(&db.store(), &input(window(Some(T1), None))), [both]);
+}
+
+#[test]
+fn a_sensitive_dialog_stays_hidden_unless_asked_for() {
+    let (_dir, db, [one, two, three]) = seeded();
+    let store = db.store();
+    testing::set_memory_column(&store, &two, "sensitive", 1).unwrap();
+    let mut open = input(window(Some(T1), None));
+    assert_eq!(ids(&store, &open), [three.clone(), one.clone()]);
+    open.include_sensitive = true;
+    assert_eq!(ids(&store, &open), [three, two, one]);
 }
 
 #[test]
 fn project_session_and_limit_narrow_the_listing() {
-    let (_dir, db) = seeded();
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh();
+    let a = memory_row(&db, "a", T1);
+    let b = memory_row(&db, "b", T2);
     let store = db.store();
+    for (id, at, session, project) in [(&a, T1, "s1", "alpha"), (&b, T2, "s2", "beta")] {
+        testing::set_memory_column(&store, id, "project", project.to_string()).unwrap();
+        testing::set_memory_column(&store, id, "session_id", session.to_string()).unwrap();
+        store_row(&dir, id, Some(session), Some(project), at);
+    }
     let mut by_project = input(window(Some(T1), None));
     by_project.scope.project = Some("alpha".into());
-    assert_eq!(ids(&store, &by_project), ["three", "one"]);
+    assert_eq!(ids(&store, &by_project), [a.clone()]);
     let mut by_session = input(window(Some(T1), None));
     by_session.scope.session_id = Some("s2".into());
-    assert_eq!(ids(&store, &by_session), ["two"]);
+    assert_eq!(ids(&store, &by_session), [b.clone()]);
     let mut limited = input(window(Some(T1), None));
     limited.limit = 1;
-    assert_eq!(ids(&store, &limited), ["three"]);
+    assert_eq!(ids(&store, &limited), [b]);
 }
 
 #[test]
-fn a_search_the_store_cannot_answer_keeps_the_memories_path() {
+fn a_scan_past_the_deadline_is_an_error() {
+    let (_dir, db, _) = seeded();
+    let err = queries::search_memories_deadlined(
+        &db.store(),
+        &input(window(Some(T1), None)),
+        None,
+        Deadline::already_passed(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("deadline"), "{err}");
+}
+
+#[test]
+fn a_search_the_store_cannot_bound_keeps_the_memories_path() {
     // Tags are not in the store, so a tagged listing reads `memories`: no
     // dialog store is needed and nothing is reported missing.
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, db) = fresh();
+    memory_row(&db, "one", T1);
     let mut tagged = input(window(Some(T1), None));
     tagged.tags = Some(vec!["x".into()]);
     assert!(ids(&db.store(), &tagged).is_empty());

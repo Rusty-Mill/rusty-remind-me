@@ -1,30 +1,33 @@
-//! A dated listing of dialogs read from the dialog store (#1650, D172).
+//! A dated dialog listing bounded by the dialog store (#1650, D172, D175).
 //!
 //! A search with no query, a bounded `since`/`until` window and
 //! `category: dialog` lists the window newest first. When the database has a
-//! file, the rows come from the dialog store beside it, not from the
-//! `memories` dialog rows. A missing store is an error that names it, never
-//! a silent fall back to `memories`. A search the store cannot answer (tags,
-//! entity, topic, repo, branch or writer filters, or a window over
-//! `updated_at`/`occurred_at`, which the store does not hold) keeps the
-//! `memories` path. The search API is unchanged.
+//! file, a dialog is listed only if the dialog store beside it holds it in
+//! the window. A missing store is an error that names it, never a silent
+//! fall back to `memories`.
 //!
-//! Each hit carries the stored row: id, capture id, session, project and
-//! created time, with the first [`crate::db::dialogs::HEAD_BYTES`] of the
-//! body as `content`. The store keeps no `source` column, so `source` is
-//! `dialog_store`.
+//! The store keeps no visibility flag (`sensitive`), so it only decides
+//! *which* dialogs are in the window. `memories` stays the authority on what
+//! a caller may see: the search reads the row from there and applies every
+//! existing filter (sensitive, scope, dormancy, expiry), so a dialog the
+//! store holds but `memories` does not, or hides, is never returned. The
+//! result is the `memories` row, not a copy built from the store.
+//!
+//! A search the store cannot answer (tags, entity, topic, repo, branch or
+//! writer filters, or a window over `updated_at`/`occurred_at`, which the
+//! store does not hold) keeps the `memories` path. The search API is
+//! unchanged.
 
-use crate::db::dialogs::{DialogRecord, DialogStore};
+use crate::db::dialogs::DialogStore;
 use crate::db::sqlite::SqliteDialogs;
 use crate::db::{Result, Store, StoreError};
-use crate::models::{Memory, MemorySearchInput, MemorySearchResult, DIALOG_CATEGORY};
-use crate::time_window::{parse_rfc3339, TimeField};
+use crate::models::{MemorySearchInput, DIALOG_CATEGORY};
+use crate::retrieval::Deadline;
+use crate::time_window::TimeField;
+use std::collections::HashSet;
 
-/// `source` of a hit that came from the dialog store.
-pub const SOURCE: &str = "dialog_store";
-
-/// Whether `input` is a dated dialog listing the store can answer. The
-/// caller has already found the query blank.
+/// Whether `input` is a dated dialog listing the store can bound. The caller
+/// has already found the query blank.
 pub fn wants(input: &MemorySearchInput) -> bool {
     input.category.as_deref() == Some(DIALOG_CATEGORY)
         && !input.window.is_unbounded()
@@ -38,31 +41,40 @@ pub fn wants(input: &MemorySearchInput) -> bool {
         && input.scope.project_status.is_none()
 }
 
-/// The dialogs in `input`'s window, newest first (ties by id, descending),
-/// at most `input.limit`. `None` when `store` has no database file, so no
-/// dialog store can exist and `memories` is the only place to look.
+/// The ids of the dialogs the store holds in `input`'s window (and project
+/// and session, when set). Only ids are kept, so memory grows with the ids
+/// in the window, not with the store, and the scan stops with an error once
+/// `deadline` has passed. `None` when the database has no file, so no dialog
+/// store can exist and `memories` is the only place to look.
 ///
 /// # Errors
 ///
 /// [`StoreError::Invalid`] when the database has a file but no dialog store
-/// beside it; [`StoreError`] if the store cannot be read.
-pub fn list(
+/// beside it, or the deadline passed mid-scan; [`StoreError`] if the store
+/// cannot be read.
+pub fn ids(
     store: &Store<'_>,
     input: &MemorySearchInput,
-) -> Result<Option<Vec<MemorySearchResult>>> {
+    deadline: &Deadline,
+) -> Result<Option<HashSet<String>>> {
     if store.path().is_none() {
         return Ok(None);
     }
     let Some(file) = crate::dialog_reconcile::store_file(store) else {
         return Err(StoreError::Invalid(
-            "the dialog store is missing beside the database: a dated dialog listing reads it, \
-             not `memories`; run a capture with REMIND_ME_DIALOG_SHADOW=1 or the backfill"
+            "the dialog store is missing beside the database: a dated dialog listing reads it; \
+             run a capture with REMIND_ME_DIALOG_SHADOW=1 or the backfill"
                 .into(),
         ));
     };
     let dialogs = SqliteDialogs::open_read_only(&file)?;
-    let mut hits: Vec<(chrono::DateTime<chrono::Utc>, DialogRecord)> = Vec::new();
+    let mut found = HashSet::new();
     dialogs.scan(&mut |r| {
+        if deadline.expired() {
+            return Err(StoreError::Invalid(
+                "the dialog store scan ran past the search deadline; narrow the window".into(),
+            ));
+        }
         let wanted = input
             .scope
             .project
@@ -74,60 +86,10 @@ pub fn list(
                 .as_ref()
                 .is_none_or(|s| r.session_id.as_ref() == Some(s))
             && input.window.contains(&r.created_at, &r.created_at, || None);
-        if let (true, Some(at)) = (wanted, parse_rfc3339(&r.created_at)) {
-            hits.push((at, r));
+        if wanted {
+            found.insert(r.id);
         }
         Ok(())
     })?;
-    hits.sort_by(|a, b| (b.0, &b.1.id).cmp(&(a.0, &a.1.id)));
-    hits.truncate(input.limit);
-    hits.into_iter()
-        .map(|(_, r)| result(r))
-        .collect::<Result<Vec<_>>>()
-        .map(Some)
-}
-
-fn result(r: DialogRecord) -> Result<MemorySearchResult> {
-    Ok(MemorySearchResult {
-        memory: memory(r)?,
-        score: 1.0,
-        fts_score: None,
-        vec_score: None,
-        recency_score: None,
-        vitality_score: None,
-        idf_score: None,
-        feedback_adjustment: None,
-        rerank_score: None,
-        search_method: None,
-    })
-}
-
-/// A stored dialog as a `Memory`; fields the store does not hold take the
-/// schema's defaults.
-fn memory(r: DialogRecord) -> Result<Memory> {
-    let row = serde_json::json!({
-        "id": r.id,
-        "content": r.head,
-        "category": DIALOG_CATEGORY,
-        "tags": [],
-        "source": SOURCE,
-        "metadata": {},
-        "created_at": r.created_at,
-        "updated_at": r.created_at,
-        "capture_id": r.capture_id,
-        "subject": null, "predicate": null, "object": null, "superseded_by": null,
-        "decay_rate": 0.0,
-        "vitality": 1.0,
-        "base_weight": 1.0,
-        "access_count": 0,
-        "accessed_at": r.created_at,
-        "doc_id": null, "chunk_index": null, "remind_at": null,
-        "sensitive": false,
-        "memory_type": null, "status": null, "node_id": null, "client": null,
-        "source_capture_id": null, "deleted_at": null,
-        "project": r.project,
-        "session_id": r.session_id,
-    });
-    serde_json::from_value(row)
-        .map_err(|e| StoreError::Engine(format!("dialog {} is not a memory: {e}", r.id)))
+    Ok(Some(found))
 }

@@ -2,14 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
-## 2026-11-29 — Dated dialog listing reads the dialog store (Mill Board #1650, D172, D174)
+## 2026-11-29 — Dated dialog listing is bounded by the dialog store (Mill Board #1650, D172, D175)
 
 ### Changed
-- A search with no query, a bounded `since`/`until` window and `category: dialog` now lists the window newest first from the dialog store beside the database file, not from the `memories` dialog rows. `since` is inclusive and `until` exclusive. Each hit carries the stored id, capture id, session, project and created time, with the first 512 bytes of the body as `content`; the store has no `source` column, so `source` is `dialog_store`. `project`, `session_id` and `limit` apply.
-- A database file with no dialog store beside it now fails this search with an error naming the missing store, instead of listing `memories` rows. A database with no file (in memory) and any search the store cannot answer (tags, entity, topic, repo, branch or writer filters, or a window over `updated_at` or `occurred_at`) keep the `memories` path. No search API, MCP tool, schema or dependency change.
+- A search with no query, a bounded `since`/`until` window and `category: dialog` now lists only dialogs the dialog store holds in the window, newest first (`since` inclusive, `until` exclusive; `project`, `session_id` and `limit` apply). `memories` stays the authority on what a caller may see: the existing filters (sensitive off by default, scope, dormancy, expiry) run on the `memories` row, and the result is that row. The store has no visibility flag, so a dialog the store holds but `memories` lacks or hides is never returned.
+- A database file with no dialog store beside it now fails this search with an error naming the store, instead of listing `memories` rows. The store scan keeps only ids and stops with an error once the search deadline has passed. A database with no file (in memory) and any search the store cannot answer (tags, entity, topic, repo, branch or writer filters, or a window over `updated_at` or `occurred_at`) keep the `memories` path. No search API, MCP tool, schema or dependency change.
 
 ### Tests
-- A missing store is an error; an empty store and a range with no dialogs list nothing; newest first with capture id, source and created time; `since` inclusive and `until` exclusive; project, session and limit; a tagged search keeps the `memories` path. The test rows exist only in the store, so a hit proves the store was read.
+- A missing store is an error; an empty store lists nothing even when `memories` has dialogs; newest first with capture id, source and created time; an empty range; `since` inclusive and `until` exclusive; a dialog only in the store, or only in `memories`, is not listed; a sensitive dialog stays hidden unless `include_sensitive` is set; project, session and limit; a scan past the deadline errors; a tagged search keeps the `memories` path.
 
 ## 2026-11-29 — Dialog status (Mill Board #1650, D172, D173)
 
