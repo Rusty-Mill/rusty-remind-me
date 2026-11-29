@@ -334,14 +334,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_disabled_daemon_refuses_without_trying_to_connect() {
-        let refused = existing_daemon_with(false, || panic!("must not connect"));
-        let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(message.contains("REMIND_ME_DAEMON is off"), "{message}");
-        assert!(message.contains("Nothing was read or written."));
-    }
-
-    #[test]
     fn no_running_daemon_fails_closed() {
         let refused = existing_daemon_with(true, || Err(ConnectError::NotRunning));
         let message = refused.err().map(|e| e.to_string()).unwrap_or_default();

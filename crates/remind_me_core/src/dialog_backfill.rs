@@ -395,7 +395,7 @@ pub(crate) fn append_digest(appends: &[Append]) -> String {
 }
 
 /// sha256 over `hashes` sorted, one per line.
-fn digest(hashes: &[String]) -> String {
+pub(crate) fn digest(hashes: &[String]) -> String {
     let mut sorted: Vec<&str> = hashes.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     content_key(sorted.join("\n").as_bytes())

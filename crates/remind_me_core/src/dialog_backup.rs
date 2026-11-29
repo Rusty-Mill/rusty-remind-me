@@ -56,7 +56,7 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
 }
 
 /// `path` with `.partial` appended to its whole name.
-fn partial_of(path: &Path) -> PathBuf {
+pub(crate) fn partial_of(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".partial");
     PathBuf::from(name)
@@ -245,8 +245,9 @@ pub fn verify(package: &Path) -> Result<u64> {
 ///
 /// # Errors
 ///
-/// [`StoreError::Invalid`] if `store_dir` exists, its parent directory does
-/// not, or the package fails
+/// [`StoreError::Invalid`] if `store_dir` or its staging directory
+/// `<store_dir>.partial` exists, its parent directory does not, or the
+/// package fails
 /// [`verify`]; otherwise the filesystem's error. Nothing is left at
 /// `store_dir` on error, with the same exception as [`create`]: if the final
 /// flush of its parent fails, the checked store is already in place and the
@@ -261,8 +262,14 @@ pub fn restore(package: &Path, store_dir: &Path) -> Result<u64> {
     let manifest = read_manifest(package)?;
     check(package, &manifest)?;
     let partial = partial_of(store_dir);
-    if partial.exists() {
-        std::fs::remove_dir_all(&partial).map_err(io_error(&partial))?;
+    // Never clear a staging path this call did not create: it may hold an
+    // earlier or unrelated operation's state. `make_staging` creates it
+    // exclusively, and only that directory is removed on error.
+    if partial.symlink_metadata().is_ok() {
+        return Err(StoreError::Invalid(format!(
+            "dialog restore: {} already exists; check and remove it first. Nothing was written",
+            partial.display()
+        )));
     }
     make_staging(&partial)?;
     let restored = put_back(package, &partial, &manifest).inspect_err(|_| {
