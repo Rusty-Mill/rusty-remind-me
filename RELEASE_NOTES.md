@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Dialog status and dated dialog listing (Mill Board #1650, D172)
+
+### Added
+- `rusty-remind-me dialogs status` prints the dialog store's newest and oldest dialog (id, capture id, session, project, created time) and its row count as JSON. Both ends are `null` on an empty store. It reads the store read only through an already-running daemon, and says so when there is no dialog store. `DialogStore::bounds` is the one new read-only port method, with a conformance case.
+
+### Tests
+- Searching with no query and a `since`/`until` window, with dialogs asked for by category, lists them newest first with capture id, source and created time. The tests cover an empty store, a range with no dialogs, and the boundary: `since` is inclusive and `until` exclusive. This search path already existed and reads the `memories` dialog rows, which stay the record (D82); the tests pin it. Switching it to read the dialog store is not part of this change.
+
 ## 2026-11-29 — Dialog restore never replaces a destination created mid-run (Mill Board #528, D170, D171)
 
 ### Fixed

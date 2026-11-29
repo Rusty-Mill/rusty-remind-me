@@ -42,6 +42,7 @@ pub mod dialog_rebuild;
 pub mod dialog_reconcile;
 pub mod dialog_shadow;
 pub mod dialog_split;
+pub mod dialog_status;
 pub mod digest;
 pub mod duplicates;
 pub mod embedder;

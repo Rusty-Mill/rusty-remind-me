@@ -105,6 +105,14 @@ pub trait DialogStore {
     ///
     /// [`StoreError`] if the store cannot be read.
     fn count(&self) -> Result<u64>;
+    /// The newest and the oldest dialog by `created_at` (a tie goes to the
+    /// greatest id for the newest, the smallest for the oldest), or `None`
+    /// when the store is empty. Read only (#1650, D172).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the store cannot be read.
+    fn bounds(&self) -> Result<Option<(DialogRecord, DialogRecord)>>;
     /// Visit every dialog, oldest first (ties by id). An error from `visit`
     /// stops the scan and is returned.
     ///
@@ -254,6 +262,19 @@ pub mod conformance {
         assert!(s.for_capture("none").unwrap().is_empty());
     }
 
+    pub fn bounds_are_the_newest_and_the_oldest(s: &mut dyn DialogStore) {
+        assert_eq!(s.bounds().unwrap(), None);
+        let mid = record("b", "c1", "2026-11-25T00:00:02Z", "2");
+        s.append(&mid).unwrap();
+        let (newest, oldest) = s.bounds().unwrap().unwrap();
+        assert_eq!((newest.id.as_str(), oldest.id.as_str()), ("b", "b"));
+        let old = record("z", "c2", "2026-11-25T00:00:01Z", "1");
+        let new = record("a", "c3", "2026-11-25T00:00:03Z", "3");
+        s.append(&old).unwrap();
+        s.append(&new).unwrap();
+        assert_eq!(s.bounds().unwrap(), Some((new, old)));
+    }
+
     pub fn scan_visits_every_row_oldest_first(s: &mut dyn DialogStore) {
         s.append(&record("b", "c1", "2026-11-25T00:00:02Z", "2"))
             .unwrap();
@@ -294,6 +315,10 @@ macro_rules! dialog_conformance {
         #[test]
         fn dialog_for_capture_is_oldest_first() {
             conformance::for_capture_is_oldest_first(&mut $make);
+        }
+        #[test]
+        fn dialog_bounds_are_the_newest_and_the_oldest() {
+            conformance::bounds_are_the_newest_and_the_oldest(&mut $make);
         }
         #[test]
         fn dialog_scan_visits_every_row_oldest_first() {
