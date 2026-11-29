@@ -119,11 +119,30 @@ pub fn planned(store: &Store<'_>) -> Result<Planned> {
     report(store, rows, None, &splits)
 }
 
-/// A plan: its report and the rows it would append, in id order.
+/// A plan: its report and the rows it would append, in id order. Only
+/// this crate builds or changes one, so the rows an apply writes are the
+/// rows planned (D168).
 #[derive(Clone, Debug)]
 pub struct Planned {
-    pub report: Report,
-    pub appends: Vec<Append>,
+    pub(crate) report: Report,
+    pub(crate) appends: Vec<Append>,
+}
+
+impl Planned {
+    /// The dry-run report.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// The rows the apply would append, in id order.
+    pub fn appends(&self) -> &[Append] {
+        &self.appends
+    }
+
+    /// The report, dropping the rows.
+    pub fn into_report(self) -> Report {
+        self.report
+    }
 }
 
 /// One row the apply would append: the live `memories` row and the store
@@ -243,7 +262,7 @@ fn report(
     let appending: Vec<String> = appends.iter().map(|a| a.record.canonical_hash()).collect();
     report.would_append = appends.len() as u64;
     report.would_append_bytes = appends.iter().map(|a| a.row.content.len() as u64).sum();
-    report.append_digest = digest(&appending);
+    report.append_digest = append_digest(&appends);
     stored.extend(appending);
     report.target_rows = stored.len() as u64;
     report.target_digest = digest(&stored);
@@ -366,6 +385,13 @@ fn compare_store(
         Ok(())
     })?;
     Ok(hashes)
+}
+
+/// The `append_digest` of `appends`: [`digest`] over their records'
+/// canonical hashes.
+pub(crate) fn append_digest(appends: &[Append]) -> String {
+    let hashes: Vec<String> = appends.iter().map(|a| a.record.canonical_hash()).collect();
+    digest(&hashes)
 }
 
 /// sha256 over `hashes` sorted, one per line.

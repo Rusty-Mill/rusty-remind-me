@@ -97,9 +97,12 @@ fn an_approved_plan_is_appended_verified_and_backed_up_first() {
     let memories_before = live_json(&db);
 
     let p = planned(&db.store()).unwrap();
-    assert_eq!((p.report.would_append, p.report.already_present), (3, 1));
-    let digest = p.report.append_digest.clone();
-    let target = p.report.target_digest.clone();
+    assert_eq!(
+        (p.report().would_append, p.report().already_present),
+        (3, 1)
+    );
+    let digest = p.report().append_digest.clone();
+    let target = p.report().target_digest.clone();
     let applied = apply(&db, p, &digest).unwrap();
 
     assert_eq!(
@@ -132,7 +135,7 @@ fn with_no_store_yet_the_apply_creates_it_and_takes_no_backup() {
     imported(&db, &[("mem_a", "imp_1", "only row")]);
 
     let p = planned(&db.store()).unwrap();
-    let digest = p.report.append_digest.clone();
+    let digest = p.report().append_digest.clone();
     let applied = apply(&db, p, &digest).unwrap();
 
     assert_eq!((applied.backup, applied.appended), (None, 1));
@@ -180,8 +183,8 @@ fn a_plan_with_findings_is_refused_at_the_write_entry_point() {
     })
     .unwrap();
     let p = planned(&db.store()).unwrap();
-    assert!(p.report.findings() > 0);
-    let digest = p.report.append_digest.clone();
+    assert!(p.report().findings() > 0);
+    let digest = p.report().append_digest.clone();
 
     let refused = apply(&db, p, &digest);
     assert!(
@@ -205,7 +208,7 @@ fn a_row_edited_after_the_plan_stops_the_apply_and_a_fresh_plan_finishes() {
         ],
     );
     let p = planned(&db.store()).unwrap();
-    let digest = p.report.append_digest.clone();
+    let digest = p.report().append_digest.clone();
     let edit = MemoryEdit {
         content: Some("edited after the plan".into()),
         ..MemoryEdit::at("2026-11-29T00:00:00Z")
@@ -224,10 +227,10 @@ fn a_row_edited_after_the_plan_stops_the_apply_and_a_fresh_plan_finishes() {
     // digest applies the rest.
     let again = planned(&db.store()).unwrap();
     assert_eq!(
-        (again.report.would_append, again.report.already_present),
+        (again.report().would_append, again.report().already_present),
         (1, 1)
     );
-    let digest = again.report.append_digest.clone();
+    let digest = again.report().append_digest.clone();
     let applied = apply(&db, again, &digest).unwrap();
     assert_eq!((applied.appended, applied.verified), (1, 1));
     assert_eq!(store_rows(&dir), 2);
@@ -240,7 +243,7 @@ fn rows_already_written_by_an_interrupted_run_count_as_present() {
     let (dir, db) = fresh("resume");
     imported(&db, &[("mem_a", "imp_1", "one"), ("mem_b", "imp_2", "two")]);
     let p = planned(&db.store()).unwrap();
-    let first = p.appends[0].clone();
+    let first = p.appends()[0].clone();
     // An interrupted run wrote the first row, blob then row.
     let store = store_dir(&dir);
     DialogLog::new(
@@ -258,7 +261,7 @@ fn rows_already_written_by_an_interrupted_run_count_as_present() {
     .unwrap();
 
     // Applying the same plan again is idempotent for that row.
-    let digest = p.report.append_digest.clone();
+    let digest = p.report().append_digest.clone();
     let applied = apply(&db, p, &digest).unwrap();
     assert_eq!(
         (applied.appended, applied.already_present, applied.verified),
@@ -275,7 +278,7 @@ fn a_damaged_blob_under_a_present_row_stops_the_apply_before_any_write() {
     let (dir, db) = fresh("damaged");
     imported(&db, &[("mem_a", "imp_1", "one"), ("mem_b", "imp_2", "two")]);
     let p = planned(&db.store()).unwrap();
-    let first = p.appends[0].clone();
+    let first = p.appends()[0].clone();
     let store = store_dir(&dir);
     DialogLog::new(
         SqliteDialogs::open(&store).unwrap(),
@@ -293,7 +296,7 @@ fn a_damaged_blob_under_a_present_row_stops_the_apply_before_any_write() {
     let blob = BlobStore::new(store.join("blobs")).path(&first.record.body_hash);
     std::fs::write(&blob, b"damaged").unwrap();
 
-    let digest = p.report.append_digest.clone();
+    let digest = p.report().append_digest.clone();
     let err = apply(&db, p, &digest).unwrap_err();
     assert!(
         matches!(&err, ApplyError::Store(_)) && err.to_string().contains("blob"),
@@ -310,7 +313,7 @@ fn a_row_moved_to_another_import_after_the_plan_stops_the_apply() {
     let (dir, db) = fresh("regrouped");
     imported(&db, &[("mem_a", "imp_1", "same text")]);
     let p = planned(&db.store()).unwrap();
-    let digest = p.report.append_digest.clone();
+    let digest = p.report().append_digest.clone();
     let moved = MemoryEdit {
         metadata: Some(serde_json::json!({ "import_id": "imp_2" })),
         ..MemoryEdit::at("2026-07-31T00:00:00Z")
@@ -363,8 +366,8 @@ fn rows_applied_under_a_conversation_id_pass_the_store_check() {
     );
 
     let p = planned(&db.store()).unwrap();
-    assert_eq!(p.report.minted_by_key["conversation"].groups, 2);
-    let digest = p.report.append_digest.clone();
+    assert_eq!(p.report().minted_by_key["conversation"].groups, 2);
+    let digest = p.report().append_digest.clone();
     apply(&db, p, &digest).unwrap();
 
     let check = remind_me_core::dialog_reconcile::check(

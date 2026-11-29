@@ -441,7 +441,7 @@ fn an_archived_export_moves_under_one_id_per_conversation() {
     assert_eq!(
         Report {
             export_dir: None,
-            ..snapshotted.report
+            ..snapshotted.into_report()
         },
         report
     );
@@ -495,7 +495,9 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         let snapshot = Snapshot::take(&store, exports)?;
         let splits = snapshot.split();
         match snapshot.finish(&store, &splits)? {
-            Finished::Planned(planned) => Ok::<_, remind_me_core::db::StoreError>(planned.report),
+            Finished::Planned(planned) => {
+                Ok::<_, remind_me_core::db::StoreError>(planned.into_report())
+            }
             Finished::Stale => panic!("nothing changed under one store"),
         }
     };

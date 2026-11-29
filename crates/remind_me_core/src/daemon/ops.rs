@@ -593,7 +593,7 @@ const EXPORT_SCAN_BUSY: &str =
 /// is read and hashed before it, the split runs between two short holds.
 fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
     let planned = backfill_phased(db, dir, || {})?;
-    serde_json::to_value(planned.report).map_err(|e| e.to_string())
+    serde_json::to_value(planned.into_report()).map_err(|e| e.to_string())
 }
 
 /// Plan again, as the dry run does, refuse unless it is the approved one,

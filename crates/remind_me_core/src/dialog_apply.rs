@@ -16,7 +16,7 @@ use crate::db::dialogs::{dir_beside, DialogLog, DialogRecord, DialogStore, NewDi
 use crate::db::memories::Memories;
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, Store, StoreError};
-use crate::dialog_backfill::{fingerprint, Append, Planned, Report};
+use crate::dialog_backfill::{append_digest, fingerprint, Append, Planned, Report};
 use crate::models::DIALOG_CATEGORY;
 use crate::Database;
 use serde::{Deserialize, Serialize};
@@ -31,8 +31,10 @@ pub enum Refused {
     /// The plan has findings that would stop the apply (drift, orphans,
     /// bad blobs).
     Findings(usize),
-    /// The plan differs from the dry run that was approved.
+    /// The rows to append differ from the dry run that was approved.
     Digest { expected: String, planned: String },
+    /// A row to append does not match its own report or `memories` row.
+    Inconsistent,
 }
 
 impl std::fmt::Display for Refused {
@@ -45,6 +47,11 @@ impl std::fmt::Display for Refused {
             Self::Digest { expected, planned } => write!(
                 f,
                 "dialogs backfill --apply: the plan's append_digest is {planned}, not {expected}; \
+                 nothing was written. Rerun the dry run and pass its append_digest"
+            ),
+            Self::Inconsistent => write!(
+                f,
+                "dialogs backfill --apply: the plan's rows do not match its report; \
                  nothing was written. Rerun the dry run and pass its append_digest"
             ),
         }
@@ -94,20 +101,35 @@ pub struct Applied {
     pub plan: Report,
 }
 
-/// Refuse `planned` unless it has no findings and its `append_digest` is
-/// `expected`.
+/// Refuse `planned` unless it has no findings and the digest of the rows
+/// it would actually append is `expected`: computed from the records
+/// here, not taken from the report.
 fn gate(planned: &Planned, expected: &str) -> std::result::Result<(), Refused> {
     let findings = planned.report.findings();
     if findings > 0 {
         return Err(Refused::Findings(findings));
     }
-    if planned.report.append_digest != expected {
+    let actual = append_digest(&planned.appends);
+    if actual != expected {
         return Err(Refused::Digest {
             expected: expected.to_owned(),
-            planned: planned.report.append_digest.clone(),
+            planned: actual,
         });
     }
+    if planned.report.append_digest != actual || !planned.appends.iter().all(consistent) {
+        return Err(Refused::Inconsistent);
+    }
     Ok(())
+}
+
+/// Whether `append`'s record is its row's: same id, and a body hash and
+/// size that are the row's content.
+fn consistent(append: &Append) -> bool {
+    let r = &append.record;
+    let body = append.row.content.as_bytes();
+    r.id == append.row.id
+        && r.body_bytes == body.len() as u64
+        && r.body_hash == crate::blobs::content_key(body)
 }
 
 /// Refuse `planned` unless it has no findings and its `append_digest` is
@@ -275,11 +297,12 @@ mod tests {
 
     #[test]
     fn the_gate_refuses_findings_before_the_digest() {
+        let empty = append_digest(&[]);
         let clean = Report {
-            append_digest: "d".into(),
+            append_digest: empty.clone(),
             ..Report::default()
         };
-        assert_eq!(gate(&planned(clean.clone()), "d"), Ok(()));
+        assert_eq!(gate(&planned(clean.clone()), &empty), Ok(()));
         assert!(matches!(
             gate(&planned(clean.clone()), "e"),
             Err(Refused::Digest { .. })
@@ -289,7 +312,86 @@ mod tests {
             no_memory: vec!["mem_2".into()],
             ..clean
         };
-        assert_eq!(gate(&planned(drifted), "d"), Err(Refused::Findings(2)));
+        assert_eq!(gate(&planned(drifted), &empty), Err(Refused::Findings(2)));
+    }
+
+    /// A fresh database with two imported dialog rows and its plan.
+    fn two_rows(name: &str) -> (PathBuf, Database, Planned) {
+        let root = std::env::temp_dir().join(format!(
+            "rrm_apply_unit_{name}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Database::open(root.join("remind_me.db")).unwrap();
+        for (id, text) in [("mem_a", "first body"), ("mem_b", "second body")] {
+            Memories::new(&db.store())
+                .insert(&crate::db::memories::NewMemory {
+                    category: DIALOG_CATEGORY.into(),
+                    source: "import".into(),
+                    metadata: serde_json::json!({ "import_id": "imp_1" }),
+                    ..crate::db::memories::NewMemory::new(id, text, "2026-07-31T00:00:00Z")
+                })
+                .unwrap();
+        }
+        let p = crate::dialog_backfill::planned(&db.store()).unwrap();
+        (root, db, p)
+    }
+
+    /// Apply `changed` under `approved` and require a refusal with no
+    /// dialog store and no backup made.
+    fn refused_untouched(root: &Path, db: &Database, changed: Planned, approved: &str) -> Refused {
+        let err = apply(db, changed, approved).unwrap_err();
+        let ApplyError::Refused(refused) = err else {
+            panic!("expected a refusal, got {err}");
+        };
+        assert!(
+            !store_dir(&db.store()).unwrap().exists(),
+            "no store written"
+        );
+        assert!(!root.join("backups").exists(), "no backup taken");
+        refused
+    }
+
+    #[test]
+    fn a_plan_changed_after_the_dry_run_is_refused_before_any_write() {
+        let (root, db, p) = two_rows("changed");
+        let approved = p.report.append_digest.clone();
+
+        // A row dropped, its report left as approved.
+        let mut dropped = p.clone();
+        dropped.appends.pop();
+        assert!(matches!(
+            refused_untouched(&root, &db, dropped, &approved),
+            Refused::Digest { .. }
+        ));
+
+        // A record regrouped under another capture id.
+        let mut regrouped = p.clone();
+        regrouped.appends[0].record.capture_id = "cap_gen_other".into();
+        assert!(matches!(
+            refused_untouched(&root, &db, regrouped, &approved),
+            Refused::Digest { .. }
+        ));
+
+        // A body swapped under an unchanged record.
+        let mut swapped = p.clone();
+        swapped.appends[0].row.content = "another body".into();
+        assert_eq!(
+            refused_untouched(&root, &db, swapped, &approved),
+            Refused::Inconsistent
+        );
+
+        // Rows and approval agree but the report does not.
+        let mut relabelled = p.clone();
+        relabelled.report.append_digest = "0".repeat(64);
+        assert_eq!(
+            refused_untouched(&root, &db, relabelled, &approved),
+            Refused::Inconsistent
+        );
+
+        // The untouched plan still applies.
+        assert_eq!(apply(&db, p, &approved).unwrap().verified, 2);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A database with one imported dialog row, applied: its directory,
