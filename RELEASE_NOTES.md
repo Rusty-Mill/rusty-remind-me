@@ -2,6 +2,17 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Dialog package verify, restore and restore drill (Mill Board #528, D169)
+
+### Added
+- `rusty-remind-me dialogs package-verify PACKAGE` checks a `.dialogs` backup package (D78) against its manifest and prints `{package, dialogs}`. It reads files only and needs no daemon.
+- `rusty-remind-me dialogs package-restore PACKAGE --into DIR [--compare-live]` restores a package as a new store directory, checked against the manifest, and prints the restored row count and `store_digest` (the backfill report's digest). It never writes over an existing directory, and it refuses the live store directory while the daemon for that database answers.
+- `--compare-live` is the restore drill's pass rule: it opens the live dialog store read only and requires every restored row to be there with the same canonical hash. `missing` and `mismatched` fail the run (exit 1); `live_only` counts captures made after the backup and never fails it. It refuses an `--into` that is the live store, or a live path with no store, before restoring anything.
+- `docs/backup-restore.md` gains the dialog steps for restoring the live store and a "Drill: dialog package" section. `docs/handoff`: D169 sets this shape. Nothing in this change runs on the remindme host; the backfill apply still waits for the drill to pass and Nano's separate go (D144, D167).
+
+### Tests
+- A restored package matches the live store, and a capture after the backup is counted as `live_only` without failing; two restores give the same digest. A live store missing a row or holding a different one fails the drill and names the ids. The drill refuses to restore into the live store, over an existing store, or against a missing live store, and writes nothing then. The CLI parses both verbs and refuses a missing package, a missing or repeated `--into`, and a repeated `--compare-live`.
+
 ## 2026-11-29 — Dialog backfill apply, gated on the approved dry run (Mill Board #528, D166–D168)
 
 ### Added

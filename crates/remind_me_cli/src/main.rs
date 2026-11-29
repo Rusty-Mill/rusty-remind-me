@@ -28,7 +28,7 @@ use remind_me_mcp::McpServer;
 use serde_json::{json, Value};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn get_target_config_paths() -> Vec<(PathBuf, &'static str, &'static str)> {
     let mut targets = Vec::new();
@@ -1835,11 +1835,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
+                if let Some(failed) = run_dialog_package(&db_path, &verb)? {
+                    if failed {
+                        std::process::exit(1);
+                    }
+                    return Ok(());
+                }
                 // Read only: only an already-running daemon. Starting one, or
                 // opening the store here, runs open-time housekeeping that
                 // writes.
                 let mut store = daemon::existing_daemon(&db_path)?;
                 let findings = match verb {
+                    DialogsVerb::PackageVerify { .. } | DialogsVerb::PackageRestore { .. } => {
+                        unreachable!("handled by run_dialog_package")
+                    }
                     DialogsVerb::Check { full } => {
                         let report: Option<DialogReport> =
                             daemon_plan(&mut store, Op::DialogsCheck { full })?;
@@ -1897,7 +1906,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
                              dialogs backfill [--export-dir DIR] \
-                             [--apply --append-digest HEX]";
+                             [--apply --append-digest HEX] | \
+                             dialogs package-verify PACKAGE | \
+                             dialogs package-restore PACKAGE --into DIR [--compare-live]";
+
+/// Run a package verb, which needs no daemon: `Some(failed)`, or `None`
+/// for any other verb.
+fn run_dialog_package(
+    db_path: &Path,
+    verb: &DialogsVerb,
+) -> Result<Option<bool>, Box<dyn std::error::Error>> {
+    match verb {
+        DialogsVerb::PackageVerify { package } => {
+            let dialogs = remind_me_core::dialog_backup::verify(package)?;
+            let report = serde_json::json!({ "package": package, "dialogs": dialogs });
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(Some(false))
+        }
+        DialogsVerb::PackageRestore {
+            package,
+            into,
+            compare_live,
+        } => {
+            let live = remind_me_core::db::dialogs::dir_beside(db_path)
+                .ok_or("dialogs package-restore: the database path has no file name")?;
+            let into = std::path::absolute(into)?;
+            if into == std::path::absolute(&live)? && daemon::answers(db_path) {
+                return Err(
+                    "dialogs package-restore: the daemon for this database is running; \
+                            stop it before restoring into the live store. Nothing was written."
+                        .into(),
+                );
+            }
+            let live = compare_live.then_some(live.as_path());
+            let restored = remind_me_core::dialog_drill::restore(package, &into, live)?;
+            println!("{}", serde_json::to_string_pretty(&restored)?);
+            Ok(Some(restored.live.is_some_and(|l| l.failed())))
+        }
+        _ => Ok(None),
+    }
+}
 
 /// A `dialogs` subcommand.
 #[derive(Debug, PartialEq, Eq)]
@@ -1918,6 +1966,15 @@ enum DialogsVerb {
         scratch: Option<PathBuf>,
         keep: bool,
     },
+    /// `package-verify PACKAGE`: check a `.dialogs` package (D78).
+    PackageVerify { package: PathBuf },
+    /// `package-restore PACKAGE --into DIR [--compare-live]`: restore it as
+    /// a new store, optionally checked against the live store (D169).
+    PackageRestore {
+        package: PathBuf,
+        into: PathBuf,
+        compare_live: bool,
+    },
 }
 
 fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
@@ -1928,8 +1985,38 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
         ("check", [full]) if full == "--full" => Ok(DialogsVerb::Check { full: true }),
         ("rebuild-check", _) => parse_rebuild_flags(rest).ok_or_else(usage),
         ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
+        ("package-verify", [package]) if !package.starts_with("--") => {
+            Ok(DialogsVerb::PackageVerify {
+                package: PathBuf::from(package),
+            })
+        }
+        ("package-restore", [package, flags @ ..]) if !package.starts_with("--") => {
+            parse_restore_flags(package, flags).ok_or_else(usage)
+        }
         _ => Err(usage()),
     }
+}
+
+/// `--into DIR [--compare-live]`, each at most once, in any order.
+fn parse_restore_flags(package: &str, mut rest: &[String]) -> Option<DialogsVerb> {
+    let (mut into, mut compare_live) = (None, false);
+    while let Some((flag, tail)) = rest.split_first() {
+        rest = tail;
+        match flag.as_str() {
+            "--compare-live" if !compare_live => compare_live = true,
+            "--into" if into.is_none() => {
+                let (dir, tail) = rest.split_first().filter(|(d, _)| !d.starts_with("--"))?;
+                into = Some(PathBuf::from(dir));
+                rest = tail;
+            }
+            _ => return None,
+        }
+    }
+    Some(DialogsVerb::PackageRestore {
+        package: PathBuf::from(package),
+        into: into?,
+        compare_live,
+    })
 }
 
 /// `[--export-dir DIR] [--apply --append-digest HEX]`, each at most once,
@@ -2079,6 +2166,62 @@ mod tests {
             assert!(parse_dialogs_args(&args(&refused)).is_err(), "{refused:?}");
         }
         assert!(parse_dialogs_args(&args(&["backfill", "--dry-run"])).is_err());
+    }
+
+    #[test]
+    fn dialogs_package_verbs_take_a_package_and_restore_flags_once_each() {
+        assert_eq!(
+            parse_dialogs_args(&args(&["package-verify", "p.dialogs"])),
+            Ok(DialogsVerb::PackageVerify {
+                package: PathBuf::from("p.dialogs")
+            })
+        );
+        let restore = |compare_live| {
+            Ok(DialogsVerb::PackageRestore {
+                package: PathBuf::from("p.dialogs"),
+                into: PathBuf::from("scratch"),
+                compare_live,
+            })
+        };
+        assert_eq!(
+            parse_dialogs_args(&args(&[
+                "package-restore",
+                "p.dialogs",
+                "--into",
+                "scratch"
+            ])),
+            restore(false)
+        );
+        assert_eq!(
+            parse_dialogs_args(&args(&[
+                "package-restore",
+                "p.dialogs",
+                "--compare-live",
+                "--into",
+                "scratch"
+            ])),
+            restore(true)
+        );
+        for refused in [
+            vec!["package-verify"],
+            vec!["package-verify", "a", "b"],
+            vec!["package-verify", "--into"],
+            vec!["package-restore", "p.dialogs"],
+            vec!["package-restore", "p.dialogs", "--into"],
+            vec!["package-restore", "p.dialogs", "--into", "--compare-live"],
+            vec!["package-restore", "--into", "scratch"],
+            vec!["package-restore", "p", "--into", "a", "--into", "b"],
+            vec![
+                "package-restore",
+                "p",
+                "--into",
+                "a",
+                "--compare-live",
+                "--compare-live",
+            ],
+        ] {
+            assert!(parse_dialogs_args(&args(&refused)).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

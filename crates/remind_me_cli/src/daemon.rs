@@ -227,6 +227,11 @@ pub fn existing_daemon(db_path: &Path) -> Result<DaemonConnection> {
     })
 }
 
+/// Whether a daemon for `db_path` answers now, whatever the switch says.
+pub fn answers(db_path: &Path) -> bool {
+    client::connect(&Endpoint::for_db(db_path), Mode::Op).is_ok()
+}
+
 /// [`existing_daemon`] with the switch and the connector injected. It can
 /// only connect: there is no start and no local store on this path.
 fn existing_daemon_with(

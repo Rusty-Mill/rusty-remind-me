@@ -16,7 +16,7 @@ How to back up the remind-me store and how to restore it. The drill steps below 
   - the stale pre-engine `memory.db`
 
   Copy those separately if you need them back.
-- The dialog store gets its own `.dialogs` package once #528 wires it in (D78).
+- The dialog store, `memory.db.dialogs/` beside the configured database path, goes into its own package, `backups/manual-<timestamp>.dialogs` (D78), in the same run. A failure there is reported and does not fail the engine backup. Check a package with `rusty-remind-me dialogs package-verify <package>`.
 - `admin export-memories` (JSON or JSONL) is a portable second copy, but it is not a restore path. Re-importing it re-chunks the content and assigns new ids.
 
 ## Restore the live store
@@ -26,6 +26,13 @@ How to back up the remind-me store and how to restore it. The drill steps below 
 3. `cp -a ~/.remind-me/backups/<chosen>.engine ~/.remind-me/memory.engine`
 4. `sudo systemctl start remind-me-store remind-me-connector remind-me-ui`. The store's readiness wait makes starting all three together safe.
 5. Check `remind_me_server_status`.
+
+To restore the dialog store as well (D169), before step 4:
+
+- Move `~/.remind-me/memory.db.dialogs` aside. Don't delete it.
+- `rusty-remind-me dialogs package-restore ~/.remind-me/backups/<chosen>.dialogs --into ~/.remind-me/memory.db.dialogs`. It refuses while the daemon for that database answers, and it never writes over an existing directory. It checks the restored store against the package manifest.
+
+These dialog steps are written down but not exercised, like the engine ones.
 
 ## Drill: restore into a scratch copy
 
@@ -48,3 +55,13 @@ Only the restore and the scratch daemon are isolated from the live store. Two st
 The export doesn't include revision history, so revisions are checked only as files: the copy is byte-identical to the backup.
 
 Delete `$D` when you're done. A drill copy is about 745 MB.
+
+## Drill: dialog package
+
+Restores the dialog store's package into a scratch folder and checks it against the live dialog store (D169). The live store is only read, never written, and the units keep running.
+
+1. Take a backup as in step 2 of the drill above (`rusty-remind-me admin backup`, node env sourced; it prunes the oldest backup beyond 10). Note the `.dialogs` package it reports.
+2. `rusty-remind-me dialogs package-verify <package>`: prints `{package, dialogs}`; exit 1 on any mismatch.
+3. With the node env sourced (so the database path is the live one), `D=~/restore-drill/dialogs-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$D"`, then `rusty-remind-me dialogs package-restore <package> --into "$D/store" --compare-live`. It prints `{package, store, dialogs, store_digest, live: {live_rows, matched, missing, mismatched, live_only}}`.
+4. Pass means exit 0: `dialogs` equals the verify count, `matched` equals `dialogs`, and `missing` and `mismatched` are empty. `live_only` counts captures made after the backup; it is drift, not a failure.
+5. Delete `$D`.
