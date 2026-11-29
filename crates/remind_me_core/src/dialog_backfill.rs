@@ -73,6 +73,11 @@ pub struct Report {
     /// Rows, and the same digest, the store would hold after the apply.
     pub target_rows: u64,
     pub target_digest: String,
+    /// sha256 over the sorted canonical hashes of the rows the apply would
+    /// append, with their resolved capture ids: what `--apply` must be
+    /// given (D168). Captures that land meanwhile do not move it.
+    #[serde(default)]
+    pub append_digest: String,
 }
 
 /// Generated capture ids under one grouping key.
@@ -100,9 +105,33 @@ impl Report {
 ///
 /// [`crate::db::StoreError`] if either store or an archive cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
+    planned(store).map(|p| p.report)
+}
+
+/// [`plan`], keeping the rows the apply would append.
+///
+/// # Errors
+///
+/// As [`plan`].
+pub fn planned(store: &Store<'_>) -> Result<Planned> {
     let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
     let splits = split_archived(store, &rows)?;
     report(store, rows, None, &splits)
+}
+
+/// A plan: its report and the rows it would append, in id order.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub report: Report,
+    pub appends: Vec<Append>,
+}
+
+/// One row the apply would append: the live `memories` row and the store
+/// record it becomes, with its resolved capture id.
+#[derive(Clone, Debug)]
+pub struct Append {
+    pub row: Memory,
+    pub record: DialogRecord,
 }
 
 /// Why a dry run gave no report: its inputs changed between the snapshot
@@ -111,10 +140,10 @@ pub const STALE: &str =
     "dialogs backfill: the dialog rows or their sources changed during the dry run; retry";
 
 /// What [`Snapshot::finish`] found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Finished {
     /// The inputs were unchanged: the plan.
-    Report(Box<Report>),
+    Planned(Box<Planned>),
     /// The inputs changed after [`Snapshot::take`]: no report; retry.
     Stale,
 }
@@ -175,7 +204,7 @@ impl Snapshot {
             return Ok(Finished::Stale);
         }
         report(store, self.rows, Some(self.export_dir), splits)
-            .map(|r| Finished::Report(Box::new(r)))
+            .map(|p| Finished::Planned(Box::new(p)))
     }
 }
 
@@ -186,7 +215,7 @@ fn report(
     rows: Vec<Memory>,
     export_dir: Option<ExportDirCount>,
     splits: &Splits,
-) -> Result<Report> {
+) -> Result<Planned> {
     let memories = Memories::new(store);
     let mut report = Report {
         live: rows.len() as u64,
@@ -203,14 +232,22 @@ fn report(
     let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
     report.store_rows = stored.len() as u64;
     report.store_digest = digest(&stored);
-    for m in movable.values() {
-        report.would_append += 1;
-        report.would_append_bytes += m.content.len() as u64;
-        stored.push(record(m, splits).canonical_hash());
-    }
+    let mut appends: Vec<Append> = movable
+        .into_values()
+        .map(|row| Append {
+            record: record(&row, splits),
+            row,
+        })
+        .collect();
+    appends.sort_unstable_by(|a, b| a.row.id.cmp(&b.row.id));
+    let appending: Vec<String> = appends.iter().map(|a| a.record.canonical_hash()).collect();
+    report.would_append = appends.len() as u64;
+    report.would_append_bytes = appends.iter().map(|a| a.row.content.len() as u64).sum();
+    report.append_digest = digest(&appending);
+    stored.extend(appending);
     report.target_rows = stored.len() as u64;
     report.target_digest = digest(&stored);
-    Ok(report)
+    Ok(Planned { report, appends })
 }
 
 /// A fingerprint of the dry run's inputs: every live dialog row's columns

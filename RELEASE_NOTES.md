@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Dialog backfill apply, gated on the approved dry run (Mill Board #528, D166–D168)
+
+### Added
+- `rusty-remind-me dialogs backfill --apply --append-digest HEX [--export-dir DIR]` copies the live `memories` dialog rows into the dialog store, as the dry run planned. Nano's go to build it (D167) is not a go to run it: running it on a live store waits for the restore drill and his separate go (D144, D3).
+- The dry-run report gains `append_digest`, a sha256 over the rows the apply would write, with their resolved capture ids. The apply recomputes the plan exactly as the dry run does and writes nothing unless the plan has no findings and its `append_digest` is the one given. A capture that lands in between (the shadow write is on) is already in the store, so it does not change the digest. A change to any planned row does (D168).
+- Before the first write, the apply packages the dialog store into `backups/pre-backfill-<time>.dialogs` (D78). With no store yet, there is nothing to package, and the apply creates the store.
+- Rows go in batches of 256, each batch under the database lock. Each row is re-checked against `memories`, then written blob first and row second (D76). A row that changed since the plan stops the run. A row already present with the same hash is counted, not written again. After a crash or a stop, rerun the dry run and apply its new `append_digest`: the rows already written are then present, and the rest go in.
+- Afterwards, every planned row must be in the store with its planned hash. Rows the shadow write added meanwhile are reported as `appended_since`. `memories` is never written, and no capture id is written back (D147, D148, D152).
+- The op is `dialogs_backfill_apply` and runs in the daemon only; a bare store refuses it.
+- `docs/handoff`: D166 records that the 49 unarchived July imports are single Claude Code session transcripts, each already one conversation, so no original exports are needed for the host migration. D167 records Nano's go to build. D168 sets the apply's design.
+
+### Tests
+- An approved plan is backed up, appended and verified, `memories` is unchanged, and a second dry run has nothing left with the same target digest. With no store yet, the apply creates it without a backup. A row added after the dry run changes the digest and is refused with nothing written. A row edited after the plan stops the apply, and a fresh plan finishes the rest. A row written by an interrupted run counts as present. The gate refuses findings before it checks the digest. The op refuses a bare store and a wrong digest. The CLI parses the apply flags and refuses a missing, short or uppercase digest, and a repeated flag.
+
 ## 2026-11-28 — HTTP add route takes `project` and `memory_type` (Mill Board #1632)
 
 ### Added

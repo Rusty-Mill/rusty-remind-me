@@ -9,6 +9,7 @@ mod session;
 use daemon::Store;
 use remind_me_api::ApiServer;
 use remind_me_core::daemon::ops::{Op, TopicAction};
+use remind_me_core::dialog_apply::Applied as BackfillApplied;
 use remind_me_core::dialog_backfill::Report as BackfillReport;
 use remind_me_core::dialog_rebuild::Report as RebuildReport;
 use remind_me_core::dialog_reconcile::Report as DialogReport;
@@ -1857,6 +1858,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&report)?);
                         report.findings()
                     }
+                    DialogsVerb::BackfillApply {
+                        append_digest,
+                        export_dir,
+                    } => {
+                        let export_dir = export_dir.map(std::path::absolute).transpose()?;
+                        let op = Op::DialogsBackfillApply {
+                            append_digest,
+                            export_dir,
+                        };
+                        let applied: BackfillApplied = daemon_plan(&mut store, op)?;
+                        println!("{}", serde_json::to_string_pretty(&applied)?);
+                        0
+                    }
                     DialogsVerb::RebuildCheck { scratch, keep } => {
                         // The daemon may run elsewhere: give it an absolute path.
                         let scratch = scratch.map(std::path::absolute).transpose()?;
@@ -1882,20 +1896,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
-                             dialogs backfill [--export-dir DIR]";
-
-/// Why `dialogs backfill --apply` is refused.
-const APPLY_NOT_BUILT: &str =
-    "dialogs backfill --apply: not built: waits for Nano's go after the counts (D144, D3)";
+                             dialogs backfill [--export-dir DIR] \
+                             [--apply --append-digest HEX]";
 
 /// A `dialogs` subcommand.
 #[derive(Debug, PartialEq, Eq)]
 enum DialogsVerb {
     /// `check [--full]`: `full` re-hashes every blob.
     Check { full: bool },
-    /// `backfill [--export-dir DIR]`: the dry run; there is no apply yet.
-    /// `export_dir` holds original chat exports for files with no archive.
+    /// `backfill [--export-dir DIR]`: the dry run. `export_dir` holds
+    /// original chat exports for files with no archive.
     Backfill { export_dir: Option<PathBuf> },
+    /// `backfill --apply --append-digest HEX [--export-dir DIR]`: append the
+    /// plan whose dry run reported `append_digest` (D168).
+    BackfillApply {
+        append_digest: String,
+        export_dir: Option<PathBuf>,
+    },
     /// `rebuild-check [--scratch DIR] [--keep]`.
     RebuildCheck {
         scratch: Option<PathBuf>,
@@ -1910,15 +1927,52 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
         ("check", []) => Ok(DialogsVerb::Check { full: false }),
         ("check", [full]) if full == "--full" => Ok(DialogsVerb::Check { full: true }),
         ("rebuild-check", _) => parse_rebuild_flags(rest).ok_or_else(usage),
-        ("backfill", []) => Ok(DialogsVerb::Backfill { export_dir: None }),
-        ("backfill", [flag, dir]) if flag == "--export-dir" && !dir.starts_with("--") => {
-            Ok(DialogsVerb::Backfill {
-                export_dir: Some(PathBuf::from(dir)),
-            })
-        }
-        ("backfill", [apply]) if apply == "--apply" => Err(APPLY_NOT_BUILT.to_string()),
+        ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
         _ => Err(usage()),
     }
+}
+
+/// `[--export-dir DIR] [--apply --append-digest HEX]`, each at most once,
+/// in any order. `--apply` needs a 64-hex `--append-digest`, and the digest
+/// means nothing without it.
+fn parse_backfill_flags(mut rest: &[String]) -> Option<DialogsVerb> {
+    let (mut export_dir, mut apply, mut digest) = (None, false, None);
+    while let Some((flag, tail)) = rest.split_first() {
+        rest = tail;
+        match flag.as_str() {
+            "--apply" if !apply => apply = true,
+            "--export-dir" | "--append-digest" => {
+                // Another option is a missing value, never a directory or digest.
+                let (value, tail) = rest.split_first().filter(|(v, _)| !v.starts_with("--"))?;
+                rest = tail;
+                let slot = if flag == "--export-dir" {
+                    &mut export_dir
+                } else {
+                    &mut digest
+                };
+                if slot.replace(value.clone()).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let export_dir = export_dir.map(PathBuf::from);
+    match (apply, digest) {
+        (false, None) => Some(DialogsVerb::Backfill { export_dir }),
+        (true, Some(append_digest)) if is_digest(&append_digest) => {
+            Some(DialogsVerb::BackfillApply {
+                append_digest,
+                export_dir,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A sha256 in lowercase hex, as the dry run prints it.
+fn is_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `[--scratch DIR] [--keep]`, each at most once, in any order.
@@ -1974,7 +2028,7 @@ mod tests {
     }
 
     #[test]
-    fn dialogs_backfill_is_a_dry_run_and_refuses_apply() {
+    fn dialogs_backfill_parses_the_dry_run_and_the_gated_apply() {
         assert_eq!(
             parse_dialogs_args(&args(&["backfill"])),
             Ok(DialogsVerb::Backfill { export_dir: None })
@@ -1987,10 +2041,43 @@ mod tests {
         );
         assert!(parse_dialogs_args(&args(&["backfill", "--export-dir"])).is_err());
         assert!(parse_dialogs_args(&args(&["backfill", "--export-dir", "--apply"])).is_err());
+        let digest = "ab".repeat(32);
         assert_eq!(
-            parse_dialogs_args(&args(&["backfill", "--apply"])),
-            Err(APPLY_NOT_BUILT.to_string())
+            parse_dialogs_args(&args(&["backfill", "--apply", "--append-digest", &digest])),
+            Ok(DialogsVerb::BackfillApply {
+                append_digest: digest.clone(),
+                export_dir: None
+            })
         );
+        assert_eq!(
+            parse_dialogs_args(&args(&[
+                "backfill",
+                "--export-dir",
+                "exports",
+                "--append-digest",
+                &digest,
+                "--apply"
+            ])),
+            Ok(DialogsVerb::BackfillApply {
+                append_digest: digest.clone(),
+                export_dir: Some(PathBuf::from("exports"))
+            })
+        );
+        for refused in [
+            vec!["backfill", "--apply"],
+            vec!["backfill", "--append-digest", &digest],
+            vec!["backfill", "--apply", "--append-digest", "short"],
+            vec![
+                "backfill",
+                "--apply",
+                "--append-digest",
+                &digest.to_uppercase(),
+            ],
+            vec!["backfill", "--apply", "--apply", "--append-digest", &digest],
+            vec!["backfill", "--export-dir", "a", "--export-dir", "b"],
+        ] {
+            assert!(parse_dialogs_args(&args(&refused)).is_err(), "{refused:?}");
+        }
         assert!(parse_dialogs_args(&args(&["backfill", "--dry-run"])).is_err());
     }
 
