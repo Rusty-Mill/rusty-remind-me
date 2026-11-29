@@ -1352,13 +1352,16 @@ fn raw_fallback(
     Ok(outcome)
 }
 
-/// `input`'s tag, entity and repo filters, resolved against the store.
-/// `None` when the entity names nothing this store knows, so no memory can
-/// match. Blank values are unset.
+/// `input`'s tag, entity, repo and memory_type filters, resolved against the
+/// store. `None` when the entity names nothing this store knows, so no memory
+/// can match. Blank values are unset; an unknown memory_type is an error.
 fn resolve_narrowing(store: &Store<'_>, input: &MemorySearchInput) -> Result<Option<Narrowing>> {
     fn clean(v: &Option<String>) -> Option<&str> {
         v.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
+    let memory_type = clean(&input.filters.memory_type)
+        .map(str::parse::<crate::kinds::MemoryKind>)
+        .transpose()?;
     let entity = match clean(&input.filters.entity) {
         None => None,
         Some(name) => {
@@ -1404,6 +1407,7 @@ fn resolve_narrowing(store: &Store<'_>, input: &MemorySearchInput) -> Result<Opt
         entity,
         topic,
         repo: clean(&input.filters.repo).and_then(crate::context::normalize_remote),
+        memory_type,
         projectless: false,
     }))
 }
