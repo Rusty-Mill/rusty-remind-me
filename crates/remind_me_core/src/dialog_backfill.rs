@@ -20,7 +20,7 @@ use crate::db::sqlite::SqliteDialogs;
 use crate::db::{Result, Store};
 use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
-    as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
+    as_record, blob_state, matches_stored, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
 use crate::dialog_split::{
     sources, split, split_archived, FallbackCount, Residual, Sources, SplitCount, Splits,
@@ -355,7 +355,11 @@ fn compare_store(
         };
         match live {
             None => report.no_memory.push(r.id),
-            Some(m) if record(&m, splits).canonical_hash() == hash => report.already_present += 1,
+            // A stored generated id stands even when this plan would mint
+            // another, such as after the export that split it is gone.
+            Some(m) if record(&m, splits).canonical_hash() == hash || matches_stored(&m, &r) => {
+                report.already_present += 1;
+            }
             Some(_) => report.drift.push(r.id),
         }
         hashes.push(hash);

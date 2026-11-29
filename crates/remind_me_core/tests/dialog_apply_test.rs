@@ -377,5 +377,18 @@ fn rows_applied_under_a_conversation_id_pass_the_store_check() {
         (check.rows, check.findings(), check.not_migrated),
         (3, 0, 0)
     );
+
+    // With the export gone, a new plan would mint one id for the whole
+    // file, yet the rows already stored under conversation ids stand.
+    std::fs::remove_dir_all(dir.join("archive")).unwrap();
+    let after = plan(&db.store()).unwrap();
+    assert!(
+        !after.minted_by_key.contains_key("conversation"),
+        "{after:?}"
+    );
+    assert_eq!(
+        (after.findings(), after.already_present, after.would_append),
+        (0, 3, 0)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
