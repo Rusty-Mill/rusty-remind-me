@@ -18,10 +18,13 @@ use crate::db::dialogs::DialogStore;
 use crate::db::memories::Memories;
 use crate::db::sqlite::SqliteDialogs;
 use crate::db::{Result, Store};
+use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
     as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
-use crate::dialog_split::{resolve, FallbackCount, Residual, SplitCount, Splits};
+use crate::dialog_split::{
+    sources, split, split_archived, FallbackCount, Residual, Sources, SplitCount, Splits,
+};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,6 +58,9 @@ pub struct Report {
     pub conversation_fallback: BTreeMap<String, FallbackCount>,
     /// Rows of split files that kept the file's id.
     pub residual_rows: Residual,
+    /// The supplied export folder's scan, when `--export-dir` was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_dir: Option<ExportDirCount>,
     /// Store rows whose blob is missing or the wrong size.
     pub blob_missing: Vec<String>,
     pub blob_mismatch: Vec<String>,
@@ -85,37 +91,157 @@ impl Report {
     }
 }
 
-/// Plan the backfill of `store`'s dialog rows, writing nothing.
+/// Plan the backfill of `store`'s dialog rows, writing nothing. With no
+/// export folder, each imported file's archive is read, split and dropped
+/// before the next, under the caller's one store, so no budget applies
+/// (D165); [`Snapshot`] is the export-folder mode.
 ///
 /// # Errors
 ///
-/// [`crate::db::StoreError`] if either store cannot be read.
+/// [`crate::db::StoreError`] if either store or an archive cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
+    let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
+    let splits = split_archived(store, &rows)?;
+    report(store, rows, None, &splits)
+}
+
+/// Why a dry run gave no report: its inputs changed between the snapshot
+/// and the report (D163). Nothing was planned; run it again.
+pub const STALE: &str =
+    "dialogs backfill: the dialog rows or their sources changed during the dry run; retry";
+
+/// What [`Snapshot::finish`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finished {
+    /// The inputs were unchanged: the plan.
+    Report(Box<Report>),
+    /// The inputs changed after [`Snapshot::take`]: no report; retry.
+    Stale,
+}
+
+/// What the dry run reads from the store before it splits: the live dialog
+/// rows and the bytes their imported files split by. Lets a caller holding
+/// the database lock take it, release the lock for [`Snapshot::split`],
+/// and take it again for [`Snapshot::finish`].
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    rows: Vec<Memory>,
+    sources: Sources,
+    export_dir: ExportDirCount,
+    /// [`revision`] at the time of the take.
+    revision: String,
+}
+
+impl Snapshot {
+    /// Read the live dialog rows and their files' bytes: archives first,
+    /// then the original exports in `exports` (D154), within one archive
+    /// budget (D164).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::db::StoreError`] if the store or an archive cannot be read.
+    pub fn take(store: &Store<'_>, mut exports: Exports) -> Result<Self> {
+        let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
+        let export_dir = exports.count.clone();
+        let sources = sources(store, &rows, &mut exports)?;
+        let revision = revision(store, &rows, &sources)?;
+        Ok(Self {
+            rows,
+            sources,
+            export_dir,
+            revision,
+        })
+    }
+
+    /// Split the imported files by conversation. Takes no store, so the
+    /// parsing and matching run without the database lock.
+    pub fn split(&self) -> Splits {
+        split(&self.rows, &self.sources)
+    }
+
+    /// Compare against the dialog store and count, with the `splits` from
+    /// [`Snapshot::split`]. First reads the dialog rows and their sources
+    /// again: if any was added, edited or removed since [`Snapshot::take`],
+    /// the snapshot is stale and no report is built (D163). A capture
+    /// committed in between is looked up again, as before.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::db::StoreError`] if either store cannot be read.
+    pub fn finish(self, store: &Store<'_>, splits: &Splits) -> Result<Finished> {
+        let memories = Memories::new(store);
+        let now = memories.exportable(false, Some(DIALOG_CATEGORY), &[])?;
+        if revision(store, &now, &self.sources)? != self.revision {
+            return Ok(Finished::Stale);
+        }
+        report(store, self.rows, Some(self.export_dir), splits)
+            .map(|r| Finished::Report(Box::new(r)))
+    }
+}
+
+/// Build the report for `rows` and their `splits`: count, compare against
+/// the dialog store and digest. Shared by [`plan`] and [`Snapshot::finish`].
+fn report(
+    store: &Store<'_>,
+    rows: Vec<Memory>,
+    export_dir: Option<ExportDirCount>,
+    splits: &Splits,
+) -> Result<Report> {
     let memories = Memories::new(store);
-    let rows = memories.exportable(false, Some(DIALOG_CATEGORY), &[])?;
     let mut report = Report {
         live: rows.len() as u64,
         sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
+        export_dir,
         ..Report::default()
     };
-    let splits = resolve(store, &rows)?;
-    count_minted(&rows, &splits, &mut report);
+    count_minted(&rows, splits, &mut report);
     report.conversation_split = splits.split.clone();
     report.conversation_fallback = splits.fallback.clone();
     report.residual_rows = splits.residual.clone();
     let mut movable: HashMap<String, Memory> =
         rows.into_iter().map(|m| (m.id.clone(), m)).collect();
-    let mut stored = compare_store(store, &memories, &splits, &mut movable, &mut report)?;
+    let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
     report.store_rows = stored.len() as u64;
     report.store_digest = digest(&stored);
     for m in movable.values() {
         report.would_append += 1;
         report.would_append_bytes += m.content.len() as u64;
-        stored.push(record(m, &splits).canonical_hash());
+        stored.push(record(m, splits).canonical_hash());
     }
     report.target_rows = stored.len() as u64;
     report.target_digest = digest(&stored);
     Ok(report)
+}
+
+/// A fingerprint of the dry run's inputs: every live dialog row's columns
+/// that the plan reads (not its access counters), and what each imported
+/// file's bytes came from ([`Sources::identities`]).
+fn revision(store: &Store<'_>, rows: &[Memory], sources: &Sources) -> Result<String> {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|m| {
+            let columns = serde_json::json!([
+                m.id,
+                m.content,
+                m.category,
+                m.tags,
+                m.source,
+                m.metadata,
+                m.created_at,
+                m.updated_at,
+                m.capture_id,
+                m.doc_id,
+                m.chunk_index,
+                m.sensitive,
+            ]);
+            format!("row\t{}", sha256::digest(columns.to_string()))
+        })
+        .collect();
+    for (import_id, identity) in sources.identities(store)? {
+        lines.push(format!("source\t{import_id}\t{identity}"));
+    }
+    lines.sort_unstable();
+    Ok(sha256::digest(lines.join("\n")))
 }
 
 /// The store row `m` would become: its D150 record, with the conversation's

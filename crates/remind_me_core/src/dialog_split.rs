@@ -17,18 +17,23 @@
 
 use crate::archive::archived_bytes;
 use crate::blobs::content_key;
+use crate::db::archives::Archives;
+use crate::db::imports::ImportLedger;
 use crate::db::{Result, Store, StoreError};
+use crate::dialog_exports::{read_bounded, Exports};
 use crate::dialog_reconcile::{group_key, mint_group, MintKey, MINTED_PREFIX};
 use crate::importer::{extract_messages_with_tools, filter_messages};
 use crate::models::Memory;
 use crate::redact::{redact, REDACTED_PREFIX};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 /// Why a file kept one generated id for all its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fallback {
-    /// No archive row, or its blob is gone.
+    /// No archive row, or its blob is gone, and no supplied export file
+    /// hashes to the import.
     NoArchive,
     /// The archived bytes are not a JSON list of conversations.
     NotAConversationList,
@@ -95,12 +100,121 @@ pub(crate) enum FileOutcome {
     },
 }
 
-/// Split every imported file behind `rows`, reading archives from `store`.
+/// The bytes each imported file behind a set of rows is split by: its
+/// archive, else its supplied export, else none. Gathered under the store;
+/// [`split`] then needs no store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources(BTreeMap<String, Source>);
+
+/// One imported file's bytes, and the ledger hash of the export they came
+/// from when they did not come from an archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    bytes: Option<Vec<u8>>,
+    export_hash: Option<String>,
+}
+
+impl Sources {
+    /// What each file's bytes came from, read from `store` now: its archive
+    /// hash, else the export hash the ledger still maps to it, else nothing.
+    /// Equal results before and after a pause mean the same sources.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the archive table or the ledger cannot be read.
+    pub fn identities(&self, store: &Store<'_>) -> Result<BTreeMap<String, String>> {
+        let archives = Archives::new(store);
+        let ledger = ImportLedger::new(store);
+        let mut out = BTreeMap::new();
+        for (import_id, source) in &self.0 {
+            let identity = match (archives.blob_of(import_id)?, &source.export_hash) {
+                (Some((_, hash)), _) => format!("archive:{hash}"),
+                (None, Some(hash)) => match ledger.chat_import_with_hash(hash)? {
+                    Some(id) if id == *import_id => format!("export:{hash}"),
+                    _ => format!("export-unlisted:{hash}"),
+                },
+                (None, None) => "none".to_owned(),
+            };
+            out.insert(import_id.clone(), identity);
+        }
+        Ok(out)
+    }
+}
+
+/// Gather the [`Sources`] of every imported file behind `rows`: archived
+/// bytes from `store`, and for a file with no archive, its original export
+/// taken out of `exports` (an archive wins).
 ///
 /// # Errors
 ///
 /// [`StoreError`] if an archive row or blob cannot be read.
-pub fn resolve(store: &Store<'_>, rows: &[Memory]) -> Result<Splits> {
+pub fn sources(store: &Store<'_>, rows: &[Memory], exports: &mut Exports) -> Result<Sources> {
+    let archives = Archives::new(store);
+    let mut budget = MAX_ARCHIVE_BYTES;
+    let mut out = BTreeMap::new();
+    for import_id in by_import(rows).into_keys() {
+        let archived = match archives.blob_of(&import_id)? {
+            Some((path, _)) => read_archive(Path::new(&path), &mut budget)?,
+            None => None,
+        };
+        let source = match archived {
+            Some(bytes) => Source {
+                bytes: Some(bytes),
+                export_hash: None,
+            },
+            None => exports
+                .take(&import_id)
+                .map(|(hash, bytes)| Source {
+                    bytes: Some(bytes),
+                    export_hash: Some(hash),
+                })
+                .unwrap_or_default(),
+        };
+        out.insert(import_id, source);
+    }
+    Ok(Sources(out))
+}
+
+/// Most archive bytes one snapshot holds at once, across every file
+/// behind the rows. Over it, the dry run is refused rather than risk the
+/// daemon's memory; the export folder has its own limits.
+pub const MAX_ARCHIVE_BYTES: u64 = 1 << 30;
+
+/// Read one archive blob within what is left of `budget`, taking its size
+/// from it. `None` when the blob is gone, as `archive::archived_bytes`.
+///
+/// # Errors
+///
+/// [`StoreError`] if the blob cannot be read, or would overrun `budget`.
+fn read_archive(path: &Path, budget: &mut u64) -> Result<Option<Vec<u8>>> {
+    let len = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(StoreError::Engine(format!(
+                "archive {}: {e}",
+                path.display()
+            )))
+        }
+    };
+    let Some(bytes) = read_bounded(path, len, *budget)? else {
+        return Err(StoreError::Engine(format!(
+            "archives behind the dialog rows exceed {MAX_ARCHIVE_BYTES} bytes in all, at {}",
+            path.display()
+        )));
+    };
+    *budget -= bytes.len() as u64;
+    Ok(Some(bytes))
+}
+
+/// Split every imported file behind `rows` by its archive, one file at a
+/// time: each archive is read, split and dropped before the next, so no
+/// more than one is held (D165). The no-export-folder mode.
+///
+/// # Errors
+///
+/// [`StoreError`] if an archive row or blob cannot be read.
+pub fn split_archived(store: &Store<'_>, rows: &[Memory]) -> Result<Splits> {
     let mut splits = Splits::default();
     for (import_id, members) in by_import(rows) {
         let bytes = archived_bytes(store, &import_id)
@@ -109,6 +223,18 @@ pub fn resolve(store: &Store<'_>, rows: &[Memory]) -> Result<Splits> {
         fold(&mut splits, &import_id, members.len() as u64, outcome);
     }
     Ok(splits)
+}
+
+/// Split every imported file behind `rows` by its `sources`. Pure: parsing
+/// and matching need no store, so they run outside the database lock.
+pub fn split(rows: &[Memory], sources: &Sources) -> Splits {
+    let mut splits = Splits::default();
+    for (import_id, members) in by_import(rows) {
+        let bytes = sources.0.get(&import_id).and_then(|s| s.bytes.as_deref());
+        let outcome = split_file(&import_id, bytes, &members, MAX_SPANS);
+        fold(&mut splits, &import_id, members.len() as u64, outcome);
+    }
+    splits
 }
 
 /// Rows with no `capture_id` whose generated id would come from their file,
@@ -700,5 +826,24 @@ mod tests {
             assigned(&split_file("imp1", Some(&bytes), &refs, 1)).len(),
             1
         );
+    }
+
+    #[test]
+    fn archives_are_read_within_one_budget_for_the_snapshot() {
+        let dir = std::env::temp_dir().join(format!("rm-split-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&a, [1u8; 6]).unwrap();
+        std::fs::write(&b, [2u8; 5]).unwrap();
+
+        let mut budget = 10;
+        assert_eq!(read_archive(&a, &mut budget).unwrap(), Some(vec![1; 6]));
+        assert_eq!(budget, 4);
+        assert!(read_archive(&b, &mut budget).is_err(), "6 + 5 is over 10");
+        assert_eq!(read_archive(&dir.join("gone"), &mut budget).unwrap(), None);
+        let mut exact = 11;
+        assert!(read_archive(&a, &mut exact).is_ok() && read_archive(&b, &mut exact).is_ok());
+        assert_eq!(exact, 0, "exactly at the budget is read");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

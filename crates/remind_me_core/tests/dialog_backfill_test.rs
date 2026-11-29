@@ -7,9 +7,11 @@ mod test_env;
 use remind_me_core::blobs::{content_key, BlobStore};
 use remind_me_core::capture::auto_capture;
 use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
-use remind_me_core::db::memories::{Memories, NewMemory};
+use remind_me_core::db::imports::ImportLedger;
+use remind_me_core::db::memories::{Memories, MemoryEdit, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_backfill::plan;
+use remind_me_core::dialog_backfill::{plan, Finished, Report, Snapshot};
+use remind_me_core::dialog_exports::{ExportFiles, Exports, Limits};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
 use std::path::{Path, PathBuf};
@@ -365,10 +367,9 @@ fn separators_in_source_or_session_never_merge_two_conversations() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A July-style import: one archived chat export holding two
-/// conversations, its rows carrying only `metadata.import_id` (D152).
-fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
-    let export = serde_json::json!([
+/// The two-conversation chat export the July-style fixture imported.
+fn export_bytes() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!([
         { "uuid": "c1", "chat_messages": [
             { "sender": "human", "text": "how do tides work" },
             { "sender": "assistant", "text": "the moon pulls the sea" },
@@ -376,23 +377,15 @@ fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
         { "uuid": "c2", "chat_messages": [
             { "sender": "human", "text": "best bread flour" },
         ]},
-    ]);
+    ]))
+    .unwrap()
+}
+
+/// A July-style import: one archived chat export holding two
+/// conversations, its rows carrying only `metadata.import_id` (D152).
+fn archived_export(db: &Database, dir: &Path, import_id: &str, archive: bool) {
     if archive {
-        let bytes = serde_json::to_vec(&export).unwrap();
-        test_env::set_var(
-            remind_me_core::archive::ARCHIVE_DIR_ENV,
-            dir.join("archive"),
-        );
-        remind_me_core::archive::store(
-            &db.store(),
-            import_id,
-            "conversations.json",
-            &content_key(&bytes),
-            &bytes,
-        )
-        .unwrap()
-        .unwrap();
-        test_env::remove_var(remind_me_core::archive::ARCHIVE_DIR_ENV);
+        archive_export(db, dir, import_id);
     }
     let now = chrono::Utc::now().to_rfc3339();
     let db_store = db.store();
@@ -439,6 +432,19 @@ fn an_archived_export_moves_under_one_id_per_conversation() {
     assert_eq!((report.would_append, report.findings()), (4, 0));
     let again = plan(&db.store()).unwrap();
     assert_eq!(again.target_digest, report.target_digest, "stable ids");
+    // The one-archive-at-a-time plan and the snapshot mode agree.
+    let snapshot = Snapshot::take(&db.store(), Exports::default()).unwrap();
+    let splits = snapshot.split();
+    let Finished::Report(snapshotted) = snapshot.finish(&db.store(), &splits).unwrap() else {
+        panic!("nothing changed");
+    };
+    assert_eq!(
+        Report {
+            export_dir: None,
+            ..*snapshotted
+        },
+        report
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -456,4 +462,120 @@ fn an_export_with_no_archive_keeps_one_id_and_says_so() {
     assert_eq!(report.minted_by_key["import"].groups, 1);
     assert!(!report.minted_by_key.contains_key("conversation"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("exportdir");
+    archived_export(&db, &dir, "imp_july", false);
+    let bytes = export_bytes();
+    ImportLedger::new(&db.store())
+        .record_chat(
+            "imp_july",
+            "conversations.json",
+            &sha256::digest(&bytes)[..16],
+            "2026-07-01T00:00:00Z",
+            "{}",
+        )
+        .unwrap();
+    let exports = dir.join("exports");
+    std::fs::create_dir_all(exports.join("nested")).unwrap();
+    // Renamed on disk: the hash, not the name, finds the import.
+    std::fs::write(exports.join("renamed.json"), &bytes).unwrap();
+    std::fs::write(exports.join("other.json"), b"[]").unwrap();
+    std::fs::write(exports.join("nested").join("deep.json"), &bytes).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(exports.join("renamed.json"), exports.join("link.json")).unwrap();
+
+    let scan = |dir: &Path| {
+        let files = ExportFiles::read(dir, Limits::DEFAULT)?;
+        let store = db.store();
+        let exports = Exports::matched(&store, files)?;
+        let snapshot = Snapshot::take(&store, exports)?;
+        let splits = snapshot.split();
+        match snapshot.finish(&store, &splits)? {
+            Finished::Report(report) => Ok::<_, remind_me_core::db::StoreError>(*report),
+            Finished::Stale => panic!("nothing changed under one store"),
+        }
+    };
+    let report = scan(&exports).unwrap();
+
+    let count = report.export_dir.clone().expect("folder scanned");
+    assert_eq!((count.files, count.matched, count.unmatched), (2, 1, 1));
+    assert_eq!(
+        count.skipped,
+        if cfg!(unix) { 2 } else { 1 },
+        "folder and link unread"
+    );
+    assert_eq!(report.minted_by_key["conversation"].groups, 2);
+    assert_eq!(report.conversation_split.files, 1);
+    assert!(!report.conversation_fallback.contains_key("no_archive"));
+    let again = scan(&exports).unwrap();
+    assert_eq!(again.target_digest, report.target_digest, "stable ids");
+    let without = plan(&db.store()).unwrap();
+    assert_ne!(
+        without.target_digest, report.target_digest,
+        "bytes bind the digest"
+    );
+    assert_eq!(without.export_dir, None);
+    assert!(scan(&dir.join("missing")).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_snapshot_whose_rows_or_sources_change_is_stale() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("stale");
+    archived_export(&db, &dir, "imp_stale", false);
+    let finish_after = |change: &dyn Fn()| {
+        let snapshot = Snapshot::take(&db.store(), Exports::default()).unwrap();
+        let splits = snapshot.split();
+        change();
+        snapshot.finish(&db.store(), &splits).unwrap()
+    };
+    let memories = |f: &dyn Fn(&Memories<'_>)| f(&Memories::new(&db.store()));
+
+    assert!(matches!(finish_after(&|| {}), Finished::Report(_)));
+    assert!(matches!(
+        finish_after(&|| memories(&|m| {
+            let edit = MemoryEdit {
+                content: Some("how do tides work, really".into()),
+                ..MemoryEdit::at("2026-11-28T00:00:01Z")
+            };
+            m.apply_edit("mem_t1", &edit).unwrap();
+        })),
+        Finished::Stale
+    ));
+    assert!(matches!(
+        finish_after(&|| memories(&|m| {
+            m.delete_live("mem_x1", None).unwrap();
+        })),
+        Finished::Stale
+    ));
+    // The file gains an archive: the bytes it splits by would differ.
+    assert!(matches!(
+        finish_after(&|| archive_export(&db, &dir, "imp_stale")),
+        Finished::Stale
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Archive [`export_bytes`] for `import_id`, adding no rows.
+fn archive_export(db: &Database, dir: &Path, import_id: &str) {
+    let bytes = export_bytes();
+    test_env::set_var(
+        remind_me_core::archive::ARCHIVE_DIR_ENV,
+        dir.join("archive"),
+    );
+    remind_me_core::archive::store(
+        &db.store(),
+        import_id,
+        "conversations.json",
+        &content_key(&bytes),
+        &bytes,
+    )
+    .unwrap()
+    .unwrap();
+    test_env::remove_var(remind_me_core::archive::ARCHIVE_DIR_ENV);
 }

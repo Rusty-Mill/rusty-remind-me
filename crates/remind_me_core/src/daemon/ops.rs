@@ -14,7 +14,7 @@ use crate::{db::queries, entity, entity_duplicates, session_ops, stats, wiki, wi
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -145,7 +145,12 @@ pub enum Op {
         keep: bool,
     },
     /// Dry run of the dialog backfill; see [`crate::dialog_backfill`].
-    DialogsBackfill,
+    /// `export_dir` absolute: original chat exports for files with no
+    /// archive.
+    DialogsBackfill {
+        #[serde(default)]
+        export_dir: Option<PathBuf>,
+    },
     /// The session subcommands (`crate::session_ops`). Paths are absolute.
     SessionStart {
         session_id: String,
@@ -255,10 +260,12 @@ pub enum TopicAction {
     Retire { topic: String },
 }
 
-/// Run an operation against `db`. Every operation but the three that call a
-/// model runs under one store handle; [`Op::WikiAutoCompile`],
-/// [`Op::TopicsName`] and [`Op::RoutingEval`] take the database, so the
-/// handle, which holds the database lock, is not held while a model runs.
+/// Run an operation against `db`. Every operation but four runs under one
+/// store handle; [`Op::WikiAutoCompile`], [`Op::TopicsName`] and
+/// [`Op::RoutingEval`] take the database, so the handle, which holds the
+/// database lock, is not held while a model runs, and
+/// [`Op::DialogsBackfill`] with an export folder reads that folder before
+/// it takes the handle.
 pub fn execute_on(db: &Database, op: &Op) -> OpReply {
     let result = match op {
         Op::WikiAutoCompile {
@@ -280,6 +287,9 @@ pub fn execute_on(db: &Database, op: &Op) -> OpReply {
         }
         Op::RoutingEval { request } => crate::routing::eval_on(db, request)
             .and_then(|outcome| serde_json::to_value(outcome).map_err(|e| e.to_string())),
+        Op::DialogsBackfill {
+            export_dir: Some(dir),
+        } => backfill_with_exports(db, dir),
         _ => return execute(&db.store(), op),
     };
     match result {
@@ -427,7 +437,10 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             };
             to_value(crate::dialog_reconcile::check(store, depth))
         }
-        Op::DialogsBackfill => to_value(crate::dialog_backfill::plan(store)),
+        Op::DialogsBackfill { export_dir: None } => to_value(crate::dialog_backfill::plan(store)),
+        Op::DialogsBackfill {
+            export_dir: Some(_),
+        } => Err("dialogs backfill with an export folder needs the database, not a store".into()),
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,
             scratch.as_deref(),
@@ -556,11 +569,124 @@ fn to_value<T: Serialize>(result: crate::db::Result<T>) -> Result<Value, String>
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
+/// Refusal while another export-folder scan runs.
+const EXPORT_SCAN_BUSY: &str =
+    "dialogs backfill: another export-folder scan is running; retry when it ends";
+
+/// The backfill dry run against original exports, one scan at a time in
+/// the daemon (D154). The database lock is held only to read: the folder
+/// is read and hashed before it, the split runs between two short holds.
+fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
+    backfill_phased(db, dir, || {})
+}
+
+/// [`backfill_with_exports`], calling `between` while the split runs with
+/// no lock held: the seam a test pauses at.
+fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<Value, String> {
+    use crate::dialog_backfill::{Finished, Snapshot, STALE};
+    use crate::dialog_exports::{ExportFiles, Exports, Limits, ScanSlot};
+    let _slot = ScanSlot::try_take().ok_or(EXPORT_SCAN_BUSY)?;
+    let files = ExportFiles::read(dir, Limits::DEFAULT).map_err(|e| e.to_string())?;
+    let snapshot = {
+        let store = db.store();
+        let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
+        Snapshot::take(&store, exports).map_err(|e| e.to_string())?
+    };
+    between();
+    let splits = snapshot.split();
+    let finished = snapshot
+        .finish(&db.store(), &splits)
+        .map_err(|e| e.to_string())?;
+    match finished {
+        Finished::Report(report) => serde_json::to_value(report).map_err(|e| e.to_string()),
+        Finished::Stale => Err(STALE.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Memory;
     use crate::Database;
+
+    #[test]
+    fn a_backfill_with_an_export_dir_reads_it_before_taking_the_store() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("rm-ops-exports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let op = |export_dir: PathBuf| Op::DialogsBackfill {
+            export_dir: Some(export_dir),
+        };
+
+        let report: crate::dialog_backfill::Report =
+            execute_on(&db, &op(dir.clone())).into_result().unwrap();
+        assert_eq!(report.export_dir.map(|c| c.files), Some(0));
+        assert!(matches!(
+            execute_on(&db, &op(dir.join("missing"))),
+            OpReply::Err(_)
+        ));
+        assert!(matches!(
+            execute(&db.store(), &op(dir.clone())),
+            OpReply::Err(_)
+        ));
+        let held = crate::dialog_exports::ScanSlot::try_take().expect("slot free");
+        let busy = execute_on(&db, &op(dir.clone())).into_result::<Value>();
+        assert_eq!(
+            busy,
+            Err(EXPORT_SCAN_BUSY.to_string()),
+            "one scan at a time"
+        );
+        drop(held);
+        assert!(execute_on(&db, &op(dir.clone()))
+            .into_result::<Value>()
+            .is_ok());
+
+        // Paused between the reads, another request still takes the store:
+        // the split runs with no lock held. One test, as the scan slot is
+        // process-wide.
+        let now = "2026-11-28T00:00:00Z";
+        crate::db::memories::Memories::new(&db.store())
+            .insert(&crate::db::memories::NewMemory {
+                category: crate::models::DIALOG_CATEGORY.into(),
+                ..crate::db::memories::NewMemory::new("mem_pause", "before the pause", now)
+            })
+            .unwrap();
+        let paused = |edit: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                backfill_phased(&db, &dir, || {
+                    scope.spawn(|| {
+                        let store = db.store();
+                        let memories = crate::db::memories::Memories::new(&store);
+                        let _ = memories.get_live("mem_pause");
+                        if edit {
+                            let edit = crate::db::memories::MemoryEdit {
+                                content: Some("edited during the pause".into()),
+                                ..crate::db::memories::MemoryEdit::at("2026-11-28T00:00:01Z")
+                            };
+                            memories.apply_edit("mem_pause", &edit).unwrap();
+                        }
+                        tx.send(()).unwrap();
+                    });
+                    rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .expect("a store request completed during the split");
+                })
+            })
+        };
+        assert!(paused(false).is_ok(), "a read leaves the snapshot current");
+        assert_eq!(
+            paused(true),
+            Err(crate::dialog_backfill::STALE.to_owned()),
+            "an edit makes it stale: retry, no report"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_backfill_request_without_an_export_dir_still_parses() {
+        let op: Op = serde_json::from_str(r#"{"op":"dialogs_backfill"}"#).unwrap();
+        assert!(matches!(op, Op::DialogsBackfill { export_dir: None }));
+    }
 
     fn add(store: &Store<'_>, content: &str) -> Memory {
         let input = MemoryAddInput {

@@ -35,6 +35,7 @@ pub mod decisions_log;
 pub mod dialog;
 pub mod dialog_backfill;
 pub mod dialog_backup;
+pub mod dialog_exports;
 pub mod dialog_rebuild;
 pub mod dialog_reconcile;
 pub mod dialog_shadow;

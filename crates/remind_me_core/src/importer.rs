@@ -82,7 +82,7 @@ struct ChunkExtras {
 }
 
 /// Short content fingerprint used for dedup.
-fn hash_bytes(data: &[u8]) -> String {
+pub(crate) fn hash_bytes(data: &[u8]) -> String {
     sha256::digest(data)[..16].to_string()
 }
 
