@@ -201,6 +201,9 @@ fn project_session_and_limit_narrow_the_listing() {
     let mut by_project = input(window(Some(T1), None));
     by_project.scope.project = Some("alpha".into());
     assert_eq!(ids(&store, &by_project), std::slice::from_ref(&a));
+    let mut mixed_case = input(window(Some(T1), None));
+    mixed_case.scope.project = Some("ALPHA".into());
+    assert_eq!(ids(&store, &mixed_case), std::slice::from_ref(&a));
     let mut by_session = input(window(Some(T1), None));
     by_session.scope.session_id = Some("s2".into());
     assert_eq!(ids(&store, &by_session), std::slice::from_ref(&b));

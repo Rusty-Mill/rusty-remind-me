@@ -207,6 +207,17 @@ impl DialogStore for SqliteDialogs {
         Ok(end("DESC")?.zip(end("ASC")?))
     }
 
+    fn for_each(&self, visit: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {COLUMNS} FROM dialogs"))
+            .map_err(sqlite_error)?;
+        for row in stmt.query_map([], record).map_err(sqlite_error)? {
+            visit(row.map_err(sqlite_error)?)?;
+        }
+        Ok(())
+    }
+
     fn scan(&self, visit: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
         let mut stmt = self
             .conn

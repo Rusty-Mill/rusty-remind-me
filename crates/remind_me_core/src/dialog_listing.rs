@@ -41,17 +41,20 @@ pub fn wants(input: &MemorySearchInput) -> bool {
         && input.scope.project_status.is_none()
 }
 
-/// The ids of the dialogs the store holds in `input`'s window (and project
-/// and session, when set). Only ids are kept, so memory grows with the ids
-/// in the window, not with the store, and the scan stops with an error once
-/// `deadline` has passed. `None` when the database has no file, so no dialog
-/// store can exist and `memories` is the only place to look.
+/// The ids of the dialogs the store holds in `input`'s window. Only ids are
+/// kept, so memory grows with the ids in the window, not with the store. The
+/// store is read in no particular order, with no sort, and the deadline is
+/// checked before the read and on every row; once it has passed the read
+/// stops with an error. Project and session scope are left to `memories`,
+/// which decides them with the search's own rules. `None` when the database
+/// has no file, so no dialog store can exist and `memories` is the only
+/// place to look.
 ///
 /// # Errors
 ///
 /// [`StoreError::Invalid`] when the database has a file but no dialog store
-/// beside it, or the deadline passed mid-scan; [`StoreError`] if the store
-/// cannot be read.
+/// beside it, or the deadline passed; [`StoreError`] if the store cannot be
+/// read.
 pub fn ids(
     store: &Store<'_>,
     input: &MemorySearchInput,
@@ -67,26 +70,21 @@ pub fn ids(
                 .into(),
         ));
     };
+    let past_deadline = || {
+        StoreError::Invalid(
+            "the dialog store read ran past the search deadline; narrow the window".into(),
+        )
+    };
+    if deadline.expired() {
+        return Err(past_deadline());
+    }
     let dialogs = SqliteDialogs::open_read_only(&file)?;
     let mut found = HashSet::new();
-    dialogs.scan(&mut |r| {
+    dialogs.for_each(&mut |r| {
         if deadline.expired() {
-            return Err(StoreError::Invalid(
-                "the dialog store scan ran past the search deadline; narrow the window".into(),
-            ));
+            return Err(past_deadline());
         }
-        let wanted = input
-            .scope
-            .project
-            .as_ref()
-            .is_none_or(|p| r.project.as_ref() == Some(p))
-            && input
-                .scope
-                .session_id
-                .as_ref()
-                .is_none_or(|s| r.session_id.as_ref() == Some(s))
-            && input.window.contains(&r.created_at, &r.created_at, || None);
-        if wanted {
+        if input.window.contains(&r.created_at, &r.created_at, || None) {
             found.insert(r.id);
         }
         Ok(())
