@@ -3,14 +3,16 @@
 //! separate go (D144, D3).
 //!
 //! Appends a [`Planned`] backfill's rows to the dialog store, never writing
-//! `memories`. The plan must match the `append_digest` its dry run reported
-//! and have no findings. A backup package of the dialog store comes first.
+//! `memories`. [`apply`] itself refuses, before any backup or write, a plan
+//! with findings or one whose `append_digest` is not the approved one. A
+//! backup package of the dialog store comes first.
 //! Rows go in batches, each re-checked against `memories` under the
 //! database lock and written blob first, then row (D76). A crash leaves a
 //! prefix: rerun the dry run and apply its new digest. Afterwards every
-//! planned row must be in the store with its planned hash.
+//! planned row must be in the store with its planned hash, and its blob
+//! must hold the bytes that hash names.
 
-use crate::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
+use crate::db::dialogs::{dir_beside, DialogLog, DialogRecord, DialogStore, NewDialog};
 use crate::db::memories::Memories;
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, Store, StoreError};
@@ -49,6 +51,30 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// Why an apply failed.
+#[derive(Debug)]
+pub enum ApplyError {
+    /// Refused before any backup or write.
+    Refused(Refused),
+    /// A backup, write, read or check failed part way.
+    Store(StoreError),
+}
+
+impl std::fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(r) => r.fmt(f),
+            Self::Store(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<StoreError> for ApplyError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
 /// What an apply did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
@@ -70,11 +96,7 @@ pub struct Applied {
 
 /// Refuse `planned` unless it has no findings and its `append_digest` is
 /// `expected`.
-///
-/// # Errors
-///
-/// [`Refused`] naming the first reason.
-pub fn gate(planned: &Planned, expected: &str) -> std::result::Result<(), Refused> {
+fn gate(planned: &Planned, expected: &str) -> std::result::Result<(), Refused> {
     let findings = planned.report.findings();
     if findings > 0 {
         return Err(Refused::Findings(findings));
@@ -88,15 +110,23 @@ pub fn gate(planned: &Planned, expected: &str) -> std::result::Result<(), Refuse
     Ok(())
 }
 
-/// Back up the dialog store, then append and verify `planned`'s rows. The
-/// caller has passed [`gate`].
+/// Refuse `planned` unless it has no findings and its `append_digest` is
+/// `approved`; then back up the dialog store, and append and verify the
+/// plan's rows.
 ///
 /// # Errors
 ///
-/// [`StoreError`] if the backup, a write or a read fails, if a planned
-/// `memories` row changed since the plan (rerun the dry run), or if a
-/// planned row is not in the store afterwards with its planned hash.
-pub fn apply(db: &Database, planned: Planned) -> Result<Applied> {
+/// [`ApplyError::Refused`], naming the first reason, with nothing read
+/// from or written to the dialog store. [`ApplyError::Store`] if the
+/// backup, a write or a read fails, if a planned `memories` row changed
+/// since the plan (rerun the dry run), or if a planned row is not in the
+/// store afterwards with its planned hash and blob.
+pub fn apply(
+    db: &Database,
+    planned: Planned,
+    approved: &str,
+) -> std::result::Result<Applied, ApplyError> {
+    gate(&planned, approved).map_err(ApplyError::Refused)?;
     let dir = {
         let store = db.store();
         store_dir(&store)?
@@ -192,26 +222,44 @@ fn unchanged(current: &crate::models::Memory, append: &Append) -> bool {
     fingerprint(current) == fingerprint(&append.row)
 }
 
-/// Check every planned row is stored with its planned hash, and count
-/// rows beyond the plan's target.
+/// Check every planned row is stored with its planned hash and a blob
+/// holding the bytes it names, and count rows beyond the plan's target.
 fn verify(dir: &Path, planned: &Planned, applied: &mut Applied) -> Result<()> {
     let file = dir.join(DIALOGS_FILE);
     if planned.appends.is_empty() && !file.is_file() {
         return Ok(());
     }
     let dialogs = SqliteDialogs::open_read_only(&file)?;
+    let blobs = crate::blobs::BlobStore::new(dir.join("blobs"));
     for append in &planned.appends {
-        let stored = dialogs.get(&append.row.id)?;
-        if stored.map(|r| r.canonical_hash()) != Some(append.record.canonical_hash()) {
-            return Err(StoreError::Engine(format!(
-                "dialogs backfill --apply: row {} is not in the store as planned",
-                append.row.id
-            )));
-        }
+        let stored = dialogs
+            .get(&append.row.id)?
+            .filter(|r| r.canonical_hash() == append.record.canonical_hash())
+            .ok_or_else(|| {
+                StoreError::Engine(format!(
+                    "dialogs backfill --apply: row {} is not in the store as planned",
+                    append.row.id
+                ))
+            })?;
+        check_blob(&blobs, &stored)?;
         applied.verified += 1;
     }
     applied.appended_since = dialogs.count()?.saturating_sub(planned.report.target_rows);
     Ok(())
+}
+
+/// Fail unless `record`'s blob exists and hashes to its `body_hash`.
+fn check_blob(blobs: &crate::blobs::BlobStore, record: &DialogRecord) -> Result<()> {
+    let bytes = blobs
+        .get(&record.body_hash)
+        .map_err(|e| StoreError::Engine(format!("dialog blob: {e}")))?;
+    if bytes.is_some_and(|b| crate::blobs::content_key(&b) == record.body_hash) {
+        return Ok(());
+    }
+    Err(StoreError::Engine(format!(
+        "dialogs backfill --apply: row {}'s blob is missing or does not match its hash",
+        record.id
+    )))
 }
 
 #[cfg(test)]
@@ -242,5 +290,54 @@ mod tests {
             ..clean
         };
         assert_eq!(gate(&planned(drifted), "d"), Err(Refused::Findings(2)));
+    }
+
+    /// A database with one imported dialog row, applied: its directory,
+    /// the dialog store directory and the plan that was applied.
+    fn applied_one(name: &str) -> (PathBuf, PathBuf, Planned) {
+        let root = std::env::temp_dir().join(format!(
+            "rrm_apply_unit_{name}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Database::open(root.join("remind_me.db")).unwrap();
+        Memories::new(&db.store())
+            .insert(&crate::db::memories::NewMemory {
+                category: DIALOG_CATEGORY.into(),
+                source: "import".into(),
+                metadata: serde_json::json!({ "import_id": "imp_1" }),
+                ..crate::db::memories::NewMemory::new("mem_a", "a body", "2026-07-31T00:00:00Z")
+            })
+            .unwrap();
+        let p = crate::dialog_backfill::planned(&db.store()).unwrap();
+        let digest = p.report.append_digest.clone();
+        apply(&db, p.clone(), &digest).unwrap();
+        let dir = store_dir(&db.store()).unwrap();
+        (root, dir, p)
+    }
+
+    fn blob_path(dir: &Path, p: &Planned) -> PathBuf {
+        crate::blobs::BlobStore::new(dir.join("blobs")).path(&p.appends[0].record.body_hash)
+    }
+
+    #[test]
+    fn verify_refuses_a_row_whose_blob_is_missing_or_altered() {
+        let (root, dir, p) = applied_one("blob");
+        let mut ok = Applied::default();
+        verify(&dir, &p, &mut ok).unwrap();
+        assert_eq!(ok.verified, 1);
+
+        std::fs::write(blob_path(&dir, &p), b"other bytes").unwrap();
+        let mut corrupt = Applied::default();
+        let err = verify(&dir, &p, &mut corrupt).unwrap_err().to_string();
+        assert!(err.contains("blob") && err.contains("mem_a"), "{err}");
+        assert_eq!(corrupt.verified, 0, "no false verified count");
+
+        std::fs::remove_file(blob_path(&dir, &p)).unwrap();
+        let mut missing = Applied::default();
+        let err = verify(&dir, &p, &mut missing).unwrap_err().to_string();
+        assert!(err.contains("missing"), "{err}");
+        assert_eq!(missing.verified, 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

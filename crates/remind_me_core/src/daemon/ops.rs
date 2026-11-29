@@ -603,8 +603,7 @@ fn backfill_apply(db: &Database, digest: &str, dir: Option<&Path>) -> Result<Val
         Some(dir) => backfill_phased(db, dir, || {})?,
         None => crate::dialog_backfill::planned(&db.store()).map_err(|e| e.to_string())?,
     };
-    crate::dialog_apply::gate(&planned, digest).map_err(|e| e.to_string())?;
-    let applied = crate::dialog_apply::apply(db, planned).map_err(|e| e.to_string())?;
+    let applied = crate::dialog_apply::apply(db, planned, digest).map_err(|e| e.to_string())?;
     serde_json::to_value(applied).map_err(|e| e.to_string())
 }
 

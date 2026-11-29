@@ -9,7 +9,7 @@ use remind_me_core::capture::auto_capture;
 use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
 use remind_me_core::db::memories::{Memories, MemoryEdit, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_apply::{apply, gate, Refused};
+use remind_me_core::dialog_apply::{apply, ApplyError, Refused};
 use remind_me_core::dialog_backfill::{plan, planned};
 use remind_me_core::dialog_shadow::ENV;
 use remind_me_core::{AutoCaptureInput, Database};
@@ -100,8 +100,7 @@ fn an_approved_plan_is_appended_verified_and_backed_up_first() {
     assert_eq!((p.report.would_append, p.report.already_present), (3, 1));
     let digest = p.report.append_digest.clone();
     let target = p.report.target_digest.clone();
-    gate(&p, &digest).unwrap();
-    let applied = apply(&db, p).unwrap();
+    let applied = apply(&db, p, &digest).unwrap();
 
     assert_eq!(
         (applied.appended, applied.already_present, applied.verified),
@@ -134,11 +133,7 @@ fn with_no_store_yet_the_apply_creates_it_and_takes_no_backup() {
 
     let p = planned(&db.store()).unwrap();
     let digest = p.report.append_digest.clone();
-    let applied = apply(&db, {
-        gate(&p, &digest).unwrap();
-        p
-    })
-    .unwrap();
+    let applied = apply(&db, p, &digest).unwrap();
 
     assert_eq!((applied.backup, applied.appended), (None, 1));
     assert_eq!(store_rows(&dir), 1);
@@ -154,8 +149,47 @@ fn a_plan_other_than_the_approved_one_is_refused() {
     imported(&db, &[("mem_b", "imp_1", "a row added after the dry run")]);
 
     let p = planned(&db.store()).unwrap();
-    assert!(matches!(gate(&p, &approved), Err(Refused::Digest { .. })));
+    let refused = apply(&db, p, &approved);
+    assert!(
+        matches!(refused, Err(ApplyError::Refused(Refused::Digest { .. }))),
+        "{refused:?}"
+    );
     assert!(!store_dir(&dir).exists(), "nothing written");
+    assert!(!dir.join("backups").exists(), "no backup taken");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_plan_with_findings_is_refused_at_the_write_entry_point() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("findings");
+    imported(&db, &[("mem_a", "imp_1", "a row")]);
+    // A store row with no memory behind it is a finding.
+    let store = store_dir(&dir);
+    DialogLog::new(
+        SqliteDialogs::open(&store).unwrap(),
+        BlobStore::new(store.join("blobs")),
+    )
+    .record(&NewDialog {
+        id: "mem_orphan",
+        capture_id: "cap_orphan",
+        session_id: None,
+        project: None,
+        created_at: "2026-07-31T00:00:00Z",
+        body: "no memory",
+    })
+    .unwrap();
+    let p = planned(&db.store()).unwrap();
+    assert!(p.report.findings() > 0);
+    let digest = p.report.append_digest.clone();
+
+    let refused = apply(&db, p, &digest);
+    assert!(
+        matches!(refused, Err(ApplyError::Refused(Refused::Findings(_)))),
+        "{refused:?}"
+    );
+    assert_eq!(store_rows(&dir), 1, "nothing appended");
+    assert!(!dir.join("backups").exists(), "no backup taken");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -171,7 +205,7 @@ fn a_row_edited_after_the_plan_stops_the_apply_and_a_fresh_plan_finishes() {
         ],
     );
     let p = planned(&db.store()).unwrap();
-    gate(&p, &p.report.append_digest.clone()).unwrap();
+    let digest = p.report.append_digest.clone();
     let edit = MemoryEdit {
         content: Some("edited after the plan".into()),
         ..MemoryEdit::at("2026-11-29T00:00:00Z")
@@ -180,7 +214,7 @@ fn a_row_edited_after_the_plan_stops_the_apply_and_a_fresh_plan_finishes() {
         .apply_edit("mem_b", &edit)
         .unwrap();
 
-    let err = apply(&db, p).unwrap_err().to_string();
+    let err = apply(&db, p, &digest).unwrap_err().to_string();
     assert!(
         err.contains("mem_b") && err.contains("rerun the dry run"),
         "{err}"
@@ -194,8 +228,7 @@ fn a_row_edited_after_the_plan_stops_the_apply_and_a_fresh_plan_finishes() {
         (1, 1)
     );
     let digest = again.report.append_digest.clone();
-    gate(&again, &digest).unwrap();
-    let applied = apply(&db, again).unwrap();
+    let applied = apply(&db, again, &digest).unwrap();
     assert_eq!((applied.appended, applied.verified), (1, 1));
     assert_eq!(store_rows(&dir), 2);
     let _ = std::fs::remove_dir_all(dir);
@@ -225,7 +258,8 @@ fn rows_already_written_by_an_interrupted_run_count_as_present() {
     .unwrap();
 
     // Applying the same plan again is idempotent for that row.
-    let applied = apply(&db, p).unwrap();
+    let digest = p.report.append_digest.clone();
+    let applied = apply(&db, p, &digest).unwrap();
     assert_eq!(
         (applied.appended, applied.already_present, applied.verified),
         (1, 1, 2)
@@ -236,11 +270,47 @@ fn rows_already_written_by_an_interrupted_run_count_as_present() {
 }
 
 #[test]
+fn a_damaged_blob_under_a_present_row_stops_the_apply_before_any_write() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("damaged");
+    imported(&db, &[("mem_a", "imp_1", "one"), ("mem_b", "imp_2", "two")]);
+    let p = planned(&db.store()).unwrap();
+    let first = p.appends[0].clone();
+    let store = store_dir(&dir);
+    DialogLog::new(
+        SqliteDialogs::open(&store).unwrap(),
+        BlobStore::new(store.join("blobs")),
+    )
+    .record(&NewDialog {
+        id: &first.record.id,
+        capture_id: &first.record.capture_id,
+        session_id: first.record.session_id.as_deref(),
+        project: first.record.project.as_deref(),
+        created_at: &first.record.created_at,
+        body: &first.row.content,
+    })
+    .unwrap();
+    let blob = BlobStore::new(store.join("blobs")).path(&first.record.body_hash);
+    std::fs::write(&blob, b"damaged").unwrap();
+
+    let digest = p.report.append_digest.clone();
+    let err = apply(&db, p, &digest).unwrap_err();
+    assert!(
+        matches!(&err, ApplyError::Store(_)) && err.to_string().contains("blob"),
+        "{err}"
+    );
+    assert_eq!(store_rows(&dir), 1, "nothing appended, no verified success");
+    assert_eq!(std::fs::read(&blob).unwrap(), b"damaged");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_row_moved_to_another_import_after_the_plan_stops_the_apply() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = fresh("regrouped");
     imported(&db, &[("mem_a", "imp_1", "same text")]);
     let p = planned(&db.store()).unwrap();
+    let digest = p.report.append_digest.clone();
     let moved = MemoryEdit {
         metadata: Some(serde_json::json!({ "import_id": "imp_2" })),
         ..MemoryEdit::at("2026-07-31T00:00:00Z")
@@ -249,7 +319,7 @@ fn a_row_moved_to_another_import_after_the_plan_stops_the_apply() {
         .apply_edit("mem_a", &moved)
         .unwrap();
 
-    let err = apply(&db, p).unwrap_err().to_string();
+    let err = apply(&db, p, &digest).unwrap_err().to_string();
     assert!(err.contains("changed since the plan"), "{err}");
     assert_eq!(store_rows(&dir), 0, "the regrouped row was not written");
     let _ = std::fs::remove_dir_all(dir);
@@ -295,8 +365,7 @@ fn rows_applied_under_a_conversation_id_pass_the_store_check() {
     let p = planned(&db.store()).unwrap();
     assert_eq!(p.report.minted_by_key["conversation"].groups, 2);
     let digest = p.report.append_digest.clone();
-    gate(&p, &digest).unwrap();
-    apply(&db, p).unwrap();
+    apply(&db, p, &digest).unwrap();
 
     let check = remind_me_core::dialog_reconcile::check(
         &db.store(),
