@@ -6,8 +6,9 @@
 //! diffs cleanly. That rules out a run-time date: the header carries the
 //! newest `updated_at` among the rendered rows instead.
 //!
-//! Field sources (D19): number `metadata.decision_ref`, kept as written and
-//! never generated; date `valid_from`, else `metadata.date` when it is a
+//! Field sources (D19, D172): number `metadata.decision_ref`, kept as
+//! written and never generated; date the event time `metadata.occurred_at`
+//! (a span's `from`), else `valid_from`, else `metadata.date` when it is a
 //! `YYYY-MM-DD` day (an imported log entry's Date, #1564), else
 //! `created_at`; title
 //! `metadata.title`, else the first line of `content`; status `outcome`, else
@@ -15,6 +16,7 @@
 
 use crate::db::memories::Memories;
 use crate::db::Store;
+use crate::kinds::OccurredAt;
 use crate::models::Memory;
 use chrono::{DateTime, Utc};
 
@@ -49,7 +51,7 @@ pub fn export(store: &Store<'_>, query: &DecisionsQuery) -> crate::db::Result<De
     let all = Memories::new(store).live_of_type("decision")?;
     let picked = select(&all, query);
     Ok(DecisionsLog {
-        markdown: render(&query.project, &picked),
+        markdown: render(query, &picked),
         rows: picked.len(),
     })
 }
@@ -73,9 +75,9 @@ pub fn select<'m>(memories: &'m [Memory], query: &DecisionsQuery) -> Vec<&'m Mem
 }
 
 /// Render `decisions` (already in log order) as the project's log.
-pub fn render(project: &str, decisions: &[&Memory]) -> String {
-    let mut out = format!("# Decisions: {}\n\n", cell(project));
-    out.push_str(&header_line(decisions));
+pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
+    let mut out = format!("# Decisions: {}\n\n", cell(&query.project));
+    out.push_str(&header_line(query, decisions));
     out.push_str("\n\n");
     if decisions.is_empty() {
         out.push_str("_No decisions recorded._\n");
@@ -89,11 +91,30 @@ pub fn render(project: &str, decisions: &[&Memory]) -> String {
     out
 }
 
-fn header_line(decisions: &[&Memory]) -> String {
-    match decisions.iter().map(|m| day(&m.updated_at)).max() {
-        Some(newest) => format!("Generated from remind-me on {newest}; do not hand-edit."),
-        None => "Generated from remind-me; do not hand-edit.".to_string(),
-    }
+/// The provenance line (D173): the newest change among the rows, and the
+/// command that regenerates the file, so a reader knows how to refresh it.
+fn header_line(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
+    let when = match decisions.iter().map(|m| day(&m.updated_at)).max() {
+        Some(newest) => format!(" on {newest}"),
+        None => String::new(),
+    };
+    format!(
+        "Generated from remind-me{when} by {}; do not hand-edit.",
+        code(&command(query))
+    )
+}
+
+/// The CLI command that renders this log.
+pub fn command(query: &DecisionsQuery) -> String {
+    let superseded = if query.include_superseded {
+        " --include-superseded"
+    } else {
+        ""
+    };
+    format!(
+        "rusty-remind-me export --template {TEMPLATE} --project {}{superseded}",
+        query.project
+    )
 }
 
 fn row(memory: &Memory, all: &[&Memory]) -> String {
@@ -110,10 +131,15 @@ fn row(memory: &Memory, all: &[&Memory]) -> String {
     )
 }
 
-/// `valid_from` if set, else `metadata.date` when it is a calendar day,
-/// else `created_at`, as a UTC `YYYY-MM-DD`. An imported entry keeps the
-/// day its source log gave it, not the day it was imported.
+/// The decision's event time (D172) as a UTC `YYYY-MM-DD`:
+/// `metadata.occurred_at` (a span's `from`; a malformed value reads as
+/// absent), else `valid_from`, else `metadata.date` when it is a calendar
+/// day, else `created_at`. An imported entry keeps the day its source log
+/// gave it, not the day it was imported.
 fn date(memory: &Memory) -> String {
+    if let Some(occurred) = OccurredAt::of(&memory.metadata) {
+        return occurred.earliest().format("%Y-%m-%d").to_string();
+    }
     if let Some(valid_from) = memory.valid_from.as_deref() {
         return day(valid_from);
     }

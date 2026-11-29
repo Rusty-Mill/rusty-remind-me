@@ -519,6 +519,14 @@ impl OccurredAt {
         Self::of(&value)
     }
 
+    /// The earliest instant it covers: the point, or a span's `from`.
+    pub fn earliest(self) -> DateTime<Utc> {
+        match self {
+            Self::At(at) => at,
+            Self::Span { from, .. } => from,
+        }
+    }
+
     /// The latest instant it covers: the point, or a span's `to`.
     pub fn latest(self) -> DateTime<Utc> {
         match self {

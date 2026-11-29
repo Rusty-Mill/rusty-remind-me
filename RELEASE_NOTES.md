@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Decisions log: event-time dates, a regenerate command in the header, and `export --check` (Mill Board #1564 items 6 and 8, D172, D173)
+
+### Changed
+- The decisions log's Date is now the decision's event time: `metadata.occurred_at` (a point, or a span's `from`) first, then `valid_from`, then the imported log's `metadata.date`, then `created_at` (D172, item 8; event time from #62). A malformed `occurred_at` reads as absent. Rows are ordered by that day.
+- `decisions import --apply` also writes `metadata.occurred_at` as the logged day's span, midnight to midnight UTC, beside `metadata.date`. The 685 decisions already imported are not rewritten; their Date still comes from `metadata.date`, so their logs do not change.
+- The generated header names the command that regenerates it: ``Generated from remind-me on <day> by `rusty-remind-me export --template decisions --project <p>`; do not hand-edit.`` (D173).
+
+### Added
+- `rusty-remind-me export --template decisions --project <p> --out PATH --check` writes nothing: it exits 0 when PATH already holds the rendered log, else prints `stale: PATH` and exits 1 (a missing file is stale). The output is byte-stable (D20), so a CI step or an agent can tell a hand-edited or out-of-date DECISIONS.md. CLI only; the MCP `remind_me_export_memories` signature is unchanged.
+
+### Tests
+- Event time dates a decision ahead of `valid_from` and the logged day, a point time is taken as its UTC day, and a malformed one falls back. An import row with a Date gets the day span and one without gets none. The header carries the command, with `--include-superseded` when asked. `--check` flags a missing file and a hand edit, passes a freshly written one, and never writes; `--check` without `--out` is refused.
+
 ## 2026-11-29 — Dialog restore never replaces a destination created mid-run (Mill Board #528, D170, D171)
 
 ### Fixed

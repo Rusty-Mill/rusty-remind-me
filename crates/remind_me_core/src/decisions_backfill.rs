@@ -2081,6 +2081,16 @@ fn link_targets(
     (targets, unlinked)
 }
 
+/// The logged day as an event-time span, midnight to midnight UTC (D172),
+/// so a decision's event time is the day it was decided, not the import's.
+/// `None` when the log's Date is not a calendar day.
+fn logged_day_span(date: &str) -> Option<serde_json::Value> {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let next = day.succ_opt()?;
+    let midnight = |d: chrono::NaiveDate| format!("{}T00:00:00Z", d.format("%Y-%m-%d"));
+    Some(serde_json::json!({ "from": midnight(day), "to": midnight(next) }))
+}
+
 /// `row` as a decision of the batch's project, ready to write. Its text is
 /// the entry's statement, so a re-plan reads it as unchanged; the ref, why,
 /// date, tag and where it came from go in `metadata`. No review date is
@@ -2099,6 +2109,9 @@ fn prepare_imported(
         if let Some(value) = value {
             metadata[key] = value.clone().into();
         }
+    }
+    if let Some(span) = row.date.as_deref().and_then(logged_day_span) {
+        metadata["occurred_at"] = span;
     }
     if !confirms.is_empty() {
         metadata["confirms"] = confirms.into();
