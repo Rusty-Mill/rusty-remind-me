@@ -61,7 +61,19 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
     let log_arg = log.to_string_lossy().to_string();
     let before = snapshot(&store_dir);
 
-    let runs: [(&[&str], Option<&str>); 7] = [
+    let check_out = log_dir.join("EXPORT.md");
+    let check_arg = check_out.to_string_lossy().to_string();
+    let check: &[&str] = &[
+        "export",
+        "--template",
+        "decisions",
+        "--project",
+        "mill",
+        "--out",
+        &check_arg,
+        "--check",
+    ];
+    let runs: [(&[&str], Option<&str>); 9] = [
         (&["dialogs", "check"], None),
         (&["dialogs", "backfill"], None),
         (&["dialogs", "rebuild-check"], Some("0")),
@@ -75,6 +87,8 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
             &["decisions", "import", &log_arg, "--project", "mill"],
             Some("0"),
         ),
+        (check, None),
+        (check, Some("0")),
     ];
     for (args, daemon) in runs {
         let out = cli(&db, args, daemon);
@@ -88,39 +102,10 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
         assert!(out.stdout.is_empty(), "{args:?} printed a plan");
     }
 
+    assert!(!check_out.exists(), "export --check wrote no file");
     assert_eq!(
         snapshot(&store_dir),
         before,
         "no file in the store directory was added, changed or touched (no WAL, SHM or daemon.json)"
     );
-}
-
-#[test]
-fn export_check_passes_on_a_fresh_log_and_flags_a_stale_or_missing_one() {
-    let dir = scratch("export-check");
-    let db = dir.join("remind_me.db");
-    let log = dir.join("DECISIONS.md");
-    let log_arg = log.to_str().expect("utf-8 path");
-    let export = |extra: &[&str]| {
-        let mut args = vec!["export", "--template", "decisions", "--project", "mill"];
-        args.extend_from_slice(extra);
-        cli(&db, &args, Some("0"))
-    };
-
-    let missing = export(&["--out", log_arg, "--check"]);
-    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
-    assert!(!log.exists(), "--check writes nothing");
-
-    assert!(export(&["--out", log_arg]).status.success());
-    let fresh = export(&["--out", log_arg, "--check"]);
-    assert!(fresh.status.success(), "{fresh:?}");
-
-    std::fs::write(&log, "hand edit\n").expect("edit");
-    let stale = export(&["--out", log_arg, "--check"]);
-    assert_eq!(stale.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&stale.stdout),
-        format!("stale: {}\n", log.display())
-    );
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "hand edit\n");
 }

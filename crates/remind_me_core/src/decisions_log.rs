@@ -137,7 +137,10 @@ fn shell_quote(text: &str) -> String {
             '\n' => out.push_str(r"\n"),
             '\t' => out.push_str(r"\t"),
             '\r' => out.push_str(r"\r"),
-            c if c.is_control() => out.push_str(&format!(r"\u{{{:04x}}}", u32::from(c))),
+            // Fixed-width escapes bash and zsh read: `\xHH` for ASCII, `\uHHHH`
+            // for the C1 controls (all below U+00A0).
+            c if c.is_ascii_control() => out.push_str(&format!(r"\x{:02x}", u32::from(c))),
+            c if c.is_control() => out.push_str(&format!(r"\u{:04x}", u32::from(c))),
             c => out.push(c),
         }
     }
@@ -309,6 +312,9 @@ mod tests {
         assert!(command_for("it's").ends_with(r"--project 'it'\''s'"));
         assert!(command_for("").ends_with("--project ''"));
         assert!(command_for("two\nlines").ends_with(r"--project $'two\nlines'"));
+        assert!(command_for("bell\u{7}").ends_with(r"--project $'bell\x07'"));
+        assert!(command_for("c1\u{85}").ends_with(r"--project $'c1\u0085'"));
+        assert!(command_for("q'\\\t").ends_with(r"--project $'q\'\\\t'"));
     }
 
     #[test]

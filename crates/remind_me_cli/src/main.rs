@@ -1073,7 +1073,8 @@ Usage: rusty-remind-me export --template decisions --project <PROJECT>
   Renders the project's decision memories as a markdown log; prints to
   stdout unless --out names a file. --check writes nothing: it exits 0 when
   PATH already holds the rendered log, else prints \"stale: PATH\" and
-  exits 1 (a missing file is stale).";
+  exits 1 (a missing file is stale). It reads through a daemon that is
+  already running and fails closed without one.";
 
 /// Parsed `export` arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -1342,10 +1343,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
-                let log: String = Store::open(&db_path)?.call(Op::DecisionsLog {
+                let op = Op::DecisionsLog {
                     project: parsed.project,
                     include_superseded: parsed.include_superseded,
-                })?;
+                };
+                // `--check` promises to write nothing, and opening the store
+                // runs housekeeping that writes: it reads through a daemon
+                // that is already running, or fails closed (as `decisions`).
+                let log: String = if parsed.check {
+                    daemon_plan(&mut daemon::existing_daemon(&db_path)?, op)?
+                } else {
+                    Store::open(&db_path)?.call(op)?
+                };
                 match parsed.out {
                     Some(path) if parsed.check => {
                         if !export_is_current(&path, &log)? {
@@ -2410,6 +2419,23 @@ mod tests {
         ] {
             assert!(parse_decisions_args(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn export_check_compares_bytes_and_treats_a_missing_file_as_stale() {
+        let dir = std::env::temp_dir().join(format!("rrm-export-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("DECISIONS.md");
+        assert_eq!(export_is_current(&path, "log\n"), Ok(false), "missing");
+        std::fs::write(&path, "log\n").expect("write");
+        assert_eq!(export_is_current(&path, "log\n"), Ok(true));
+        assert_eq!(export_is_current(&path, "log \n"), Ok(false), "edited");
+        assert!(
+            export_is_current(&dir, "log\n").is_err(),
+            "a directory is an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
