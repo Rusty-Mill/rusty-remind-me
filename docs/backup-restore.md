@@ -29,7 +29,7 @@ How to back up the remind-me store and how to restore it. The drill steps below 
 
 To restore the dialog store as well (D169), with the units stopped (after step 1, before step 4):
 
-- `rusty-remind-me dialogs package-restore ~/.remind-me/backups/<chosen>.dialogs --into ~/.remind-me/memory.db.dialogs.restored`. It restores beside the live store, never into, inside or around it, and never over an existing directory, and it checks the restored store against the package manifest.
+- `rusty-remind-me dialogs package-restore ~/.remind-me/backups/<chosen>.dialogs --into ~/.remind-me/memory.db.dialogs.restored`. It restores beside the live store, never into, inside or around it, and never over an existing directory, even one created while it runs, and it checks the restored store against the package manifest. It runs only on x86_64 and aarch64 Linux, the platforms with a rename that refuses to replace (ADR-0038); elsewhere it refuses.
 - Move `~/.remind-me/memory.db.dialogs` aside (don't delete it), then `mv ~/.remind-me/memory.db.dialogs.restored ~/.remind-me/memory.db.dialogs`.
 
 The command does no live replacement itself: putting a restored store in place is this offline, operator-run step.

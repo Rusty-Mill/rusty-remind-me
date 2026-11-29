@@ -2,6 +2,15 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Dialog restore never replaces a destination created mid-run (Mill Board #528, D170, D171)
+
+### Fixed
+- `dialog_backup::restore` (behind `dialogs package-restore` and the restore drill) now publishes with `renameat2(RENAME_NOREPLACE)`. Before, it checked that the target was absent and then used a plain rename, which on Unix silently replaces an empty directory that appeared in between. Now anything that appears at the target during the run is kept as it is, the restore is refused, and only this attempt's staging directory is removed. A filesystem without no-replace rename fails closed. A parent flush error after a successful publish still says the store is in place.
+- The rename comes from the monorepo's `rusty_libc` (raw syscalls, zero dependencies, already in `Cargo.lock`), at the pinned `libs-2026.10.0` tag, on x86_64 and aarch64 Linux only. On every other target restore refuses before staging anything (Q41). Backup creation is unchanged. ADR-0038 records the exception to ADR-0012; D170 records Nano's choice of `rusty_libc` over the `libc` crate and D171 the shape.
+
+### Tests
+- A directory or file created at the target just before the publish is kept unchanged, the restore is refused, and its staging directory is gone; with nothing in the way the same path publishes. Where restore is unsupported, the round-trip test checks that it refuses and writes nothing, and the drill tests that need a successful restore are ignored.
+
 ## 2026-11-29 — Dialog package verify, restore and restore drill (Mill Board #528, D169)
 
 ### Added

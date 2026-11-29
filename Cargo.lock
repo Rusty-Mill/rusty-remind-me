@@ -2861,6 +2861,7 @@ dependencies = [
  "rusty_crypto_key",
  "rusty_hex",
  "rusty_json",
+ "rusty_libc",
  "rusty_multimodal_db_engine",
  "rusty_oauth",
  "rusty_oauth_server",
