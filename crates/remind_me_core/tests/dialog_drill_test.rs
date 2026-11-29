@@ -159,6 +159,24 @@ fn a_restore_whose_staging_directory_holds_the_live_store_is_refused() {
 }
 
 #[test]
+fn an_existing_staging_directory_is_kept_and_nothing_is_published() {
+    let root = temp("stale");
+    let (live, package) = packaged(&root);
+    let into = root.join("scratch");
+    let staging = root.join("scratch.partial");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("unrelated.txt"), b"keep me").unwrap();
+
+    refused(&package, &into, &live, false);
+    assert_eq!(
+        std::fs::read(staging.join("unrelated.txt")).unwrap(),
+        b"keep me"
+    );
+    assert!(!into.exists(), "nothing published");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_live_path_is_refused_even_while_its_store_is_moved_aside() {
     let root = temp("aside");
     let (live, package) = packaged(&root);
