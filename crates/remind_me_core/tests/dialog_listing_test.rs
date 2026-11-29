@@ -249,7 +249,10 @@ fn a_locked_store_waits_no_longer_than_the_deadline() {
         started.elapsed() < std::time::Duration::from_secs(3),
         "waited past the deadline"
     );
-    assert!(err.to_string().contains("deadline"), "{err}");
+    // SQLite may refuse at once or after the capped wait, depending on the
+    // platform: either way the search fails, and fails within the budget.
+    let msg = err.to_string();
+    assert!(msg.contains("deadline") || msg.contains("locked"), "{msg}");
 }
 
 #[test]
