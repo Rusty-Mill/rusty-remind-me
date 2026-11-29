@@ -106,7 +106,9 @@ pub fn overlap(a: &Path, b: &Path) -> Result<bool> {
 
 /// `path` with its longest existing ancestor canonicalized and the rest
 /// appended. A `..` in the part that does not exist yet cannot be resolved
-/// against the filesystem, so it is refused (it has no file name).
+/// against the filesystem, so it is refused (it has no file name). Windows
+/// has already collapsed `..` lexically in [`std::path::absolute`], as its
+/// own path resolution does.
 fn resolved(path: &Path) -> Result<PathBuf> {
     let invalid = |why: String| StoreError::Invalid(format!("{}: {why}", path.display()));
     let abs = std::path::absolute(path).map_err(|e| invalid(e.to_string()))?;

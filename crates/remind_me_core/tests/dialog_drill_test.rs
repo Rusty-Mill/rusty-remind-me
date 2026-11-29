@@ -186,7 +186,10 @@ fn a_scratch_restore_refuses_an_existing_target_or_a_missing_live_store() {
     let scratch = root.join("scratch");
     refused(&package, &scratch, &root.join("absent"), true);
     assert!(!scratch.exists(), "refused before restoring");
-    // `..` below the part that exists cannot be resolved.
+    // On Unix, `..` below the part that exists cannot be resolved. Windows
+    // collapses `..` lexically in `std::path::absolute`, as its filesystem
+    // does, so there the path is simply `root\x`.
+    #[cfg(unix)]
     refused(
         &package,
         &root.join("new").join("..").join("x"),
