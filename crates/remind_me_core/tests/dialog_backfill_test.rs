@@ -435,13 +435,13 @@ fn an_archived_export_moves_under_one_id_per_conversation() {
     // The one-archive-at-a-time plan and the snapshot mode agree.
     let snapshot = Snapshot::take(&db.store(), Exports::default()).unwrap();
     let splits = snapshot.split();
-    let Finished::Report(snapshotted) = snapshot.finish(&db.store(), &splits).unwrap() else {
+    let Finished::Planned(snapshotted) = snapshot.finish(&db.store(), &splits).unwrap() else {
         panic!("nothing changed");
     };
     assert_eq!(
         Report {
             export_dir: None,
-            ..*snapshotted
+            ..snapshotted.into_report()
         },
         report
     );
@@ -495,7 +495,9 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         let snapshot = Snapshot::take(&store, exports)?;
         let splits = snapshot.split();
         match snapshot.finish(&store, &splits)? {
-            Finished::Report(report) => Ok::<_, remind_me_core::db::StoreError>(*report),
+            Finished::Planned(planned) => {
+                Ok::<_, remind_me_core::db::StoreError>(planned.into_report())
+            }
             Finished::Stale => panic!("nothing changed under one store"),
         }
     };
@@ -536,7 +538,7 @@ fn a_snapshot_whose_rows_or_sources_change_is_stale() {
     };
     let memories = |f: &dyn Fn(&Memories<'_>)| f(&Memories::new(&db.store()));
 
-    assert!(matches!(finish_after(&|| {}), Finished::Report(_)));
+    assert!(matches!(finish_after(&|| {}), Finished::Planned(_)));
     assert!(matches!(
         finish_after(&|| memories(&|m| {
             let edit = MemoryEdit {

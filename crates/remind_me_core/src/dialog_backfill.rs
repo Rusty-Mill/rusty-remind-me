@@ -20,7 +20,7 @@ use crate::db::sqlite::SqliteDialogs;
 use crate::db::{Result, Store};
 use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
-    as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
+    as_record, blob_state, matches_stored, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
 use crate::dialog_split::{
     sources, split, split_archived, FallbackCount, Residual, Sources, SplitCount, Splits,
@@ -73,6 +73,11 @@ pub struct Report {
     /// Rows, and the same digest, the store would hold after the apply.
     pub target_rows: u64,
     pub target_digest: String,
+    /// sha256 over the sorted canonical hashes of the rows the apply would
+    /// append, with their resolved capture ids: what `--apply` must be
+    /// given (D168). Captures that land meanwhile do not move it.
+    #[serde(default)]
+    pub append_digest: String,
 }
 
 /// Generated capture ids under one grouping key.
@@ -100,9 +105,52 @@ impl Report {
 ///
 /// [`crate::db::StoreError`] if either store or an archive cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
+    planned(store).map(|p| p.report)
+}
+
+/// [`plan`], keeping the rows the apply would append.
+///
+/// # Errors
+///
+/// As [`plan`].
+pub fn planned(store: &Store<'_>) -> Result<Planned> {
     let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
     let splits = split_archived(store, &rows)?;
     report(store, rows, None, &splits)
+}
+
+/// A plan: its report and the rows it would append, in id order. Only
+/// this crate builds or changes one, so the rows an apply writes are the
+/// rows planned (D168).
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub(crate) report: Report,
+    pub(crate) appends: Vec<Append>,
+}
+
+impl Planned {
+    /// The dry-run report.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// The rows the apply would append, in id order.
+    pub fn appends(&self) -> &[Append] {
+        &self.appends
+    }
+
+    /// The report, dropping the rows.
+    pub fn into_report(self) -> Report {
+        self.report
+    }
+}
+
+/// One row the apply would append: the live `memories` row and the store
+/// record it becomes, with its resolved capture id.
+#[derive(Clone, Debug)]
+pub struct Append {
+    pub row: Memory,
+    pub record: DialogRecord,
 }
 
 /// Why a dry run gave no report: its inputs changed between the snapshot
@@ -111,10 +159,10 @@ pub const STALE: &str =
     "dialogs backfill: the dialog rows or their sources changed during the dry run; retry";
 
 /// What [`Snapshot::finish`] found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Finished {
     /// The inputs were unchanged: the plan.
-    Report(Box<Report>),
+    Planned(Box<Planned>),
     /// The inputs changed after [`Snapshot::take`]: no report; retry.
     Stale,
 }
@@ -175,7 +223,7 @@ impl Snapshot {
             return Ok(Finished::Stale);
         }
         report(store, self.rows, Some(self.export_dir), splits)
-            .map(|r| Finished::Report(Box::new(r)))
+            .map(|p| Finished::Planned(Box::new(p)))
     }
 }
 
@@ -186,7 +234,7 @@ fn report(
     rows: Vec<Memory>,
     export_dir: Option<ExportDirCount>,
     splits: &Splits,
-) -> Result<Report> {
+) -> Result<Planned> {
     let memories = Memories::new(store);
     let mut report = Report {
         live: rows.len() as u64,
@@ -203,14 +251,44 @@ fn report(
     let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
     report.store_rows = stored.len() as u64;
     report.store_digest = digest(&stored);
-    for m in movable.values() {
-        report.would_append += 1;
-        report.would_append_bytes += m.content.len() as u64;
-        stored.push(record(m, splits).canonical_hash());
-    }
+    let mut appends: Vec<Append> = movable
+        .into_values()
+        .map(|row| Append {
+            record: record(&row, splits),
+            row,
+        })
+        .collect();
+    appends.sort_unstable_by(|a, b| a.row.id.cmp(&b.row.id));
+    let appending: Vec<String> = appends.iter().map(|a| a.record.canonical_hash()).collect();
+    report.would_append = appends.len() as u64;
+    report.would_append_bytes = appends.iter().map(|a| a.row.content.len() as u64).sum();
+    report.append_digest = append_digest(&appends);
+    stored.extend(appending);
     report.target_rows = stored.len() as u64;
     report.target_digest = digest(&stored);
-    Ok(report)
+    Ok(Planned { report, appends })
+}
+
+/// sha256 of the columns of `m` the plan reads, not its access counters:
+/// equal fingerprints plan and record the same way (D163, D168).
+pub(crate) fn fingerprint(m: &Memory) -> String {
+    let columns = serde_json::json!([
+        m.id,
+        m.content,
+        m.category,
+        m.tags,
+        m.source,
+        m.metadata,
+        m.created_at,
+        m.updated_at,
+        m.capture_id,
+        m.session_id,
+        m.project,
+        m.doc_id,
+        m.chunk_index,
+        m.sensitive,
+    ]);
+    sha256::digest(columns.to_string())
 }
 
 /// A fingerprint of the dry run's inputs: every live dialog row's columns
@@ -219,23 +297,7 @@ fn report(
 fn revision(store: &Store<'_>, rows: &[Memory], sources: &Sources) -> Result<String> {
     let mut lines: Vec<String> = rows
         .iter()
-        .map(|m| {
-            let columns = serde_json::json!([
-                m.id,
-                m.content,
-                m.category,
-                m.tags,
-                m.source,
-                m.metadata,
-                m.created_at,
-                m.updated_at,
-                m.capture_id,
-                m.doc_id,
-                m.chunk_index,
-                m.sensitive,
-            ]);
-            format!("row\t{}", sha256::digest(columns.to_string()))
-        })
+        .map(|m| format!("row\t{}", fingerprint(m)))
         .collect();
     for (import_id, identity) in sources.identities(store)? {
         lines.push(format!("source\t{import_id}\t{identity}"));
@@ -312,13 +374,24 @@ fn compare_store(
         };
         match live {
             None => report.no_memory.push(r.id),
-            Some(m) if record(&m, splits).canonical_hash() == hash => report.already_present += 1,
+            // A stored generated id stands even when this plan would mint
+            // another, such as after the export that split it is gone.
+            Some(m) if record(&m, splits).canonical_hash() == hash || matches_stored(&m, &r) => {
+                report.already_present += 1;
+            }
             Some(_) => report.drift.push(r.id),
         }
         hashes.push(hash);
         Ok(())
     })?;
     Ok(hashes)
+}
+
+/// The `append_digest` of `appends`: [`digest`] over their records'
+/// canonical hashes.
+pub(crate) fn append_digest(appends: &[Append]) -> String {
+    let hashes: Vec<String> = appends.iter().map(|a| a.record.canonical_hash()).collect();
+    digest(&hashes)
 }
 
 /// sha256 over `hashes` sorted, one per line.

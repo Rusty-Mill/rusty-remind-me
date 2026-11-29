@@ -151,6 +151,14 @@ pub enum Op {
         #[serde(default)]
         export_dir: Option<PathBuf>,
     },
+    /// Apply the dialog backfill (D168); see [`crate::dialog_apply`].
+    /// Refused unless the recomputed plan's `append_digest` is the one
+    /// given and it has no findings.
+    DialogsBackfillApply {
+        append_digest: String,
+        #[serde(default)]
+        export_dir: Option<PathBuf>,
+    },
     /// The session subcommands (`crate::session_ops`). Paths are absolute.
     SessionStart {
         session_id: String,
@@ -290,6 +298,10 @@ pub fn execute_on(db: &Database, op: &Op) -> OpReply {
         Op::DialogsBackfill {
             export_dir: Some(dir),
         } => backfill_with_exports(db, dir),
+        Op::DialogsBackfillApply {
+            append_digest,
+            export_dir,
+        } => backfill_apply(db, append_digest, export_dir.as_deref()),
         _ => return execute(&db.store(), op),
     };
     match result {
@@ -441,6 +453,9 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::DialogsBackfill {
             export_dir: Some(_),
         } => Err("dialogs backfill with an export folder needs the database, not a store".into()),
+        Op::DialogsBackfillApply { .. } => {
+            Err("dialogs backfill --apply needs the database, not a store".into())
+        }
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,
             scratch.as_deref(),
@@ -577,12 +592,28 @@ const EXPORT_SCAN_BUSY: &str =
 /// the daemon (D154). The database lock is held only to read: the folder
 /// is read and hashed before it, the split runs between two short holds.
 fn backfill_with_exports(db: &Database, dir: &Path) -> Result<Value, String> {
-    backfill_phased(db, dir, || {})
+    let planned = backfill_phased(db, dir, || {})?;
+    serde_json::to_value(planned.into_report()).map_err(|e| e.to_string())
 }
 
-/// [`backfill_with_exports`], calling `between` while the split runs with
+/// Plan again, as the dry run does, refuse unless it is the approved one,
+/// then apply it (D168).
+fn backfill_apply(db: &Database, digest: &str, dir: Option<&Path>) -> Result<Value, String> {
+    let planned = match dir {
+        Some(dir) => backfill_phased(db, dir, || {})?,
+        None => crate::dialog_backfill::planned(&db.store()).map_err(|e| e.to_string())?,
+    };
+    let applied = crate::dialog_apply::apply(db, planned, digest).map_err(|e| e.to_string())?;
+    serde_json::to_value(applied).map_err(|e| e.to_string())
+}
+
+/// The export-folder plan, calling `between` while the split runs with
 /// no lock held: the seam a test pauses at.
-fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<Value, String> {
+fn backfill_phased(
+    db: &Database,
+    dir: &Path,
+    between: impl FnOnce(),
+) -> Result<crate::dialog_backfill::Planned, String> {
     use crate::dialog_backfill::{Finished, Snapshot, STALE};
     use crate::dialog_exports::{ExportFiles, Exports, Limits, ScanSlot};
     let _slot = ScanSlot::try_take().ok_or(EXPORT_SCAN_BUSY)?;
@@ -598,7 +629,7 @@ fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<
         .finish(&db.store(), &splits)
         .map_err(|e| e.to_string())?;
     match finished {
-        Finished::Report(report) => serde_json::to_value(report).map_err(|e| e.to_string()),
+        Finished::Planned(planned) => Ok(*planned),
         Finished::Stale => Err(STALE.to_owned()),
     }
 }
@@ -675,11 +706,26 @@ mod tests {
         };
         assert!(paused(false).is_ok(), "a read leaves the snapshot current");
         assert_eq!(
-            paused(true),
-            Err(crate::dialog_backfill::STALE.to_owned()),
+            paused(true).err(),
+            Some(crate::dialog_backfill::STALE.to_owned()),
             "an edit makes it stale: retry, no report"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_backfill_apply_needs_the_database_and_the_approved_digest() {
+        let op: Op =
+            serde_json::from_str(r#"{"op":"dialogs_backfill_apply","append_digest":"00"}"#)
+                .unwrap();
+        assert!(matches!(
+            &op,
+            Op::DialogsBackfillApply { append_digest, export_dir: None } if append_digest == "00"
+        ));
+        let db = Database::open_in_memory().unwrap();
+        assert!(matches!(execute(&db.store(), &op), OpReply::Err(_)));
+        let refused = execute_on(&db, &op).into_result::<Value>().unwrap_err();
+        assert!(refused.contains("append_digest") && refused.contains("nothing was written"));
     }
 
     #[test]
