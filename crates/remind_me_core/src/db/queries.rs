@@ -1027,6 +1027,15 @@ fn search_ranked(
     // `limit` applies after `apply_validity`, so a dropped or demoted row
     // gives its place to an eligible one, as in the ranked path.
     if phrases.is_empty() {
+        // A dated dialog listing reads the dialog store (#1650, D172).
+        if crate::dialog_listing::wants(input) {
+            if let Some(listed) = crate::dialog_listing::list(store, input)? {
+                let mut outcome = trim_by_token_budget(listed, input.token_budget, input.detail);
+                timing.elapsed_ms = deadline.elapsed_ms();
+                outcome.timing = timing;
+                return Ok(outcome);
+            }
+        }
         let mut dormant_excluded = 0;
         let listed = if input.window.is_unbounded() {
             Vec::new()

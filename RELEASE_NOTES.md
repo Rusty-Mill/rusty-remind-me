@@ -2,6 +2,15 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Dated dialog listing reads the dialog store (Mill Board #1650, D172, D174)
+
+### Changed
+- A search with no query, a bounded `since`/`until` window and `category: dialog` now lists the window newest first from the dialog store beside the database file, not from the `memories` dialog rows. `since` is inclusive and `until` exclusive. Each hit carries the stored id, capture id, session, project and created time, with the first 512 bytes of the body as `content`; the store has no `source` column, so `source` is `dialog_store`. `project`, `session_id` and `limit` apply.
+- A database file with no dialog store beside it now fails this search with an error naming the missing store, instead of listing `memories` rows. A database with no file (in memory) and any search the store cannot answer (tags, entity, topic, repo, branch or writer filters, or a window over `updated_at` or `occurred_at`) keep the `memories` path. No search API, MCP tool, schema or dependency change.
+
+### Tests
+- A missing store is an error; an empty store and a range with no dialogs list nothing; newest first with capture id, source and created time; `since` inclusive and `until` exclusive; project, session and limit; a tagged search keeps the `memories` path. The test rows exist only in the store, so a hit proves the store was read.
+
 ## 2026-11-29 — Dialog status (Mill Board #1650, D172, D173)
 
 ### Added
