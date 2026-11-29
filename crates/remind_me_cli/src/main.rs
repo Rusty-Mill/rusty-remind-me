@@ -1931,7 +1931,7 @@ fn run_dialog_package(
             let live = remind_me_core::db::dialogs::dir_beside(db_path)
                 .ok_or("dialogs package-restore: the database path has no file name")?;
             let into = std::path::absolute(into)?;
-            if into == std::path::absolute(&live)? && daemon::answers(db_path) {
+            if remind_me_core::dialog_drill::same_dir(&into, &live)? && daemon::answers(db_path) {
                 return Err(
                     "dialogs package-restore: the daemon for this database is running; \
                             stop it before restoring into the live store. Nothing was written."

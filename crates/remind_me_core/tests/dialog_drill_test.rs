@@ -92,6 +92,18 @@ fn the_drill_never_restores_over_a_store() {
 
     let into_live = restore(&package, &live, Some(&live)).unwrap_err();
     assert!(matches!(into_live, StoreError::Invalid(_)), "{into_live}");
+    // The same directory through `..` or a symlinked parent is still it.
+    let dotted = root.join("backups").join("..").join("memory.db.dialogs");
+    assert!(remind_me_core::dialog_drill::same_dir(&dotted, &live).unwrap());
+    #[cfg(unix)]
+    {
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let aliased = link.join("memory.db.dialogs");
+        assert!(remind_me_core::dialog_drill::same_dir(&aliased, &live).unwrap());
+        assert!(restore(&package, &aliased, Some(&live)).is_err());
+    }
+    assert!(!remind_me_core::dialog_drill::same_dir(&root.join("scratch"), &live).unwrap());
     let existing = restore(&package, &live, None).unwrap_err();
     assert!(matches!(existing, StoreError::Invalid(_)), "{existing}");
     let scratch = root.join("scratch");

@@ -86,12 +86,32 @@ pub fn restore(package: &Path, into: &Path, live: Option<&Path>) -> Result<Resto
     })
 }
 
-/// Whether `a` and `b` name the same directory, by absolute path.
-fn same_dir(a: &Path, b: &Path) -> Result<bool> {
-    let abs = |p: &Path| {
-        std::path::absolute(p).map_err(|e| StoreError::Engine(format!("{}: {e}", p.display())))
-    };
-    Ok(abs(a)? == abs(b)?)
+/// Whether `a` and `b` name the same directory once `..` and symlinks in
+/// their parents are resolved. Neither need exist, but each parent must.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] if a path has no file name or its parent cannot
+/// be resolved.
+pub fn same_dir(a: &Path, b: &Path) -> Result<bool> {
+    Ok(resolved(a)? == resolved(b)?)
+}
+
+/// `path` with its parent canonicalized: the destination itself may not
+/// exist yet, so only the parent is resolved.
+fn resolved(path: &Path) -> Result<std::path::PathBuf> {
+    let invalid = |why: String| StoreError::Invalid(format!("{}: {why}", path.display()));
+    let abs = std::path::absolute(path).map_err(|e| invalid(e.to_string()))?;
+    let name = abs
+        .file_name()
+        .ok_or_else(|| invalid("no directory name".into()))?;
+    let parent = abs
+        .parent()
+        .ok_or_else(|| invalid("no parent directory".into()))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|e| invalid(format!("parent directory: {e}")))?;
+    Ok(parent.join(name))
 }
 
 /// Every row's id and canonical hash.
