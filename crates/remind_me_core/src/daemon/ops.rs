@@ -590,7 +590,7 @@ fn backfill_phased(db: &Database, dir: &Path, between: impl FnOnce()) -> Result<
     let snapshot = {
         let store = db.store();
         let exports = Exports::matched(&store, files).map_err(|e| e.to_string())?;
-        Snapshot::take(&store, Some(exports)).map_err(|e| e.to_string())?
+        Snapshot::take(&store, exports).map_err(|e| e.to_string())?
     };
     between();
     let splits = snapshot.split();

@@ -10,7 +10,7 @@ use remind_me_core::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog}
 use remind_me_core::db::imports::ImportLedger;
 use remind_me_core::db::memories::{Memories, MemoryEdit, NewMemory};
 use remind_me_core::db::sqlite::SqliteDialogs;
-use remind_me_core::dialog_backfill::{plan, Finished, Snapshot};
+use remind_me_core::dialog_backfill::{plan, Finished, Report, Snapshot};
 use remind_me_core::dialog_exports::{ExportFiles, Exports, Limits};
 use remind_me_core::dialog_shadow::{record_memory, ENV};
 use remind_me_core::{AutoCaptureInput, Database};
@@ -432,6 +432,19 @@ fn an_archived_export_moves_under_one_id_per_conversation() {
     assert_eq!((report.would_append, report.findings()), (4, 0));
     let again = plan(&db.store()).unwrap();
     assert_eq!(again.target_digest, report.target_digest, "stable ids");
+    // The one-archive-at-a-time plan and the snapshot mode agree.
+    let snapshot = Snapshot::take(&db.store(), Exports::default()).unwrap();
+    let splits = snapshot.split();
+    let Finished::Report(snapshotted) = snapshot.finish(&db.store(), &splits).unwrap() else {
+        panic!("nothing changed");
+    };
+    assert_eq!(
+        Report {
+            export_dir: None,
+            ..*snapshotted
+        },
+        report
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -479,7 +492,7 @@ fn a_supplied_export_matched_by_its_ledger_hash_splits_like_an_archive() {
         let files = ExportFiles::read(dir, Limits::DEFAULT)?;
         let store = db.store();
         let exports = Exports::matched(&store, files)?;
-        let snapshot = Snapshot::take(&store, Some(exports))?;
+        let snapshot = Snapshot::take(&store, exports)?;
         let splits = snapshot.split();
         match snapshot.finish(&store, &splits)? {
             Finished::Report(report) => Ok::<_, remind_me_core::db::StoreError>(*report),
@@ -516,7 +529,7 @@ fn a_snapshot_whose_rows_or_sources_change_is_stale() {
     let (dir, db) = fresh("stale");
     archived_export(&db, &dir, "imp_stale", false);
     let finish_after = |change: &dyn Fn()| {
-        let snapshot = Snapshot::take(&db.store(), None).unwrap();
+        let snapshot = Snapshot::take(&db.store(), Exports::default()).unwrap();
         let splits = snapshot.split();
         change();
         snapshot.finish(&db.store(), &splits).unwrap()

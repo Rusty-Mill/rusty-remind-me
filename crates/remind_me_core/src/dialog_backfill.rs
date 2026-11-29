@@ -17,12 +17,14 @@ use crate::db::dialogs::DialogRecord;
 use crate::db::dialogs::DialogStore;
 use crate::db::memories::Memories;
 use crate::db::sqlite::SqliteDialogs;
-use crate::db::{Result, Store, StoreError};
+use crate::db::{Result, Store};
 use crate::dialog_exports::{ExportDirCount, Exports};
 use crate::dialog_reconcile::{
     as_record, blob_state, mint_group, minted_capture_id, store_file, Blob, Depth,
 };
-use crate::dialog_split::{sources, split, FallbackCount, Residual, Sources, SplitCount, Splits};
+use crate::dialog_split::{
+    sources, split, split_archived, FallbackCount, Residual, Sources, SplitCount, Splits,
+};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -89,20 +91,18 @@ impl Report {
     }
 }
 
-/// Plan the backfill of `store`'s dialog rows, writing nothing.
+/// Plan the backfill of `store`'s dialog rows, writing nothing. With no
+/// export folder, each imported file's archive is read, split and dropped
+/// before the next, under the caller's one store, so no budget applies
+/// (D165); [`Snapshot`] is the export-folder mode.
 ///
 /// # Errors
 ///
-/// [`crate::db::StoreError`] if either store cannot be read.
+/// [`crate::db::StoreError`] if either store or an archive cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
-    let snapshot = Snapshot::take(store, None)?;
-    let splits = snapshot.split();
-    match snapshot.finish(store, &splits)? {
-        Finished::Report(report) => Ok(*report),
-        // One store throughout holds the database lock, so nothing can
-        // change in between; say so rather than panic if it ever does.
-        Finished::Stale => Err(StoreError::Engine(STALE.to_owned())),
-    }
+    let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
+    let splits = split_archived(store, &rows)?;
+    report(store, rows, None, &splits)
 }
 
 /// Why a dry run gave no report: its inputs changed between the snapshot
@@ -127,22 +127,23 @@ pub enum Finished {
 pub struct Snapshot {
     rows: Vec<Memory>,
     sources: Sources,
-    export_dir: Option<ExportDirCount>,
+    export_dir: ExportDirCount,
     /// [`revision`] at the time of the take.
     revision: String,
 }
 
 impl Snapshot {
     /// Read the live dialog rows and their files' bytes: archives first,
-    /// then the original exports in `exports` (D154).
+    /// then the original exports in `exports` (D154), within one archive
+    /// budget (D164).
     ///
     /// # Errors
     ///
     /// [`crate::db::StoreError`] if the store or an archive cannot be read.
-    pub fn take(store: &Store<'_>, mut exports: Option<Exports>) -> Result<Self> {
+    pub fn take(store: &Store<'_>, mut exports: Exports) -> Result<Self> {
         let rows = Memories::new(store).exportable(false, Some(DIALOG_CATEGORY), &[])?;
-        let export_dir = exports.as_ref().map(|e| e.count.clone());
-        let sources = sources(store, &rows, exports.as_mut())?;
+        let export_dir = exports.count.clone();
+        let sources = sources(store, &rows, &mut exports)?;
         let revision = revision(store, &rows, &sources)?;
         Ok(Self {
             rows,
@@ -173,31 +174,43 @@ impl Snapshot {
         if revision(store, &now, &self.sources)? != self.revision {
             return Ok(Finished::Stale);
         }
-        let rows = self.rows;
-        let mut report = Report {
-            live: rows.len() as u64,
-            sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
-            export_dir: self.export_dir,
-            ..Report::default()
-        };
-        count_minted(&rows, splits, &mut report);
-        report.conversation_split = splits.split.clone();
-        report.conversation_fallback = splits.fallback.clone();
-        report.residual_rows = splits.residual.clone();
-        let mut movable: HashMap<String, Memory> =
-            rows.into_iter().map(|m| (m.id.clone(), m)).collect();
-        let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
-        report.store_rows = stored.len() as u64;
-        report.store_digest = digest(&stored);
-        for m in movable.values() {
-            report.would_append += 1;
-            report.would_append_bytes += m.content.len() as u64;
-            stored.push(record(m, splits).canonical_hash());
-        }
-        report.target_rows = stored.len() as u64;
-        report.target_digest = digest(&stored);
-        Ok(Finished::Report(Box::new(report)))
+        report(store, self.rows, Some(self.export_dir), splits)
+            .map(|r| Finished::Report(Box::new(r)))
     }
+}
+
+/// Build the report for `rows` and their `splits`: count, compare against
+/// the dialog store and digest. Shared by [`plan`] and [`Snapshot::finish`].
+fn report(
+    store: &Store<'_>,
+    rows: Vec<Memory>,
+    export_dir: Option<ExportDirCount>,
+    splits: &Splits,
+) -> Result<Report> {
+    let memories = Memories::new(store);
+    let mut report = Report {
+        live: rows.len() as u64,
+        sensitive: rows.iter().filter(|m| m.sensitive).count() as u64,
+        export_dir,
+        ..Report::default()
+    };
+    count_minted(&rows, splits, &mut report);
+    report.conversation_split = splits.split.clone();
+    report.conversation_fallback = splits.fallback.clone();
+    report.residual_rows = splits.residual.clone();
+    let mut movable: HashMap<String, Memory> =
+        rows.into_iter().map(|m| (m.id.clone(), m)).collect();
+    let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
+    report.store_rows = stored.len() as u64;
+    report.store_digest = digest(&stored);
+    for m in movable.values() {
+        report.would_append += 1;
+        report.would_append_bytes += m.content.len() as u64;
+        stored.push(record(m, splits).canonical_hash());
+    }
+    report.target_rows = stored.len() as u64;
+    report.target_digest = digest(&stored);
+    Ok(report)
 }
 
 /// A fingerprint of the dry run's inputs: every live dialog row's columns

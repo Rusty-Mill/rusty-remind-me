@@ -15,6 +15,7 @@
 //! Every id is a pure function of the live rows and the archive bytes, so the
 //! dry run's target digest binds the apply (D77, D145).
 
+use crate::archive::archived_bytes;
 use crate::blobs::content_key;
 use crate::db::archives::Archives;
 use crate::db::imports::ImportLedger;
@@ -147,11 +148,7 @@ impl Sources {
 /// # Errors
 ///
 /// [`StoreError`] if an archive row or blob cannot be read.
-pub fn sources(
-    store: &Store<'_>,
-    rows: &[Memory],
-    mut exports: Option<&mut Exports>,
-) -> Result<Sources> {
+pub fn sources(store: &Store<'_>, rows: &[Memory], exports: &mut Exports) -> Result<Sources> {
     let archives = Archives::new(store);
     let mut budget = MAX_ARCHIVE_BYTES;
     let mut out = BTreeMap::new();
@@ -160,19 +157,18 @@ pub fn sources(
             Some((path, _)) => read_archive(Path::new(&path), &mut budget)?,
             None => None,
         };
-        let source = match (archived, exports.as_deref_mut()) {
-            (Some(bytes), _) => Source {
+        let source = match archived {
+            Some(bytes) => Source {
                 bytes: Some(bytes),
                 export_hash: None,
             },
-            (None, Some(exports)) => exports
+            None => exports
                 .take(&import_id)
                 .map(|(hash, bytes)| Source {
                     bytes: Some(bytes),
                     export_hash: Some(hash),
                 })
                 .unwrap_or_default(),
-            (None, None) => Source::default(),
         };
         out.insert(import_id, source);
     }
@@ -209,6 +205,24 @@ fn read_archive(path: &Path, budget: &mut u64) -> Result<Option<Vec<u8>>> {
     };
     *budget -= bytes.len() as u64;
     Ok(Some(bytes))
+}
+
+/// Split every imported file behind `rows` by its archive, one file at a
+/// time: each archive is read, split and dropped before the next, so no
+/// more than one is held (D165). The no-export-folder mode.
+///
+/// # Errors
+///
+/// [`StoreError`] if an archive row or blob cannot be read.
+pub fn split_archived(store: &Store<'_>, rows: &[Memory]) -> Result<Splits> {
+    let mut splits = Splits::default();
+    for (import_id, members) in by_import(rows) {
+        let bytes = archived_bytes(store, &import_id)
+            .map_err(|e| StoreError::Engine(format!("archive of {import_id}: {e}")))?;
+        let outcome = split_file(&import_id, bytes.as_deref(), &members, MAX_SPANS);
+        fold(&mut splits, &import_id, members.len() as u64, outcome);
+    }
+    Ok(splits)
 }
 
 /// Split every imported file behind `rows` by its `sources`. Pure: parsing
