@@ -158,7 +158,7 @@ fn since_is_inclusive_and_until_is_exclusive() {
     let store = db.store();
     assert_eq!(
         ids(&store, &input(window(Some(T2), Some(T3)))),
-        [two.clone()]
+        std::slice::from_ref(&two)
     );
     assert_eq!(ids(&store, &input(window(Some(T2), None))), [three, two]);
     assert_eq!(ids(&store, &input(window(None, Some(T2)))), [one]);
@@ -200,10 +200,10 @@ fn project_session_and_limit_narrow_the_listing() {
     }
     let mut by_project = input(window(Some(T1), None));
     by_project.scope.project = Some("alpha".into());
-    assert_eq!(ids(&store, &by_project), [a.clone()]);
+    assert_eq!(ids(&store, &by_project), std::slice::from_ref(&a));
     let mut by_session = input(window(Some(T1), None));
     by_session.scope.session_id = Some("s2".into());
-    assert_eq!(ids(&store, &by_session), [b.clone()]);
+    assert_eq!(ids(&store, &by_session), std::slice::from_ref(&b));
     let mut limited = input(window(Some(T1), None));
     limited.limit = 1;
     assert_eq!(ids(&store, &limited), [b]);
