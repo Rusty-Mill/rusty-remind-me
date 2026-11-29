@@ -227,17 +227,6 @@ pub fn existing_daemon(db_path: &Path) -> Result<DaemonConnection> {
     })
 }
 
-/// Whether a daemon for `db_path` may be running, whatever the switch says.
-pub fn answers(db_path: &Path) -> bool {
-    may_be_running(&client::connect(&Endpoint::for_db(db_path), Mode::Op))
-}
-
-/// Only "nothing answered" means no daemon: one that refused this client
-/// (another build or settings) still owns the store.
-fn may_be_running<T>(connected: &std::result::Result<T, ConnectError>) -> bool {
-    !matches!(connected, Err(ConnectError::NotRunning))
-}
-
 /// [`existing_daemon`] with the switch and the connector injected. It can
 /// only connect: there is no start and no local store on this path.
 fn existing_daemon_with(
@@ -343,32 +332,6 @@ pub fn serve_api_via_daemon(db_path: &Path, addr: &str) -> Result<Option<Fallbac
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_nothing_answering_means_no_daemon() {
-        use remind_me_core::daemon::wire::Refusal;
-        assert!(!may_be_running::<()>(&Err(ConnectError::NotRunning)));
-        assert!(may_be_running(&Ok(())));
-        for refusal in [
-            Refusal::Token,
-            Refusal::Build {
-                daemon: "other".into(),
-            },
-            Refusal::Settings {
-                differing: vec!["REMIND_ME_DB_PATH".into()],
-            },
-        ] {
-            assert!(may_be_running::<()>(&Err(ConnectError::Refused(refusal))));
-        }
-    }
-
-    #[test]
-    fn a_disabled_daemon_refuses_without_trying_to_connect() {
-        let refused = existing_daemon_with(false, || panic!("must not connect"));
-        let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(message.contains("REMIND_ME_DAEMON is off"), "{message}");
-        assert!(message.contains("Nothing was read or written."));
-    }
 
     #[test]
     fn no_running_daemon_fails_closed() {

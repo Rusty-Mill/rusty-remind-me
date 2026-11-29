@@ -27,11 +27,12 @@ How to back up the remind-me store and how to restore it. The drill steps below 
 4. `sudo systemctl start remind-me-store remind-me-connector remind-me-ui`. The store's readiness wait makes starting all three together safe.
 5. Check `remind_me_server_status`.
 
-To restore the dialog store as well (D169), before step 4:
+To restore the dialog store as well (D169), with the units stopped (after step 1, before step 4):
 
-- Move `~/.remind-me/memory.db.dialogs` aside. Don't delete it.
-- `rusty-remind-me dialogs package-restore ~/.remind-me/backups/<chosen>.dialogs --into ~/.remind-me/memory.db.dialogs`. It refuses while the daemon for that database answers, and it never writes over an existing directory. It checks the restored store against the package manifest.
+- `rusty-remind-me dialogs package-restore ~/.remind-me/backups/<chosen>.dialogs --into ~/.remind-me/memory.db.dialogs.restored`. It restores beside the live store, never into, inside or around it, and never over an existing directory, and it checks the restored store against the package manifest.
+- Move `~/.remind-me/memory.db.dialogs` aside (don't delete it), then `mv ~/.remind-me/memory.db.dialogs.restored ~/.remind-me/memory.db.dialogs`.
 
+The command does no live replacement itself: putting a restored store in place is this offline, operator-run step.
 These dialog steps are written down but not exercised, like the engine ones.
 
 ## Drill: restore into a scratch copy
@@ -58,7 +59,7 @@ Delete `$D` when you're done. A drill copy is about 745 MB.
 
 ## Drill: dialog package
 
-Restores the dialog store's package into a scratch folder and checks it against the live dialog store (D169). The live store is only read, never written, and the units keep running.
+Restores the dialog store's package into a scratch folder and checks it against the live dialog store (D169). The live store is only read, never written, and the units keep running. The scratch folder may not be the live store, lie inside it or contain it; the command refuses before restoring anything.
 
 1. Take a backup as in step 2 of the drill above (`rusty-remind-me admin backup`, node env sourced; it prunes the oldest backup beyond 10). Note the `.dialogs` package it reports.
 2. `rusty-remind-me dialogs package-verify <package>`: prints `{package, dialogs}`; exit 1 on any mismatch.

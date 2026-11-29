@@ -12,7 +12,7 @@ use crate::db::dialogs::DialogStore;
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, StoreError};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a drill restore did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,67 +51,75 @@ impl LiveCompare {
 }
 
 /// Restore `package` as a new store at `into`, and compare it with the
-/// live store directory `live` when given.
+/// live store directory `live` when `compare_live` is set. `into` may
+/// never be, hold or sit inside `live`: this is a scratch restore, and
+/// replacing the live store is an offline operator step (D169).
 ///
 /// # Errors
 ///
-/// [`StoreError::Invalid`], before anything is written, if `into` is
-/// `live` or `live` holds no store, or as
-/// [`crate::dialog_backup::restore`]; otherwise a read error.
-pub fn restore(package: &Path, into: &Path, live: Option<&Path>) -> Result<Restored> {
-    if let Some(live) = live {
-        if same_dir(into, live)? {
-            return Err(StoreError::Invalid(
-                "dialogs package-restore: --compare-live needs --into apart from the live store"
-                    .into(),
-            ));
-        }
-        if !live.join(DIALOGS_FILE).is_file() {
-            return Err(StoreError::Invalid(format!(
-                "dialogs package-restore: no live store at {}",
-                live.display()
-            )));
-        }
+/// [`StoreError::Invalid`], before anything is written, if `into` and
+/// `live` overlap, a path cannot be resolved, or `compare_live` is set and
+/// `live` holds no store; otherwise as [`crate::dialog_backup::restore`],
+/// or a read error.
+pub fn restore(package: &Path, into: &Path, live: &Path, compare_live: bool) -> Result<Restored> {
+    if overlap(into, live)? {
+        return Err(StoreError::Invalid(format!(
+            "dialogs package-restore: {} overlaps the live store {}; restore into a \
+             separate directory. Nothing was written",
+            into.display(),
+            live.display()
+        )));
+    }
+    if compare_live && !live.join(DIALOGS_FILE).is_file() {
+        return Err(StoreError::Invalid(format!(
+            "dialogs package-restore: no live store at {}",
+            live.display()
+        )));
     }
     let dialogs = crate::dialog_backup::restore(package, into)?;
     let restored = rows(&SqliteDialogs::open_read_only(&into.join(DIALOGS_FILE))?)?;
     let hashes: Vec<String> = restored.iter().map(|(_, h)| h.clone()).collect();
-    let live = live.map(|dir| compare(&restored, dir)).transpose()?;
+    let compared = compare_live.then(|| compare(&restored, live)).transpose()?;
     Ok(Restored {
         package: package.display().to_string(),
         store: into.display().to_string(),
         dialogs,
         store_digest: crate::dialog_backfill::digest(&hashes),
-        live,
+        live: compared,
     })
 }
 
-/// Whether `a` and `b` name the same directory once `..` and symlinks in
-/// their parents are resolved. Neither need exist, but each parent must.
+/// Whether `a` and `b` are the same directory or one lies inside the
+/// other, once `..` and symlinks in their existing part are resolved.
 ///
 /// # Errors
 ///
-/// [`StoreError::Invalid`] if a path has no file name or its parent cannot
-/// be resolved.
-pub fn same_dir(a: &Path, b: &Path) -> Result<bool> {
-    Ok(resolved(a)? == resolved(b)?)
+/// [`StoreError::Invalid`] if a path cannot be resolved.
+pub fn overlap(a: &Path, b: &Path) -> Result<bool> {
+    let (a, b) = (resolved(a)?, resolved(b)?);
+    Ok(a.starts_with(&b) || b.starts_with(&a))
 }
 
-/// `path` with its parent canonicalized: the destination itself may not
-/// exist yet, so only the parent is resolved.
-fn resolved(path: &Path) -> Result<std::path::PathBuf> {
+/// `path` with its longest existing ancestor canonicalized and the rest
+/// appended. A `..` in the part that does not exist yet cannot be resolved
+/// against the filesystem, so it is refused (it has no file name).
+fn resolved(path: &Path) -> Result<PathBuf> {
     let invalid = |why: String| StoreError::Invalid(format!("{}: {why}", path.display()));
     let abs = std::path::absolute(path).map_err(|e| invalid(e.to_string()))?;
-    let name = abs
-        .file_name()
-        .ok_or_else(|| invalid("no directory name".into()))?;
-    let parent = abs
-        .parent()
-        .ok_or_else(|| invalid("no parent directory".into()))?;
-    let parent = parent
-        .canonicalize()
-        .map_err(|e| invalid(format!("parent directory: {e}")))?;
-    Ok(parent.join(name))
+    let mut base = abs.as_path();
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    while !base.exists() {
+        let name = base
+            .file_name()
+            .ok_or_else(|| invalid("cannot be resolved".into()))?;
+        tail.push(name);
+        base = base
+            .parent()
+            .ok_or_else(|| invalid("no existing ancestor".into()))?;
+    }
+    let mut out = base.canonicalize().map_err(|e| invalid(e.to_string()))?;
+    out.extend(tail.iter().rev());
+    Ok(out)
 }
 
 /// Every row's id and canonical hash.

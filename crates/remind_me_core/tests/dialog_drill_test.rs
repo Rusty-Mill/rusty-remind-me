@@ -54,14 +54,14 @@ fn a_restored_package_matches_the_live_store_and_later_captures_are_drift() {
     let (live, package) = packaged(&root);
     write(&live, &[("d3", "captured after the backup")]);
 
-    let restored = restore(&package, &root.join("scratch"), Some(&live)).unwrap();
+    let restored = restore(&package, &root.join("scratch"), &live, true).unwrap();
     assert_eq!(restored.dialogs, 2);
     let cmp = restored.live.clone().unwrap();
     assert_eq!((cmp.live_rows, cmp.matched, cmp.live_only), (3, 2, 1));
     assert!(!cmp.failed());
 
     // The digest is the restored rows', the same from any restore.
-    let again = restore(&package, &root.join("scratch2"), None).unwrap();
+    let again = restore(&package, &root.join("scratch2"), &live, false).unwrap();
     assert_eq!(again.store_digest, restored.store_digest);
     assert_eq!(again.live, None);
     let _ = std::fs::remove_dir_all(root);
@@ -74,7 +74,7 @@ fn rows_missing_or_different_in_the_live_store_fail_the_drill() {
     let other = root.join("other.dialogs");
     write(&other, &[("d1", "a different body")]);
 
-    let cmp = restore(&package, &root.join("scratch"), Some(&other))
+    let cmp = restore(&package, &root.join("scratch"), &other, true)
         .unwrap()
         .live
         .unwrap();
@@ -85,35 +85,98 @@ fn rows_missing_or_different_in_the_live_store_fail_the_drill() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Refused with nothing written: no scratch store and the live rows kept.
+fn refused(package: &Path, into: &Path, live: &Path, compare_live: bool) {
+    let had_store = into.join(DIALOGS_FILE).exists();
+    let err = restore(package, into, live, compare_live).unwrap_err();
+    assert!(matches!(err, StoreError::Invalid(_)), "{err}");
+    assert_eq!(
+        into.join(DIALOGS_FILE).exists(),
+        had_store,
+        "nothing restored at {}",
+        into.display()
+    );
+}
+
+fn live_rows(live: &Path) -> u64 {
+    SqliteDialogs::open_read_only(&live.join(DIALOGS_FILE))
+        .unwrap()
+        .count()
+        .unwrap()
+}
+
 #[test]
-fn the_drill_never_restores_over_a_store() {
+fn a_scratch_restore_never_touches_or_nests_in_the_live_store() {
     let root = temp("guard");
     let (live, package) = packaged(&root);
 
-    let into_live = restore(&package, &live, Some(&live)).unwrap_err();
-    assert!(matches!(into_live, StoreError::Invalid(_)), "{into_live}");
-    // The same directory through `..` or a symlinked parent is still it.
-    let dotted = root.join("backups").join("..").join("memory.db.dialogs");
-    assert!(remind_me_core::dialog_drill::same_dir(&dotted, &live).unwrap());
-    #[cfg(unix)]
-    {
-        let link = root.join("alias");
-        std::os::unix::fs::symlink(&root, &link).unwrap();
-        let aliased = link.join("memory.db.dialogs");
-        assert!(remind_me_core::dialog_drill::same_dir(&aliased, &live).unwrap());
-        assert!(restore(&package, &aliased, Some(&live)).is_err());
+    for compare_live in [true, false] {
+        // The live store itself, spelled directly, through `..`, or through
+        // a symlinked parent.
+        refused(&package, &live, &live, compare_live);
+        let dotted = root.join("backups").join("..").join("memory.db.dialogs");
+        refused(&package, &dotted, &live, compare_live);
+        #[cfg(unix)]
+        {
+            let link = root.join(format!("alias_{compare_live}"));
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            refused(
+                &package,
+                &link.join("memory.db.dialogs"),
+                &live,
+                compare_live,
+            );
+        }
+        // Inside the live store, existing or not yet.
+        refused(&package, &live.join("scratch"), &live, compare_live);
+        refused(
+            &package,
+            &live.join("blobs").join("scratch"),
+            &live,
+            compare_live,
+        );
+        // A directory that holds the live store.
+        refused(&package, &root, &live, compare_live);
     }
-    assert!(!remind_me_core::dialog_drill::same_dir(&root.join("scratch"), &live).unwrap());
-    let existing = restore(&package, &live, None).unwrap_err();
-    assert!(matches!(existing, StoreError::Invalid(_)), "{existing}");
+    assert_eq!(live_rows(&live), 2, "the live store is untouched");
+    assert!(!live.join("scratch").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_live_path_is_refused_even_while_its_store_is_moved_aside() {
+    let root = temp("aside");
+    let (live, package) = packaged(&root);
+    let aside = root.join("memory.db.dialogs.aside");
+    std::fs::rename(&live, &aside).unwrap();
+
+    refused(&package, &live, &live, false);
+    assert!(!live.exists(), "no store published at the live path");
+    // An operator restores beside it and moves it into place offline.
+    let beside = root.join("memory.db.dialogs.restored");
+    assert_eq!(restore(&package, &beside, &live, false).unwrap().dialogs, 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_scratch_restore_refuses_an_existing_target_or_a_missing_live_store() {
+    let root = temp("refuse");
+    let (live, package) = packaged(&root);
+    let taken = root.join("taken");
+    std::fs::create_dir_all(&taken).unwrap();
+    assert!(matches!(
+        restore(&package, &taken, &live, false),
+        Err(StoreError::Invalid(_))
+    ));
     let scratch = root.join("scratch");
-    let no_live = restore(&package, &scratch, Some(&root.join("absent")));
-    assert!(matches!(no_live, Err(StoreError::Invalid(_))));
+    refused(&package, &scratch, &root.join("absent"), true);
     assert!(!scratch.exists(), "refused before restoring");
-    let rows = SqliteDialogs::open_read_only(&live.join(DIALOGS_FILE))
-        .unwrap()
-        .count()
-        .unwrap();
-    assert_eq!(rows, 2, "the live store is untouched");
+    // `..` below the part that exists cannot be resolved.
+    refused(
+        &package,
+        &root.join("new").join("..").join("x"),
+        &live,
+        false,
+    );
     let _ = std::fs::remove_dir_all(root);
 }
