@@ -51,8 +51,9 @@ impl LiveCompare {
 }
 
 /// Restore `package` as a new store at `into`, and compare it with the
-/// live store directory `live` when `compare_live` is set. `into` may
-/// never be, hold or sit inside `live`: this is a scratch restore, and
+/// live store directory `live` when `compare_live` is set. Neither `into`
+/// nor its staging directory `<into>.partial` may be, hold or sit inside
+/// `live`: this is a scratch restore, and
 /// replacing the live store is an offline operator step (D169).
 ///
 /// # Errors
@@ -62,13 +63,16 @@ impl LiveCompare {
 /// `live` holds no store; otherwise as [`crate::dialog_backup::restore`],
 /// or a read error.
 pub fn restore(package: &Path, into: &Path, live: &Path, compare_live: bool) -> Result<Restored> {
-    if overlap(into, live)? {
-        return Err(StoreError::Invalid(format!(
-            "dialogs package-restore: {} overlaps the live store {}; restore into a \
-             separate directory. Nothing was written",
-            into.display(),
-            live.display()
-        )));
+    // The restore also stages in, and may clear, `<into>.partial`.
+    for target in [into.to_path_buf(), crate::dialog_backup::partial_of(into)] {
+        if overlap(&target, live)? {
+            return Err(StoreError::Invalid(format!(
+                "dialogs package-restore: {} overlaps the live store {}; restore into a \
+                 separate directory. Nothing was written",
+                target.display(),
+                live.display()
+            )));
+        }
     }
     if compare_live && !live.join(DIALOGS_FILE).is_file() {
         return Err(StoreError::Invalid(format!(

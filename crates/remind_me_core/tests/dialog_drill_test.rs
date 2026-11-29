@@ -144,6 +144,21 @@ fn a_scratch_restore_never_touches_or_nests_in_the_live_store() {
 }
 
 #[test]
+fn a_restore_whose_staging_directory_holds_the_live_store_is_refused() {
+    let root = temp("staging");
+    let (_, package) = packaged(&root);
+    // The live store sits inside what would be `<into>.partial`.
+    let live = root.join("drill.partial").join("memory.db.dialogs");
+    write(&live, &[("d1", "first")]);
+
+    for compare_live in [true, false] {
+        refused(&package, &root.join("drill"), &live, compare_live);
+    }
+    assert_eq!(live_rows(&live), 1, "the live store survives");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_live_path_is_refused_even_while_its_store_is_moved_aside() {
     let root = temp("aside");
     let (live, package) = packaged(&root);
