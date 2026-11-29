@@ -1081,7 +1081,7 @@ struct ExportArgs {
     project: String,
     include_superseded: bool,
     out: Option<std::path::PathBuf>,
-    /// Compare `out` with the rendered log instead of writing it (D173).
+    /// Compare `out` with the rendered log instead of writing it (D178).
     check: bool,
 }
 

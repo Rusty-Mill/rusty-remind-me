@@ -6,7 +6,7 @@
 //! diffs cleanly. That rules out a run-time date: the header carries the
 //! newest `updated_at` among the rendered rows instead.
 //!
-//! Field sources (D19, D172): number `metadata.decision_ref`, kept as
+//! Field sources (D19, D177): number `metadata.decision_ref`, kept as
 //! written and never generated; date the event time `metadata.occurred_at`
 //! (a span's `from`), else `valid_from`, else `metadata.date` when it is a
 //! `YYYY-MM-DD` day (an imported log entry's Date, #1564), else
@@ -91,7 +91,7 @@ pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     out
 }
 
-/// The provenance line (D173): the newest change among the rows, and the
+/// The provenance line (D178): the newest change among the rows, and the
 /// command that regenerates the file, so a reader knows how to refresh it.
 fn header_line(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     let when = match decisions.iter().map(|m| day(&m.updated_at)).max() {
@@ -100,11 +100,12 @@ fn header_line(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     };
     format!(
         "Generated from remind-me{when} by {}; do not hand-edit.",
-        code(&command(query))
+        code_span(&command(query))
     )
 }
 
-/// The CLI command that renders this log.
+/// The CLI command that renders this log, ready to paste into a shell: the
+/// project is one quoted argument, so its text never splits or expands.
 pub fn command(query: &DecisionsQuery) -> String {
     let superseded = if query.include_superseded {
         " --include-superseded"
@@ -113,8 +114,50 @@ pub fn command(query: &DecisionsQuery) -> String {
     };
     format!(
         "rusty-remind-me export --template {TEMPLATE} --project {}{superseded}",
-        query.project
+        shell_quote(&query.project)
     )
+}
+
+/// `text` as one literal shell word. Plain words stay bare; anything else is
+/// single-quoted (POSIX), or ANSI-C quoted (`$'...'`, bash and zsh) when it
+/// holds a control character, so no line break reaches the Markdown line.
+fn shell_quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@+=,".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    if !text.chars().any(char::is_control) {
+        return format!("'{}'", text.replace('\'', r"'\''"));
+    }
+    let mut out = String::from("$'");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str(r"\\"),
+            '\'' => out.push_str(r"\'"),
+            '\n' => out.push_str(r"\n"),
+            '\t' => out.push_str(r"\t"),
+            '\r' => out.push_str(r"\r"),
+            c if c.is_control() => out.push_str(&format!(r"\u{{{:04x}}}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// `text` as a CommonMark code span that shows it exactly: the fence is one
+/// backtick longer than any run inside, padded when `text` starts or ends
+/// with a backtick or a space.
+fn code_span(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let edge = |c: Option<char>| matches!(c, Some('`' | ' '));
+    let pad = if edge(text.chars().next()) || edge(text.chars().last()) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 fn row(memory: &Memory, all: &[&Memory]) -> String {
@@ -131,7 +174,7 @@ fn row(memory: &Memory, all: &[&Memory]) -> String {
     )
 }
 
-/// The decision's event time (D172) as a UTC `YYYY-MM-DD`:
+/// The decision's event time (D177) as a UTC `YYYY-MM-DD`:
 /// `metadata.occurred_at` (a span's `from`; a malformed value reads as
 /// absent), else `valid_from`, else `metadata.date` when it is a calendar
 /// day, else `created_at`. An imported entry keeps the day its source log
@@ -242,6 +285,50 @@ fn cell(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command_for(project: &str) -> String {
+        command(&DecisionsQuery {
+            project: project.into(),
+            include_superseded: false,
+        })
+    }
+
+    #[test]
+    fn a_plain_project_stays_bare() {
+        assert_eq!(
+            command_for("rusty-remind-me"),
+            "rusty-remind-me export --template decisions --project rusty-remind-me"
+        );
+    }
+
+    #[test]
+    fn a_project_with_shell_syntax_is_one_quoted_word() {
+        // Inert: the commands are compared as text, never run.
+        assert!(command_for("let em loose").ends_with("--project 'let em loose'"));
+        assert!(command_for("a;b $(c) `d` *").ends_with("--project 'a;b $(c) `d` *'"));
+        assert!(command_for("it's").ends_with(r"--project 'it'\''s'"));
+        assert!(command_for("").ends_with("--project ''"));
+        assert!(command_for("two\nlines").ends_with(r"--project $'two\nlines'"));
+    }
+
+    #[test]
+    fn the_header_code_span_survives_backticks() {
+        assert_eq!(code_span("a`b"), "``a`b``");
+        assert_eq!(code_span("``x"), "``` ``x ```");
+        assert_eq!(code_span("plain"), "`plain`");
+        let header = header_line(
+            &DecisionsQuery {
+                project: "x`y".into(),
+                include_superseded: false,
+            },
+            &[],
+        );
+        assert_eq!(
+            header,
+            "Generated from remind-me by ``rusty-remind-me export --template decisions \
+             --project 'x`y'``; do not hand-edit."
+        );
+    }
 
     #[test]
     fn cell_folds_newlines_and_escapes_pipes() {

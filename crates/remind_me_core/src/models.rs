@@ -505,7 +505,7 @@ pub struct SearchFilters {
     /// `git` accepts, compared after [`crate::context::normalize_remote`].
     #[serde(default)]
     pub repo: Option<String>,
-    /// Only memories of this `memory_type` (D175, D176), matched exactly.
+    /// Only memories of this `memory_type` (D180, D181), matched exactly.
     /// An unknown value is refused, naming the allowed ones; blank is unset.
     #[serde(default)]
     pub memory_type: Option<String>,

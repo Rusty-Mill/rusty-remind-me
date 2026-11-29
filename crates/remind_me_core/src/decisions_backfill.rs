@@ -2081,7 +2081,7 @@ fn link_targets(
     (targets, unlinked)
 }
 
-/// The logged day as an event-time span, midnight to midnight UTC (D172),
+/// The logged day as an event-time span, midnight to midnight UTC (D177),
 /// so a decision's event time is the day it was decided, not the import's.
 /// `None` when the log's Date is not a calendar day.
 fn logged_day_span(date: &str) -> Option<serde_json::Value> {
