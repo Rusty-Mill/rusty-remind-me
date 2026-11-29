@@ -44,7 +44,7 @@ pub fn wants(input: &MemorySearchInput) -> bool {
 /// The ids of the dialogs the store holds in `input`'s window. Only ids are
 /// kept, so memory grows with the ids in the window, not with the store. The
 /// store is read in no particular order, with no sort, and the deadline is
-/// checked before the read and on every row; once it has passed the read
+/// checked before the read, on every row and after it, and lock waits are capped at the time left; once it has passed the read
 /// stops with an error. Project and session scope are left to `memories`,
 /// which decides them with the search's own rules. `None` when the database
 /// has no file, so no dialog store can exist and `memories` is the only
@@ -78,9 +78,14 @@ pub fn ids(
     if deadline.expired() {
         return Err(past_deadline());
     }
-    let dialogs = SqliteDialogs::open_read_only(&file)?;
+    // Lock waits inside SQLite never reach the per-row check, so cap them at
+    // the time left; unbounded calls keep the default wait.
+    let dialogs = match deadline.remaining() {
+        Some(left) => SqliteDialogs::open_read_only_within(&file, left),
+        None => SqliteDialogs::open_read_only(&file),
+    }?;
     let mut found = HashSet::new();
-    dialogs.for_each(&mut |r| {
+    let read = dialogs.for_each(&mut |r| {
         if deadline.expired() {
             return Err(past_deadline());
         }
@@ -88,6 +93,12 @@ pub fn ids(
             found.insert(r.id);
         }
         Ok(())
-    })?;
+    });
+    // A wait that ran out the budget surfaces as a lock error: report the
+    // deadline. A scan that ends late, even with no rows, is late too.
+    if deadline.expired() {
+        return Err(past_deadline());
+    }
+    read?;
     Ok(Some(found))
 }

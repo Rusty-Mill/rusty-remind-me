@@ -71,6 +71,19 @@ impl SqliteDialogs {
         Ok(Self { conn })
     }
 
+    /// [`Self::open_read_only`] whose lock waits are capped at `wait`, so a
+    /// read under a deadline cannot block past it. Other callers keep the
+    /// default busy timeout.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the file is missing or not SQLite.
+    pub fn open_read_only_within(file: &Path, wait: std::time::Duration) -> Result<Self> {
+        let store = Self::open_read_only(file)?;
+        store.conn.busy_timeout(wait).map_err(sqlite_error)?;
+        Ok(store)
+    }
+
     /// Write a consistent copy of the store to `file` (`VACUUM INTO`, D78),
     /// then sync it, since SQLite does not sync that output. The copy keeps
     /// the triggers, so it is append-only too. `file` must not exist.

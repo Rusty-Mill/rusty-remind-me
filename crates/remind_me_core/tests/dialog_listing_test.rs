@@ -226,6 +226,33 @@ fn a_scan_past_the_deadline_is_an_error() {
 }
 
 #[test]
+fn a_locked_store_waits_no_longer_than_the_deadline() {
+    let (dir, db, _) = seeded();
+    // Hold the store's lock the way a second owner would: exclusive locking
+    // in WAL mode refuses every other connection.
+    let file = dir_beside(&dir.join("remind_me.db"))
+        .unwrap()
+        .join("dialogs.sqlite3");
+    let holder = rusqlite::Connection::open(&file).unwrap();
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+        .unwrap();
+    let started = std::time::Instant::now();
+    let err = queries::search_memories_deadlined(
+        &db.store(),
+        &input(window(Some(T1), None)),
+        None,
+        Deadline::starting_now(Some(std::time::Duration::from_millis(200))),
+    )
+    .unwrap_err();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "waited past the deadline"
+    );
+    assert!(err.to_string().contains("deadline"), "{err}");
+}
+
+#[test]
 fn a_search_the_store_cannot_bound_keeps_the_memories_path() {
     // Tags are not in the store, so a tagged listing reads `memories`: no
     // dialog store is needed and nothing is reported missing.
