@@ -127,13 +127,22 @@ stack-dumps = ["dep:rstack-self", "dep:backtrace"]
 # The workspace's only *unconditional* FFI dependency, and target-gated so it
 # exists nowhere else. `docs/adr/0012` records the general reluctance -- read
 # it before adding a second one. (`stack-dumps` also reaches FFI, but only when
-# someone opts in; see `docs/adr/0014`.)
+# someone opts in; see `docs/adr/0014`. rusty_libc below is raw syscalls, not
+# FFI, and limited to one call; see `docs/adr/0038`.)
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     # The daemon client's `stop_inheriting_std_handles` (daemon/client.rs).
     "Win32_System_Console",
 ] }
+
+# `dialog_backup::restore` publishes with `renameat2(RENAME_NOREPLACE)`, so a
+# destination that appears mid-restore is never replaced (#528, D170, D171,
+# ADR-0038). rusty_libc is the monorepo's zero-dependency raw-syscall crate, not
+# the `libc` FFI crate, and only x86_64/aarch64 Linux has it; elsewhere the
+# restore fails closed.
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+rusty_libc = { workspace = true, features = ["std"] }
 
 # Thread-stack dumping for the slow-call watchdog, behind the `stack-dumps`
 # feature. Linux-only because it works by `ptrace`-ing this process from a

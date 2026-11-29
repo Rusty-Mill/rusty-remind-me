@@ -1,6 +1,6 @@
 # ADR-0012: Dashboard PID-file liveness — health check only, no `libc::kill(0)` pre-filter
 
-Status: Accepted
+Status: Accepted (partly superseded by ADR-0038 for the dialog restore's no-replace rename)
 Date: 2026-07-30
 
 ## Context

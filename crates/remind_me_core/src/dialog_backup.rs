@@ -99,6 +99,11 @@ fn make_staging(partial: &Path) -> Result<()> {
 fn publish(partial: &Path, dest: &Path) -> Result<()> {
     sync_dir(partial)?;
     std::fs::rename(partial, dest).map_err(io_error(dest))?;
+    flush_parent(dest)
+}
+
+/// Flush the directory holding the just-published `dest`.
+fn flush_parent(dest: &Path) -> Result<()> {
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
     sync_dir(parent.unwrap_or(Path::new("."))).map_err(|e| {
         StoreError::Engine(format!(
@@ -108,7 +113,67 @@ fn publish(partial: &Path, dest: &Path) -> Result<()> {
     })
 }
 
-/// The bytes of `hash` from `blobs`, checked against the full hash.
+/// Whether this target can rename without replacing: `renameat2` with
+/// `RENAME_NOREPLACE`, through rusty_libc, which only x86_64 and aarch64
+/// Linux have. [`restore`] refuses to run anywhere else.
+const NO_REPLACE_RENAME: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
+/// Rename `from` to `to` only if nothing is at `to`. A `std::fs::rename`
+/// replaces an empty directory on Unix, so a destination created after
+/// [`restore`]'s first check could be lost; this refuses instead, and fails
+/// closed where the filesystem cannot promise it.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn rename_new(from: &Path, to: &Path) -> Result<()> {
+    use rusty_libc::arch::Errno;
+    use rusty_libc::fd::AT_FDCWD;
+    use rusty_libc::fs::{renameat2, RENAME_NOREPLACE};
+    let (old, new) = (c_path(from)?, c_path(to)?);
+    renameat2(AT_FDCWD, &old, AT_FDCWD, &new, RENAME_NOREPLACE).map_err(|e| match e {
+        Errno::EEXIST => StoreError::Invalid(format!(
+            "dialog restore: {} appeared during the restore and was kept",
+            to.display()
+        )),
+        Errno::EINVAL | Errno::ENOSYS => StoreError::Invalid(format!(
+            "dialog restore: {} cannot be renamed without replacing on this filesystem",
+            to.display()
+        )),
+        other => io_error(to)(other.into()),
+    })
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+fn rename_new(_from: &Path, to: &Path) -> Result<()> {
+    Err(unsupported(to))
+}
+
+fn unsupported(to: &Path) -> StoreError {
+    StoreError::Invalid(format!(
+        "dialog restore: {}: this platform has no rename that refuses to replace, \
+         so restore is refused. Nothing was written",
+        to.display()
+    ))
+}
+
+/// `path` as a C string for a syscall.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn c_path(path: &Path) -> Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| StoreError::Invalid(format!("{}: contains a NUL byte", path.display())))
+}
+
 fn verified_blob(blobs: &BlobStore, id: &str, hash: &str) -> Result<Vec<u8>> {
     let bytes = blobs
         .get(hash)
@@ -245,14 +310,24 @@ pub fn verify(package: &Path) -> Result<u64> {
 ///
 /// # Errors
 ///
-/// [`StoreError::Invalid`] if `store_dir` or its staging directory
-/// `<store_dir>.partial` exists, its parent directory does not, or the
-/// package fails
-/// [`verify`]; otherwise the filesystem's error. Nothing is left at
-/// `store_dir` on error, with the same exception as [`create`]: if the final
-/// flush of its parent fails, the checked store is already in place and the
-/// error says so.
+/// [`StoreError::Invalid`] if the platform has no rename that refuses to
+/// replace (only x86_64 and aarch64 Linux have one), if `store_dir` or its
+/// staging directory `<store_dir>.partial` exists, its parent directory does
+/// not, the package fails [`verify`], or something appears at `store_dir`
+/// while the restore runs (it is kept as it is); otherwise the filesystem's
+/// error. This call writes nothing at `store_dir` on error, with the same
+/// exception as [`create`]: if the final flush of its parent fails, the
+/// checked store is already in place and the error says so.
 pub fn restore(package: &Path, store_dir: &Path) -> Result<u64> {
+    restore_with(package, store_dir, &mut || {})
+}
+
+/// [`restore`], running `before_publish` just before the final rename: the
+/// seam a test uses to create the destination mid-restore.
+fn restore_with(package: &Path, store_dir: &Path, before_publish: &mut dyn FnMut()) -> Result<u64> {
+    if !NO_REPLACE_RENAME {
+        return Err(unsupported(store_dir));
+    }
     if store_dir.exists() {
         return Err(StoreError::Invalid(format!(
             "dialog restore: {} already exists",
@@ -272,11 +347,20 @@ pub fn restore(package: &Path, store_dir: &Path) -> Result<u64> {
         )));
     }
     make_staging(&partial)?;
-    let restored = put_back(package, &partial, &manifest).inspect_err(|_| {
-        // Best effort, as in `create`: the original error is the one kept.
-        let _ = std::fs::remove_dir_all(&partial);
-    })?;
-    publish(&partial, store_dir)?;
+    // Everything up to the rename is this attempt's alone, so a failure
+    // removes the staging directory and nothing else (best effort, as in
+    // `create`: the original error is the one kept). Something that
+    // appeared at `store_dir` meanwhile is never replaced.
+    let restored = put_back(package, &partial, &manifest)
+        .and_then(|n| {
+            sync_dir(&partial)?;
+            before_publish();
+            rename_new(&partial, store_dir).map(|()| n)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&partial);
+        })?;
+    flush_parent(store_dir)?;
     Ok(restored)
 }
 
@@ -353,6 +437,16 @@ mod tests {
         assert!(!BlobStore::new(package.join(BLOBS)).path(&orphan).exists());
 
         let restored = root.join("restored");
+        if !NO_REPLACE_RENAME {
+            // No rename that refuses to replace: restore fails closed.
+            assert!(matches!(
+                restore(&package, &restored),
+                Err(StoreError::Invalid(_))
+            ));
+            assert!(!restored.exists() && !partial_of(&restored).exists());
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
         assert_eq!(restore(&package, &restored).unwrap(), 3);
         let log = DialogLog::new(
             SqliteDialogs::open(&restored).unwrap(),
@@ -466,6 +560,40 @@ mod tests {
         let extra = format!("{text}{{\"id\":\"ghost\",\"row_hash\":\"x\",\"body_hash\":\"y\"}}\n");
         std::fs::write(&path, extra).unwrap();
         assert!(matches!(verify(&package), Err(StoreError::Invalid(_))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What appears at the destination while a restore runs is kept as it
+    /// is, and only this attempt's staging directory is removed.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_destination_created_during_the_restore_is_never_replaced() {
+        let root = scratch("race");
+        let store = store_with_dialogs(&root);
+        let package = root.join("b.dialogs");
+        create(&store, &package).unwrap();
+
+        // An empty directory: the case a plain rename silently replaces.
+        let dir = root.join("dir");
+        let err = restore_with(&package, &dir, &mut || std::fs::create_dir(&dir).unwrap());
+        assert!(matches!(err, Err(StoreError::Invalid(_))), "{err:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "kept empty");
+        assert!(!partial_of(&dir).exists(), "staging removed");
+
+        let file = root.join("file");
+        let err = restore_with(&package, &file, &mut || {
+            std::fs::write(&file, b"unrelated").unwrap()
+        });
+        assert!(matches!(err, Err(StoreError::Invalid(_))), "{err:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"unrelated");
+        assert!(!partial_of(&file).exists(), "staging removed");
+
+        // With nothing in the way, the same path publishes.
+        let clear = root.join("clear");
+        assert_eq!(restore_with(&package, &clear, &mut || {}).unwrap(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

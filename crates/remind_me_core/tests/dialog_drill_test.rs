@@ -49,6 +49,13 @@ fn packaged(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    ignore = "restore fails closed without a rename that refuses to replace"
+)]
 fn a_restored_package_matches_the_live_store_and_later_captures_are_drift() {
     let root = temp("pass");
     let (live, package) = packaged(&root);
@@ -68,6 +75,13 @@ fn a_restored_package_matches_the_live_store_and_later_captures_are_drift() {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    ignore = "restore fails closed without a rename that refuses to replace"
+)]
 fn rows_missing_or_different_in_the_live_store_fail_the_drill() {
     let root = temp("fail");
     let (_, package) = packaged(&root);
@@ -177,6 +191,13 @@ fn an_existing_staging_directory_is_kept_and_nothing_is_published() {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    ignore = "restore fails closed without a rename that refuses to replace"
+)]
 fn the_live_path_is_refused_even_while_its_store_is_moved_aside() {
     let root = temp("aside");
     let (live, package) = packaged(&root);

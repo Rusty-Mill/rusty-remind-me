@@ -21,6 +21,7 @@ rusty_axum = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-202
 rusty_crypto_key = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
 rusty_hex = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
 rusty_json = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
+rusty_libc = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
 rusty_mcp_server = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
 rusty_multimodal_db_engine = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
 rusty_oauth = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.10.0" }
