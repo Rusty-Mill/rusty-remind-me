@@ -234,3 +234,79 @@ fn rows_already_written_by_an_interrupted_run_count_as_present() {
     assert_eq!(store_rows(&dir), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_row_moved_to_another_import_after_the_plan_stops_the_apply() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("regrouped");
+    imported(&db, &[("mem_a", "imp_1", "same text")]);
+    let p = planned(&db.store()).unwrap();
+    let moved = MemoryEdit {
+        metadata: Some(serde_json::json!({ "import_id": "imp_2" })),
+        ..MemoryEdit::at("2026-07-31T00:00:00Z")
+    };
+    Memories::new(&db.store())
+        .apply_edit("mem_a", &moved)
+        .unwrap();
+
+    let err = apply(&db, p).unwrap_err().to_string();
+    assert!(err.contains("changed since the plan"), "{err}");
+    assert_eq!(store_rows(&dir), 0, "the regrouped row was not written");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rows_applied_under_a_conversation_id_pass_the_store_check() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("split");
+    let bytes = serde_json::to_vec(&serde_json::json!([
+        { "uuid": "c1", "chat_messages": [
+            { "sender": "human", "text": "how do tides work" },
+            { "sender": "assistant", "text": "the moon pulls the sea" },
+        ]},
+        { "uuid": "c2", "chat_messages": [
+            { "sender": "human", "text": "best bread flour" },
+        ]},
+    ]))
+    .unwrap();
+    test_env::set_var(
+        remind_me_core::archive::ARCHIVE_DIR_ENV,
+        dir.join("archive"),
+    );
+    remind_me_core::archive::store(
+        &db.store(),
+        "imp_split",
+        "conversations.json",
+        &remind_me_core::blobs::content_key(&bytes),
+        &bytes,
+    )
+    .unwrap()
+    .unwrap();
+    test_env::remove_var(remind_me_core::archive::ARCHIVE_DIR_ENV);
+    imported(
+        &db,
+        &[
+            ("mem_t1", "imp_split", "how do tides work"),
+            ("mem_t2", "imp_split", "the moon pulls the sea"),
+            ("mem_b1", "imp_split", "best bread flour"),
+        ],
+    );
+
+    let p = planned(&db.store()).unwrap();
+    assert_eq!(p.report.minted_by_key["conversation"].groups, 2);
+    let digest = p.report.append_digest.clone();
+    gate(&p, &digest).unwrap();
+    apply(&db, p).unwrap();
+
+    let check = remind_me_core::dialog_reconcile::check(
+        &db.store(),
+        remind_me_core::dialog_reconcile::Depth::Full,
+    )
+    .unwrap()
+    .expect("the store exists");
+    assert_eq!(
+        (check.rows, check.findings(), check.not_migrated),
+        (3, 0, 0)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

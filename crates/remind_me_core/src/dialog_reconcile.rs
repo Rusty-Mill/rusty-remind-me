@@ -97,6 +97,18 @@ pub(crate) fn as_record(m: &Memory) -> DialogRecord {
     }
 }
 
+/// Whether the stored `r` is `m`'s row. A `memories` row with no
+/// `capture_id` is stored under a generated one, which may be its
+/// conversation's rather than its file's (D152 (5), D168): the store holds
+/// the resolved id, so any generated id there is taken as `m`'s.
+pub(crate) fn matches_stored(m: &Memory, r: &DialogRecord) -> bool {
+    let mut expected = as_record(m);
+    if m.capture_id.is_none() && r.capture_id.starts_with(MINTED_PREFIX) {
+        expected.capture_id.clone_from(&r.capture_id);
+    }
+    expected.canonical_hash() == r.canonical_hash()
+}
+
 /// What a generated `capture_id` groups a row by (D148), in priority order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MintKey {
@@ -251,7 +263,7 @@ fn reconcile(
         };
         match found {
             None => report.no_memory.push(r.id),
-            Some(m) if as_record(&m).canonical_hash() != r.canonical_hash() => {
+            Some(m) if !matches_stored(&m, &r) => {
                 report.drift.push(r.id);
             }
             Some(_) => {}

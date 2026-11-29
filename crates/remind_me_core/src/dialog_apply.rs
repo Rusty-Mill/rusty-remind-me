@@ -14,8 +14,7 @@ use crate::db::dialogs::{dir_beside, DialogLog, DialogStore, NewDialog};
 use crate::db::memories::Memories;
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, Store, StoreError};
-use crate::dialog_backfill::{Append, Planned, Report};
-use crate::dialog_reconcile::as_record;
+use crate::dialog_backfill::{fingerprint, Append, Planned, Report};
 use crate::models::DIALOG_CATEGORY;
 use crate::Database;
 use serde::{Deserialize, Serialize};
@@ -187,11 +186,10 @@ fn append_batch(
     Ok(())
 }
 
-/// Whether `current` still becomes the planned record.
+/// Whether `current` is still the row planned: every column the plan read,
+/// so a change to what groups it (such as its import) stops the run too.
 fn unchanged(current: &crate::models::Memory, append: &Append) -> bool {
-    let mut now = as_record(current);
-    now.capture_id.clone_from(&append.record.capture_id);
-    now.canonical_hash() == append.record.canonical_hash()
+    fingerprint(current) == fingerprint(&append.row)
 }
 
 /// Check every planned row is stored with its planned hash, and count

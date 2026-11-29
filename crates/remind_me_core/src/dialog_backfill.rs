@@ -250,29 +250,35 @@ fn report(
     Ok(Planned { report, appends })
 }
 
+/// sha256 of the columns of `m` the plan reads, not its access counters:
+/// equal fingerprints plan and record the same way (D163, D168).
+pub(crate) fn fingerprint(m: &Memory) -> String {
+    let columns = serde_json::json!([
+        m.id,
+        m.content,
+        m.category,
+        m.tags,
+        m.source,
+        m.metadata,
+        m.created_at,
+        m.updated_at,
+        m.capture_id,
+        m.session_id,
+        m.project,
+        m.doc_id,
+        m.chunk_index,
+        m.sensitive,
+    ]);
+    sha256::digest(columns.to_string())
+}
+
 /// A fingerprint of the dry run's inputs: every live dialog row's columns
 /// that the plan reads (not its access counters), and what each imported
 /// file's bytes came from ([`Sources::identities`]).
 fn revision(store: &Store<'_>, rows: &[Memory], sources: &Sources) -> Result<String> {
     let mut lines: Vec<String> = rows
         .iter()
-        .map(|m| {
-            let columns = serde_json::json!([
-                m.id,
-                m.content,
-                m.category,
-                m.tags,
-                m.source,
-                m.metadata,
-                m.created_at,
-                m.updated_at,
-                m.capture_id,
-                m.doc_id,
-                m.chunk_index,
-                m.sensitive,
-            ]);
-            format!("row\t{}", sha256::digest(columns.to_string()))
-        })
+        .map(|m| format!("row\t{}", fingerprint(m)))
         .collect();
     for (import_id, identity) in sources.identities(store)? {
         lines.push(format!("source\t{import_id}\t{identity}"));
