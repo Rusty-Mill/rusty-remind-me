@@ -143,21 +143,23 @@ fn export_memories_refuses_an_unknown_template_or_a_missing_project() {
 #[test]
 fn event_time_dates_a_decision_ahead_of_valid_from_and_the_logged_day() {
     let db = Database::open_in_memory().expect("database");
-    let store = db.store();
-    let memories = Memories::new(&store);
-    let mut span = decision("m-span", "Span", "2026-11-20T10:00:00Z");
-    span.valid_from = Some("2026-11-10T00:00:00Z".into());
-    span.metadata = json!({
-        "date": "2026-11-12",
-        "occurred_at": {"from": "2026-11-02T00:00:00Z", "to": "2026-11-03T00:00:00Z"}
-    });
-    let mut point = decision("m-point", "Point", "2026-11-20T10:00:00Z");
-    point.metadata = json!({"occurred_at": "2026-11-05T23:30:00-02:00"});
-    let mut bad = decision("m-bad", "Bad", "2026-11-20T10:00:00Z");
-    bad.metadata = json!({"occurred_at": "not a time", "date": "2026-11-07"});
-    for row in [span, point, bad] {
-        memories.insert(&row).expect("insert");
-    }
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut span = decision("m-span", "Span", "2026-11-20T10:00:00Z");
+        span.valid_from = Some("2026-11-10T00:00:00Z".into());
+        span.metadata = json!({
+            "date": "2026-11-12",
+            "occurred_at": {"from": "2026-11-02T00:00:00Z", "to": "2026-11-03T00:00:00Z"}
+        });
+        let mut point = decision("m-point", "Point", "2026-11-20T10:00:00Z");
+        point.metadata = json!({"occurred_at": "2026-11-05T23:30:00-02:00"});
+        let mut bad = decision("m-bad", "Bad", "2026-11-20T10:00:00Z");
+        bad.metadata = json!({"occurred_at": "not a time", "date": "2026-11-07"});
+        for row in [span, point, bad] {
+            memories.insert(&row).expect("insert");
+        }
+    } // release the store before `export` takes it again
     let log = export(&db, false);
     assert!(log.contains("| — | 2026-11-02 | Span |"), "{log}");
     assert!(log.contains("| — | 2026-11-06 | Point |"), "UTC day: {log}");
