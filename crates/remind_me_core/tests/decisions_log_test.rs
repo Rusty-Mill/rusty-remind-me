@@ -58,7 +58,7 @@ fn seed(db: &Database) {
 }
 
 #[test]
-fn live_log_lists_the_projects_decisions_by_event_date() {
+fn live_log_lists_numbered_decisions_first_then_the_rest_by_event_date() {
     let db = Database::open_in_memory().expect("database");
     seed(&db);
     assert_eq!(
@@ -66,10 +66,10 @@ fn live_log_lists_the_projects_decisions_by_event_date() {
         "# Decisions: Mill\n\n\
          Generated from remind-me on 2026-11-05 by \
          `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
-         | D | Date | Decision | Rationale | Status | Superseded by | Source |\n\
-         |---|---|---|---|---|---|---|\n\
-         | — | 2026-10-30 | Keep one binary | — | done | — | `m-early` |\n\
-         | D2 | 2026-11-03 | Use the engine store | one writer | open | — | `m-new` · capture `cap-1` |\n"
+         | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n\
+         |---|---|---|---|---|---|---|---|---|\n\
+         | D2 | 2026-11-03 | Use the engine store | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
+         | — | 2026-10-30 | Keep one binary | — | — | — | done | — | `m-early` |\n"
     );
 }
 
@@ -79,10 +79,47 @@ fn superseded_decisions_are_kept_on_request_and_point_at_their_successor() {
     seed(&db);
     let log = export(&db, true);
     assert!(log.contains(
-        "| D1 | 2026-11-01 | Use SQLite | small \\| local | superseded | D2 (`m-new`) | `m-old` |\n"
+        "| D1 | 2026-11-01 | Use SQLite | small \\| local | — | — | superseded | D2 (`m-new`) | `m-old` |\n"
     ));
     assert!(log.contains("--project Mill --include-superseded`; do not hand-edit."));
     assert_eq!(log, export(&db, true), "re-runs are byte-identical");
+}
+
+#[test]
+fn pack_columns_render_and_an_undated_import_has_no_day() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut d10 = decision("m-10", "Tenth", "2026-11-01T10:00:00Z");
+        d10.metadata = json!({
+            "decision_ref": "D10", "rationale": "why", "rejected": "Other | way",
+            "tag": "stated", "source": "Nano, thread: \"yes\"",
+        });
+        let mut d9 = decision("m-9", "Ninth", "2026-11-02T10:00:00Z");
+        d9.metadata = json!({
+            "decision_ref": "D9", "rationale": "why", "tag": "[default]",
+            "imported": {"source": "DECISIONS.md", "line": 3},
+        });
+        for row in [d10, d9] {
+            memories.insert(&row).expect("insert");
+        }
+    }
+    let log = export(&db, false);
+    let rows: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("| D"))
+        .skip(1)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "| D9 | — | Ninth | why | — | [default] | open | — | `m-9` |",
+            "| D10 | 2026-11-01 | Tenth | why | Other \\| way | [stated] | open | — | \
+             Nano, thread: \"yes\" · `m-10` |",
+        ],
+        "by number, not text: D9 before D10"
+    );
 }
 
 #[test]
