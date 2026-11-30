@@ -100,31 +100,36 @@ fn resolve(
             OUTCOMES.join(", ")
         )));
     }
-    let Some(memory) = Memories::new(store).get_live(memory_id)? else {
-        return Ok(None);
-    };
-    let kind = memory
-        .memory_type
-        .as_deref()
-        .and_then(|t| t.parse::<MemoryKind>().ok())
-        .unwrap_or(MemoryKind::Unclassified);
-    if !kind.tracks_outcome() {
-        return Err(KindError::OutcomeNotApplicable(kind.to_string()).into());
-    }
-
-    let now = Utc::now().to_rfc3339();
-    let metadata = note
-        .filter(|n| !n.trim().is_empty())
-        .map(|n| with_note(&memory.metadata, n));
-    let edit = MemoryEdit {
-        outcome: Some(outcome.to_string()),
-        metadata,
-        ..MemoryEdit::at(now.as_str())
-    };
-    store.atomically(|store| {
-        if let Some(replacement) = superseded_by {
-            check_replacement(store, memory_id, replacement)?;
+    #[cfg(test)]
+    BEFORE_TX.with(|hook| hook.take().map(|run| run(store)));
+    // Read, check and derive the edit inside the write's transaction, which
+    // holds the store lock until it commits: a link or metadata written
+    // concurrently is seen, never checked against or overwritten from an
+    // earlier read.
+    let found = store.atomically(|store| {
+        let Some(memory) = Memories::new(store).get_live(memory_id)? else {
+            return Ok(false);
+        };
+        let kind = memory
+            .memory_type
+            .as_deref()
+            .and_then(|t| t.parse::<MemoryKind>().ok())
+            .unwrap_or(MemoryKind::Unclassified);
+        if !kind.tracks_outcome() {
+            return Err(KindError::OutcomeNotApplicable(kind.to_string()).into());
         }
+        if let Some(replacement) = superseded_by {
+            check_replacement(store, &memory, replacement)?;
+        }
+        let now = Utc::now().to_rfc3339();
+        let metadata = note
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| with_note(&memory.metadata, n));
+        let edit = MemoryEdit {
+            outcome: Some(outcome.to_string()),
+            metadata,
+            ..MemoryEdit::at(now.as_str())
+        };
         write_outcome(
             store,
             memory_id,
@@ -133,32 +138,31 @@ fn resolve(
             &edit,
             demotes(outcome),
         )?;
-        match superseded_by {
-            Some(replacement) => {
-                Memories::new(store).set_superseded_by(memory_id, replacement, Some(&now))
-            }
-            None => Ok(()),
+        if let Some(replacement) = superseded_by {
+            Memories::new(store).set_superseded_by(memory_id, replacement, Some(&now))?;
         }
+        Ok::<bool, StoreError>(true)
     })?;
+    if !found {
+        return Ok(None);
+    }
     Memories::new(store).get_live(memory_id)
 }
 
-/// Why `replacement` cannot supersede `memory_id`, as [`StoreError::Invalid`]:
+/// Why `replacement` cannot supersede `memory`, as [`StoreError::Invalid`]:
 /// it is the memory itself, missing or deleted, already superseded, in
-/// another project, or `memory_id` is gone or already superseded (clear it
-/// first). Both are read here, inside the resolve's transaction, so the
-/// check sees the state the write lands on, not an earlier read.
-fn check_replacement(store: &Store<'_>, memory_id: &str, replacement: &str) -> Result<()> {
+/// another project, or `memory` is already superseded (clear it first).
+/// Called inside the resolve's transaction with `memory` read there, so the
+/// check sees the state the write lands on.
+fn check_replacement(store: &Store<'_>, memory: &Memory, replacement: &str) -> Result<()> {
     let refuse = |why: String| Err(StoreError::Invalid(why));
-    if replacement == memory_id {
+    if replacement == memory.id {
         return refuse("a memory cannot supersede itself".to_string());
     }
-    let Some(memory) = Memories::new(store).get_live(memory_id)? else {
-        return refuse(format!("{memory_id} is no longer a live memory"));
-    };
     if let Some(current) = &memory.superseded_by {
         return refuse(format!(
-            "{memory_id} is already superseded by {current}; clear it first"
+            "{} is already superseded by {current}; clear it first",
+            memory.id
         ));
     }
     let Some(target) = Memories::new(store).get_live(replacement)? else {
@@ -205,6 +209,18 @@ pub(crate) fn write_outcome(
         }
         Ok(())
     })
+}
+
+/// A write to run on this thread just before the next resolve opens its
+/// transaction: the stand-in for a concurrent writer landing between a
+/// caller's request and the resolve's own read.
+#[cfg(test)]
+type BeforeTx = Box<dyn FnOnce(&Store<'_>)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_TX: std::cell::RefCell<Option<BeforeTx>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -470,6 +486,53 @@ mod tests {
         }
         unchanged(&store, "a", before);
         assert_eq!(superseded_by(&store, "a"), None);
+    }
+
+    #[test]
+    fn a_link_written_just_before_the_resolve_is_seen_and_kept() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        decision_in(&store, "b", "p");
+        decision_in(&store, "c", "p");
+        BEFORE_TX.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|store: &Store<'_>| {
+                Memories::new(store)
+                    .set_superseded_by("a", "b", None)
+                    .unwrap();
+            }));
+        });
+
+        let err = resolve_memory_superseded_by(&store, "a", "superseded", None, "c").unwrap_err();
+
+        assert!(err.to_string().contains("clear it first"), "{err}");
+        assert_eq!(superseded_by(&store, "a").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn metadata_written_just_before_the_resolve_is_kept_with_the_note() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        BEFORE_TX.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|store: &Store<'_>| {
+                let fresher = json!({ "rationale": "benchmark", "decision_ref": "D9" });
+                Memories::new(store)
+                    .set_tags_and_metadata("a", &[], &fresher)
+                    .unwrap();
+            }));
+        });
+
+        let resolved = resolve_memory(&store, "a", "done", Some("shipped"))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            resolved.metadata["decision_ref"], "D9",
+            "{:?}",
+            resolved.metadata
+        );
+        assert_eq!(resolved.metadata["outcome_note"], "shipped");
     }
 
     #[test]
