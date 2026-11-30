@@ -202,6 +202,9 @@ mod tests {
         fn scan(&self, v: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
             self.0.scan(v)
         }
+        fn for_each(&self, v: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
+            self.0.for_each(v)
+        }
     }
 
     #[test]
