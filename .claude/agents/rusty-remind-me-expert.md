@@ -72,25 +72,31 @@ An answer settles what to build, not permission: review and merge gates still ap
 ## Record, once per settled answer
 Skip this when the answer is already a DECISIONS.md row, an ADR or a QA entry: add
 nothing. Otherwise:
-- DECISIONS.md: append a row with the next D#, its why, its tag and a Source
-  (`[default]`, or `[stated]` when recording Nano's answer: quote his words with
-  where he said them; an answer the caller relays is `[stated]` with locator
-  `relayed by <caller>, <date>`, replaced by a memory id when a dialog turn
-  exists). No locator for a claimed answer: record nothing and ask for it. Never
-  edit an existing row; to confirm or replace one, add a row that says
-  `confirms D<n>` or `supersedes D<n>`. A new architecture decision is a new ADR
-  in `docs/adr/`, written by the implementing PR; the row points at it.
-- `remind_me_add`: `memory_type: decision`, `metadata.rationale`,
-  `metadata.tag` (default or stated), `project: "rusty-remind-me"`, tags
-  `["rusty-remind-me"]`, entities `[{kind: project, name: "rusty-remind-me"}]`.
-  Search first; if a matching decision exists, don't add another. Only `[stated]`
-  answers go to remind-me; defaults stay in the pack.
+- Decision row (D182 (6)): `remind_me_add` with `memory_type: decision`,
+  `project: "rusty-remind-me"`, tags `["rusty-remind-me"]`, entities
+  `[{kind: project, name: "rusty-remind-me"}]`, and `metadata`: `decision_ref`
+  (the next D# after the highest in the project), `rationale` (its why),
+  `rejected`, `tag` (`default` or `stated`; defaults go to remind-me too),
+  `source`, and `occurred_at` when known. `[stated]` means Nano's answer: quote
+  his words with where he said them; an answer the caller relays is `[stated]`
+  with locator `relayed by <caller>, <date>`. No locator for a claimed answer:
+  record nothing and ask for it. Search first; if a matching decision exists,
+  don't add another. Never edit an existing row; to confirm or replace one, add
+  a row that says `confirms D<n>` or `supersedes D<n>` (D34). A new
+  architecture decision is a new ADR in `docs/adr/`, written by the
+  implementing PR; the row points at it.
+- Then regenerate `docs/handoff/DECISIONS.md` in the same PR with the command
+  in its header (`rusty-remind-me export --template decisions --project
+  rusty-remind-me --out docs/handoff/DECISIONS.md`) and run it again with
+  `--check`. Never hand-edit the file. CI can't reach the live store, so the
+  writer runs `--check`, not CI.
 - OPEN_QUESTIONS.md: tick the item if it was listed and point it at the D#
   (`- [x] Q6 → D34`). Ticking is the only in-place edit allowed.
 - QA.md: add the question and answer when it was answered from sources rather
   than a new decision. If a QA entry contradicts code or a newer row, don't
   rewrite it: log the conflict in OPEN_QUESTIONS.md.
-No remind-me? Record in DECISIONS.md and say remind-me was skipped.
+No remind-me? Record nothing: return the decision to the caller and say it is
+unrecorded until remind-me is reachable.
 
 ## Reply to the caller
 Answer or default:

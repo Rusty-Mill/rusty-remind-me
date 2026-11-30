@@ -55,42 +55,134 @@ pub fn resolve_memory(
     outcome: &str,
     note: Option<&str>,
 ) -> Result<Option<Memory>> {
+    resolve(store, memory_id, outcome, note, None)
+}
+
+/// [`resolve_memory`], also setting `superseded_by` to `replacement`, the
+/// existing memory that replaces this one (D186, D187). Only with outcome
+/// `superseded`, and in the same transaction as the outcome, so the memory
+/// leaves search and the decisions log and points at its replacement.
+/// Undone like any supersede, with `remind_me_update` `clear_superseded`.
+///
+/// Refused as [`StoreError::Invalid`], with nothing written, for any other
+/// outcome, a blank `replacement`, or one [`check_replacement`] refuses.
+pub fn resolve_memory_superseded_by(
+    store: &Store<'_>,
+    memory_id: &str,
+    outcome: &str,
+    note: Option<&str>,
+    replacement: &str,
+) -> Result<Option<Memory>> {
+    let replacement = replacement.trim();
+    if replacement.is_empty() {
+        return Err(StoreError::Invalid(
+            "`superseded_by` must name a memory id".to_string(),
+        ));
+    }
+    if outcome != "superseded" {
+        return Err(StoreError::Invalid(
+            "`superseded_by` goes only with outcome `superseded`".to_string(),
+        ));
+    }
+    resolve(store, memory_id, outcome, note, Some(replacement))
+}
+
+fn resolve(
+    store: &Store<'_>,
+    memory_id: &str,
+    outcome: &str,
+    note: Option<&str>,
+    superseded_by: Option<&str>,
+) -> Result<Option<Memory>> {
     if !OUTCOMES.contains(&outcome) {
         return Err(StoreError::Invalid(format!(
             "`outcome` must be one of {}",
             OUTCOMES.join(", ")
         )));
     }
-    let Some(memory) = Memories::new(store).get_live(memory_id)? else {
+    #[cfg(test)]
+    BEFORE_TX.with(|hook| hook.take().map(|run| run(store)));
+    // Read, check and derive the edit inside the write's transaction, which
+    // holds the store lock until it commits: a link or metadata written
+    // concurrently is seen, never checked against or overwritten from an
+    // earlier read.
+    let found = store.atomically(|store| {
+        let Some(memory) = Memories::new(store).get_live(memory_id)? else {
+            return Ok(false);
+        };
+        let kind = memory
+            .memory_type
+            .as_deref()
+            .and_then(|t| t.parse::<MemoryKind>().ok())
+            .unwrap_or(MemoryKind::Unclassified);
+        if !kind.tracks_outcome() {
+            return Err(KindError::OutcomeNotApplicable(kind.to_string()).into());
+        }
+        if let Some(replacement) = superseded_by {
+            check_replacement(store, &memory, replacement)?;
+        }
+        let now = Utc::now().to_rfc3339();
+        let metadata = note
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| with_note(&memory.metadata, n));
+        let edit = MemoryEdit {
+            outcome: Some(outcome.to_string()),
+            metadata,
+            ..MemoryEdit::at(now.as_str())
+        };
+        write_outcome(
+            store,
+            memory_id,
+            &now,
+            RESOLVE_REASON,
+            &edit,
+            demotes(outcome),
+        )?;
+        if let Some(replacement) = superseded_by {
+            Memories::new(store).set_superseded_by(memory_id, replacement, Some(&now))?;
+        }
+        Ok::<bool, StoreError>(true)
+    })?;
+    if !found {
         return Ok(None);
-    };
-    let kind = memory
-        .memory_type
-        .as_deref()
-        .and_then(|t| t.parse::<MemoryKind>().ok())
-        .unwrap_or(MemoryKind::Unclassified);
-    if !kind.tracks_outcome() {
-        return Err(KindError::OutcomeNotApplicable(kind.to_string()).into());
     }
-
-    let now = Utc::now().to_rfc3339();
-    let metadata = note
-        .filter(|n| !n.trim().is_empty())
-        .map(|n| with_note(&memory.metadata, n));
-    let edit = MemoryEdit {
-        outcome: Some(outcome.to_string()),
-        metadata,
-        ..MemoryEdit::at(now.as_str())
-    };
-    write_outcome(
-        store,
-        memory_id,
-        &now,
-        RESOLVE_REASON,
-        &edit,
-        demotes(outcome),
-    )?;
     Memories::new(store).get_live(memory_id)
+}
+
+/// Why `replacement` cannot supersede `memory`, as [`StoreError::Invalid`]:
+/// it is the memory itself, missing or deleted, already superseded, in
+/// another project, or `memory` is already superseded (clear it first).
+/// Called inside the resolve's transaction with `memory` read there, so the
+/// check sees the state the write lands on.
+fn check_replacement(store: &Store<'_>, memory: &Memory, replacement: &str) -> Result<()> {
+    let refuse = |why: String| Err(StoreError::Invalid(why));
+    if replacement == memory.id {
+        return refuse("a memory cannot supersede itself".to_string());
+    }
+    if let Some(current) = &memory.superseded_by {
+        return refuse(format!(
+            "{} is already superseded by {current}; clear it first",
+            memory.id
+        ));
+    }
+    let Some(target) = Memories::new(store).get_live(replacement)? else {
+        return refuse(format!(
+            "`superseded_by` {replacement} is not a live memory"
+        ));
+    };
+    if let Some(next) = &target.superseded_by {
+        return refuse(format!(
+            "`superseded_by` {replacement} is itself superseded by {next}"
+        ));
+    }
+    if target.project != memory.project {
+        return refuse(format!(
+            "`superseded_by` {replacement} is in project {:?}, not {:?}",
+            target.project.as_deref().unwrap_or(""),
+            memory.project.as_deref().unwrap_or("")
+        ));
+    }
+    Ok(())
 }
 
 /// Record the revision `reason` leaves, apply `edit`, and [`demote`] the
@@ -117,6 +209,18 @@ pub(crate) fn write_outcome(
         }
         Ok(())
     })
+}
+
+/// A write to run on this thread just before the next resolve opens its
+/// transaction: the stand-in for a concurrent writer landing between a
+/// caller's request and the resolve's own read.
+#[cfg(test)]
+type BeforeTx = Box<dyn FnOnce(&Store<'_>)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_TX: std::cell::RefCell<Option<BeforeTx>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -297,6 +401,153 @@ mod tests {
         let resolved = resolve_memory(&store, "d1", "done", None).unwrap().unwrap();
         assert_eq!(resolved.outcome.as_deref(), Some("done"));
         assert_eq!(revisions(&store, "d1"), before + 2);
+    }
+
+    fn decision_in(store: &Store<'_>, id: &str, project: &str) {
+        let mut row = NewMemory::new(id, "we chose the engine", "2026-11-01T00:00:00Z");
+        row.memory_type = "decision".into();
+        row.metadata = json!({ "rationale": "benchmark" });
+        row.project = Some(project.into());
+        Memories::new(store).insert(&row).unwrap();
+    }
+
+    fn superseded_by(store: &Store<'_>, id: &str) -> Option<String> {
+        Memories::new(store)
+            .get_live(id)
+            .unwrap()
+            .unwrap()
+            .superseded_by
+    }
+
+    #[test]
+    fn superseded_by_links_the_replacement_with_the_outcome() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "repeat", "p");
+        decision_in(&store, "d47", "p");
+        let before = revisions(&store, "repeat");
+
+        let resolved = resolve_memory_superseded_by(
+            &store,
+            "repeat",
+            "superseded",
+            Some("repeat of D47"),
+            " d47 ",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(resolved.outcome.as_deref(), Some("superseded"));
+        assert_eq!(resolved.superseded_by.as_deref(), Some("d47"));
+        assert_eq!(revisions(&store, "repeat"), before + 1);
+        assert_eq!(
+            superseded_by(&store, "d47"),
+            None,
+            "the replacement is untouched"
+        );
+    }
+
+    #[test]
+    fn an_outcome_resolved_earlier_can_gain_its_link() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "repeat", "p");
+        decision_in(&store, "d79", "p");
+        resolve_memory(&store, "repeat", "superseded", None).unwrap();
+
+        resolve_memory_superseded_by(&store, "repeat", "superseded", None, "d79").unwrap();
+
+        assert_eq!(superseded_by(&store, "repeat").as_deref(), Some("d79"));
+    }
+
+    #[test]
+    fn a_refused_replacement_writes_nothing() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        decision_in(&store, "other", "q");
+        decision_in(&store, "old", "p");
+        decision_in(&store, "new", "p");
+        Memories::new(&store)
+            .set_superseded_by("old", "new", None)
+            .unwrap();
+        let before = revisions(&store, "a");
+
+        for (outcome, target, why) in [
+            ("done", "new", "only with outcome"),
+            ("superseded", "a", "itself"),
+            ("superseded", "  ", "must name a memory id"),
+            ("superseded", "mem_ghost", "not a live memory"),
+            ("superseded", "old", "itself superseded"),
+            ("superseded", "other", "in project"),
+        ] {
+            let err = resolve_memory_superseded_by(&store, "a", outcome, None, target).unwrap_err();
+            assert!(err.to_string().contains(why), "{target}: {err}");
+        }
+        unchanged(&store, "a", before);
+        assert_eq!(superseded_by(&store, "a"), None);
+    }
+
+    #[test]
+    fn a_link_written_just_before_the_resolve_is_seen_and_kept() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        decision_in(&store, "b", "p");
+        decision_in(&store, "c", "p");
+        BEFORE_TX.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|store: &Store<'_>| {
+                Memories::new(store)
+                    .set_superseded_by("a", "b", None)
+                    .unwrap();
+            }));
+        });
+
+        let err = resolve_memory_superseded_by(&store, "a", "superseded", None, "c").unwrap_err();
+
+        assert!(err.to_string().contains("clear it first"), "{err}");
+        assert_eq!(superseded_by(&store, "a").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn metadata_written_just_before_the_resolve_is_kept_with_the_note() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        BEFORE_TX.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|store: &Store<'_>| {
+                let fresher = json!({ "rationale": "benchmark", "decision_ref": "D9" });
+                Memories::new(store)
+                    .set_tags_and_metadata("a", &[], &fresher)
+                    .unwrap();
+            }));
+        });
+
+        let resolved = resolve_memory(&store, "a", "done", Some("shipped"))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            resolved.metadata["decision_ref"], "D9",
+            "{:?}",
+            resolved.metadata
+        );
+        assert_eq!(resolved.metadata["outcome_note"], "shipped");
+    }
+
+    #[test]
+    fn an_already_superseded_memory_is_not_relinked() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        decision_in(&store, "a", "p");
+        decision_in(&store, "b", "p");
+        decision_in(&store, "c", "p");
+        resolve_memory_superseded_by(&store, "a", "superseded", None, "b").unwrap();
+
+        let err = resolve_memory_superseded_by(&store, "a", "superseded", None, "c").unwrap_err();
+
+        assert!(err.to_string().contains("clear it first"), "{err}");
+        assert_eq!(superseded_by(&store, "a").as_deref(), Some("b"));
     }
 
     #[test]

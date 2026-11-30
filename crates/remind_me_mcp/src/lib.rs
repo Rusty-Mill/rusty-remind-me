@@ -2730,15 +2730,45 @@ impl McpServer {
                         let outcome = args.get("outcome").and_then(Value::as_str);
                         let review = args.get("review").and_then(Value::as_str);
                         let note = args.get("note").and_then(Value::as_str);
-                        let resolved = match (outcome, review) {
-                            (Some(outcome), None) => remind_me_core::resolve::resolve_memory(
-                                &store, memory_id, outcome, note,
-                            )
-                            .map(|m| m.map(|m| (m, format!("resolved as {outcome}")))),
-                            (None, Some(review)) => remind_me_core::review::record_review(
-                                &store, memory_id, review, note,
-                            )
-                            .map(|m| m.map(|m| (m, format!("reviewed: {review}")))),
+                        // Present means "link": a blank, null or non-string id
+                        // is refused rather than read as an unlinked resolve.
+                        let superseded_by = match args.get("superseded_by") {
+                            None => Ok(None),
+                            Some(Value::String(id)) => Ok(Some(id.as_str())),
+                            Some(_) => Err(remind_me_core::db::StoreError::Invalid(
+                                "`superseded_by` must be a memory id string".to_string(),
+                            )),
+                        };
+                        let resolved = match (outcome, review, superseded_by) {
+                            (_, _, Err(e)) => Err(e),
+                            (Some(outcome), None, Ok(None)) => {
+                                remind_me_core::resolve::resolve_memory(
+                                    &store, memory_id, outcome, note,
+                                )
+                                .map(|m| m.map(|m| (m, format!("resolved as {outcome}"))))
+                            }
+                            (Some(outcome), None, Ok(Some(replacement))) => {
+                                remind_me_core::resolve::resolve_memory_superseded_by(
+                                    &store,
+                                    memory_id,
+                                    outcome,
+                                    note,
+                                    replacement,
+                                )
+                                .map(|m| m.map(|m| (m, format!("resolved as {outcome}"))))
+                            }
+                            (None, Some(_), Ok(Some(_))) => {
+                                Err(remind_me_core::db::StoreError::Invalid(
+                                    "`superseded_by` goes only with outcome `superseded`"
+                                        .to_string(),
+                                ))
+                            }
+                            (None, Some(review), Ok(None)) => {
+                                remind_me_core::review::record_review(
+                                    &store, memory_id, review, note,
+                                )
+                                .map(|m| m.map(|m| (m, format!("reviewed: {review}"))))
+                            }
                             _ => Err(remind_me_core::db::StoreError::Invalid(
                                 "pass exactly one of `outcome` and `review`".to_string(),
                             )),
@@ -3849,7 +3879,8 @@ fn handler_table(req_id: Value) -> Value {
                             "memory_id": { "type": "string" },
                             "outcome": { "type": "string", "enum": ["done", "abandoned", "reverted", "superseded", "carded"] },
                             "review": { "type": "string", "enum": ["held", "revised", "reverted"], "description": "Decisions only. `reverted` also sets outcome to reverted." },
-                            "note": { "type": "string", "description": "Why; stored as metadata.outcome_note, or metadata.review.note for a review." }
+                            "note": { "type": "string", "description": "Why; stored as metadata.outcome_note, or metadata.review.note for a review." },
+                            "superseded_by": { "type": "string", "description": "With outcome superseded only: id of the live memory in the same project that replaces this one; sets superseded_by." }
                         },
                         "required": ["memory_id"]
                     }
@@ -7151,6 +7182,65 @@ mod structure_tests {
             json!({ "memory_id": id, "outcome": "meh" }),
         );
         assert!(is_error(&bad) && text(&bad).contains("outcome"));
+    }
+
+    #[test]
+    fn resolve_superseded_by_links_a_repeat_to_its_replacement() {
+        let s = server();
+        let schema = &tool(&s, "remind_me_resolve")["inputSchema"];
+        assert_eq!(schema["properties"]["superseded_by"]["type"], "string");
+        let add = |content: &str| {
+            stored_id(&call(
+                &s,
+                "remind_me_add",
+                json!({ "content": content, "memory_type": "decision",
+                        "project": "p", "metadata": { "rationale": "r" } }),
+            ))
+        };
+        let kept = add("adopt X, the numbered row");
+        let repeat = add("adopt X, said again");
+
+        let with_review = call(
+            &s,
+            "remind_me_resolve",
+            json!({ "memory_id": repeat, "review": "held", "superseded_by": kept }),
+        );
+        assert!(is_error(&with_review), "{}", text(&with_review));
+
+        for bad in [
+            json!(""),
+            json!("  "),
+            json!(null),
+            json!(7),
+            json!([kept.clone()]),
+        ] {
+            let refused = call(
+                &s,
+                "remind_me_resolve",
+                json!({ "memory_id": repeat, "outcome": "superseded", "superseded_by": bad }),
+            );
+            assert!(is_error(&refused), "{bad}: {}", text(&refused));
+        }
+        let untouched = call(
+            &s,
+            "remind_me_get",
+            json!({ "memory_id": repeat, "response_format": "json" }),
+        );
+        assert!(
+            !text(&untouched).contains("\"outcome\": \"superseded\""),
+            "{}",
+            text(&untouched)
+        );
+
+        let resolved = call(
+            &s,
+            "remind_me_resolve",
+            json!({ "memory_id": repeat, "outcome": "superseded", "superseded_by": kept }),
+        );
+        assert!(!is_error(&resolved), "{}", text(&resolved));
+        let m: Value = serde_json::from_str(&text(&resolved)).unwrap();
+        assert_eq!(m["outcome"], "superseded");
+        assert_eq!(m["superseded_by"], json!(kept));
     }
 
     #[test]
