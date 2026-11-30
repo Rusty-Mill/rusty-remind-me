@@ -46,7 +46,8 @@ pub struct ArtifactRecord {
     pub title: Option<String>,
     /// When the item was saved at its source (RFC 3339).
     pub saved_at: Option<String>,
-    /// When this version was ingested (RFC 3339); orders versions.
+    /// When this version was ingested, in [`canonical_instant`] form, so
+    /// text order is time order; orders versions.
     pub ingested_at: String,
     pub tags: Vec<String>,
     pub highlights: Vec<String>,
@@ -76,6 +77,46 @@ pub fn artifact_id(source: &str, source_id: &str, body_hash: &str) -> String {
     content_key(encoded.as_bytes())
 }
 
+/// `at` (RFC 3339, any offset or precision) as UTC with nine fractional
+/// digits, such as `2026-11-30T20:00:00.100000000Z`. Every instant has
+/// one such form, and those forms sort as text in time order, so stores
+/// can order by the raw column.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] if `at` is not an RFC 3339 timestamp.
+pub fn canonical_instant(at: &str) -> Result<String> {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|t| {
+            t.with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+        })
+        .map_err(|e| StoreError::Invalid(format!("artifact time {at:?}: {e}")))
+}
+
+/// The invariants a row must hold before any store appends it: a source,
+/// a source id and an `ingested_at` already in [`canonical_instant`] form.
+/// Every [`ArtifactStore::append`] calls it first, so a direct append
+/// cannot store a row that would sort out of time order.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] naming the first broken invariant.
+pub fn check(record: &ArtifactRecord) -> Result<()> {
+    if record.source.trim().is_empty() || record.source_id.trim().is_empty() {
+        return Err(StoreError::Invalid(
+            "an artifact needs a source and a source id".into(),
+        ));
+    }
+    if canonical_instant(&record.ingested_at)? != record.ingested_at {
+        return Err(StoreError::Invalid(format!(
+            "artifact time {:?} is not canonical UTC",
+            record.ingested_at
+        )));
+    }
+    Ok(())
+}
+
 /// The artifact store's directory for the database file `db`: its own
 /// name with `.artifacts` appended, as dialogs use `.dialogs`.
 pub fn dir_beside(db: &Path) -> Option<PathBuf> {
@@ -86,7 +127,7 @@ pub fn dir_beside(db: &Path) -> Option<PathBuf> {
 
 /// Append-only access to stored artifact versions.
 pub trait ArtifactStore {
-    /// Add `record`. An id already stored is [`Appended::Duplicate`] when
+    /// Add `record`, after [`check`]. An id already stored is [`Appended::Duplicate`] when
     /// the stored row is identical, and [`StoreError::Invalid`] otherwise;
     /// the stored row is never changed.
     ///
@@ -164,7 +205,8 @@ impl<S: ArtifactStore> ArtifactLog<S> {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] for a blank source or source id,
+    /// [`StoreError::Invalid`] for a blank source or source id or an
+    /// `ingested_at` that is not RFC 3339 (nothing is written),
     /// [`StoreError::Engine`] if the blob cannot be written, otherwise the
     /// store's error.
     pub fn ingest(&mut self, artifact: &NewArtifact<'_>) -> Result<Ingested> {
@@ -173,6 +215,7 @@ impl<S: ArtifactStore> ArtifactLog<S> {
                 "an artifact needs a source and a source id".into(),
             ));
         }
+        let ingested_at = canonical_instant(artifact.ingested_at)?;
         let body = boundary::scrub_field(artifact.body);
         let body_hash = content_key(body.as_bytes());
         let source = boundary::scrub_field(artifact.source);
@@ -192,7 +235,7 @@ impl<S: ArtifactStore> ArtifactLog<S> {
             url: artifact.url.map(boundary::scrub_field),
             title: artifact.title.map(boundary::scrub_field),
             saved_at: artifact.saved_at.map(str::to_owned),
-            ingested_at: artifact.ingested_at.to_owned(),
+            ingested_at,
             tags: scrub_all(artifact.tags),
             highlights: scrub_all(artifact.highlights),
             fetch_path: artifact.fetch_path.map(boundary::scrub_field),
@@ -281,7 +324,7 @@ pub mod conformance {
             url: Some(format!("https://example.com/{source_id}")),
             title: Some("A page".into()),
             saved_at: Some("2026-11-01T00:00:00Z".into()),
-            ingested_at: at.into(),
+            ingested_at: canonical_instant(at).unwrap(),
             tags: vec!["rust".into(), "db".into()],
             highlights: vec!["a highlight".into()],
             fetch_path: Some("reader".into()),
@@ -340,6 +383,63 @@ pub mod conformance {
         assert!(s.versions("raindrop", "none").unwrap().is_empty());
     }
 
+    pub fn a_broken_row_is_refused_and_changes_nothing(s: &mut dyn ArtifactStore) {
+        let good = record("p1", "2026-11-30T00:00:00Z", "hello");
+        s.append(&good).unwrap();
+        for at in [
+            "2026-11-30T20:00:00Z",
+            "2026-11-30T21:00:00+01:00",
+            "yesterday",
+            "",
+        ] {
+            let bad = ArtifactRecord {
+                ingested_at: at.into(),
+                ..record("p2", "2026-11-30T00:00:00Z", "x")
+            };
+            assert!(
+                matches!(s.append(&bad), Err(StoreError::Invalid(_))),
+                "{at:?}"
+            );
+        }
+        let blank = ArtifactRecord {
+            source_id: " ".into(),
+            ..record("p3", "2026-11-30T00:00:00Z", "y")
+        };
+        assert!(matches!(s.append(&blank), Err(StoreError::Invalid(_))));
+        assert_eq!(s.count().unwrap(), 1);
+        assert_eq!(s.get(&good.id).unwrap(), Some(good));
+    }
+
+    pub fn order_is_by_instant_then_id(s: &mut dyn ArtifactStore) {
+        // Mixed precision: .1 s is later than the whole second, although
+        // the raw text "…00.100Z" sorts before "…00Z".
+        let later = record("p1", "2026-11-30T20:00:00.100Z", "later");
+        let earlier = record("p1", "2026-11-30T20:00:00Z", "earlier");
+        // The same instant in two offsets ties, and the tie goes by id.
+        let a = record("p1", "2026-11-30T21:00:00+01:00", "a");
+        let b = record("p1", "2026-11-30T20:00:00Z", "b");
+        for r in [&later, &earlier, &a, &b] {
+            s.append(r).unwrap();
+        }
+        let mut tied = [a.id.clone(), b.id.clone(), earlier.id.clone()];
+        tied.sort();
+        let ids: Vec<_> = s
+            .versions("raindrop", "p1")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids[..3], tied);
+        assert_eq!(ids[3], later.id);
+        let mut scanned = Vec::new();
+        s.scan(&mut |r| {
+            scanned.push(r.id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(scanned, ids);
+    }
+
     pub fn scan_visits_every_row_oldest_first(s: &mut dyn ArtifactStore) {
         let b = record("b", "2026-11-30T00:00:02Z", "2");
         let a = record("a", "2026-11-30T00:00:01Z", "1");
@@ -382,6 +482,14 @@ macro_rules! artifact_conformance {
             artifact_checks::versions_are_per_item_and_oldest_first(&mut $make);
         }
         #[test]
+        fn artifact_a_broken_row_is_refused_and_changes_nothing() {
+            artifact_checks::a_broken_row_is_refused_and_changes_nothing(&mut $make);
+        }
+        #[test]
+        fn artifact_order_is_by_instant_then_id() {
+            artifact_checks::order_is_by_instant_then_id(&mut $make);
+        }
+        #[test]
         fn artifact_scan_visits_every_row_oldest_first() {
             artifact_checks::scan_visits_every_row_oldest_first(&mut $make);
         }
@@ -409,6 +517,7 @@ mod tests {
 
     impl ArtifactStore for Fake {
         fn append(&mut self, r: &ArtifactRecord) -> Result<Appended> {
+            check(r)?;
             match self.0.get(&r.id) {
                 None => {
                     self.0.insert(r.id.clone(), r.clone());
@@ -444,6 +553,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
+
+    const T: &str = "2026-11-30T00:00:00Z";
 
     fn page<'a>(body: &'a str, at: &'a str, tags: &'a [String]) -> NewArtifact<'a> {
         NewArtifact {
@@ -487,17 +598,80 @@ mod tests {
     }
 
     #[test]
+    fn ingest_stores_the_canonical_instant() {
+        let dir = scratch("instant");
+        let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(dir.join("blobs")));
+        let rec = log
+            .ingest(&page("x", "2026-11-30T21:00:00.1+01:00", &[]))
+            .unwrap()
+            .record;
+        assert_eq!(rec.ingested_at, "2026-11-30T20:00:00.100000000Z");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_time_is_refused_before_any_blob_is_written() {
+        let dir = scratch("badtime");
+        let root = dir.join("blobs");
+        let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(&root));
+        for at in [
+            "",
+            "2026-11-30",
+            "2026-11-30 20:00:00",
+            "2026-13-01T00:00:00Z",
+            "now",
+        ] {
+            assert!(
+                matches!(log.ingest(&page("x", at, &[])), Err(StoreError::Invalid(_))),
+                "{at:?}"
+            );
+        }
+        assert_eq!(log.store().count().unwrap(), 0);
+        assert!(!root.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_instants_sort_as_text_in_time_order() {
+        let inputs = [
+            "2026-11-30T20:00:00.100Z",
+            "2026-11-30T20:00:00Z",
+            "2026-11-30T19:59:59.999999999-00:01",
+            "2026-11-30T21:00:00.05+01:00",
+        ];
+        let mut by_text: Vec<_> = inputs
+            .iter()
+            .map(|a| canonical_instant(a).unwrap())
+            .collect();
+        by_text.sort();
+        let mut by_time: Vec<_> = inputs
+            .iter()
+            .map(|a| chrono::DateTime::parse_from_rfc3339(a).unwrap())
+            .collect();
+        by_time.sort();
+        let by_time: Vec<_> = by_time
+            .iter()
+            .map(|t| canonical_instant(&t.to_rfc3339()).unwrap())
+            .collect();
+        assert_eq!(by_text, by_time);
+        assert_eq!(
+            canonical_instant("2026-11-30T21:00:00+01:00").unwrap(),
+            canonical_instant("2026-11-30T20:00:00Z").unwrap()
+        );
+    }
+
+    #[test]
     fn a_blank_source_or_id_is_refused_and_writes_nothing() {
         let dir = scratch("blank");
         let root = dir.join("blobs");
         let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(&root));
         let blank_id = NewArtifact {
             source_id: " ",
-            ..page("x", "t", &[])
+            ..page("x", T, &[])
         };
         let blank_source = NewArtifact {
             source: "",
-            ..page("x", "t", &[])
+            ..page("x", T, &[])
         };
         assert!(matches!(log.ingest(&blank_id), Err(StoreError::Invalid(_))));
         assert!(matches!(
@@ -515,7 +689,7 @@ mod tests {
         let root = dir.join("blobs");
         std::fs::write(&root, b"not a directory").unwrap();
         let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(&root));
-        assert!(log.ingest(&page("x", "t", &[])).is_err());
+        assert!(log.ingest(&page("x", T, &[])).is_err());
         assert_eq!(log.store().count().unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -525,7 +699,7 @@ mod tests {
         let dir = scratch("tamper");
         let blobs = BlobStore::new(dir.join("blobs"));
         let mut log = ArtifactLog::new(Fake::default(), blobs.clone());
-        let rec = log.ingest(&page("hello", "t", &[])).unwrap().record;
+        let rec = log.ingest(&page("hello", T, &[])).unwrap().record;
         std::fs::write(blobs.path(&rec.body_hash), b"tampered").unwrap();
         assert!(log.body(&rec).is_err());
         std::fs::remove_file(blobs.path(&rec.body_hash)).unwrap();
@@ -537,7 +711,7 @@ mod tests {
     fn a_provenance_link_round_trips_through_memory_metadata() {
         let dir = scratch("link");
         let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(dir.join("blobs")));
-        let rec = log.ingest(&page("hello", "t", &[])).unwrap().record;
+        let rec = log.ingest(&page("hello", T, &[])).unwrap().record;
         // A distilled memory carries the link in its metadata ...
         let metadata = serde_json::json!({
             "other": 1,
@@ -575,7 +749,7 @@ mod tests {
             highlights: &tags,
             source_id: "id-AKIAIOSFODNN7EXAMPLE",
             fetch_path: Some("reader AKIAIOSFODNN7EXAMPLE"),
-            ..page(&body, "t", &[])
+            ..page(&body, T, &[])
         };
         let rec = log.ingest(&a).unwrap().record;
         let stored = log.body(&rec).unwrap();

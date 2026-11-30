@@ -30,6 +30,11 @@ for the artifact module and the dialog store (D75), and only for those two
    the item's id there and the body hash, as netstrings (D150), so ingest is
    idempotent by content and a changed body is a new version beside the
    old one. A metadata-only change is not recorded (Q46).
+   `ingested_at` orders versions and is stored as UTC with nine
+   fractional digits (`canonical_instant`), so the raw column sorts in
+   time order; ties go by id. Every `append` refuses a row that is not in
+   that form or lacks a source or source id (`check`), and ingest refuses
+   a malformed time before it writes a blob.
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
    text field but the two timestamps (source, source id, url, title, tags,
    highlights, fetch path, body) before deriving the id and hash (D15),

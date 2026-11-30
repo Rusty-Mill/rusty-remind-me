@@ -4,7 +4,7 @@
 //! abort any UPDATE or DELETE and ignore a REPLACE of an existing id.
 
 use super::sqlite_error;
-use crate::db::artifacts::{Appended, ArtifactRecord, ArtifactStore};
+use crate::db::artifacts::{check, Appended, ArtifactRecord, ArtifactStore};
 use crate::db::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
@@ -118,6 +118,7 @@ fn json(list: &[String]) -> Result<String> {
 
 impl ArtifactStore for SqliteArtifacts {
     fn append(&mut self, r: &ArtifactRecord) -> Result<Appended> {
+        check(r)?;
         let bytes = i64::try_from(r.body_bytes)
             .map_err(|_| StoreError::Invalid("artifact body is too large".into()))?;
         // One statement decides insert-or-not, so two connections racing on
