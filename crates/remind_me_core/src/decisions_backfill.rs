@@ -1977,10 +1977,11 @@ fn apply_plan(
             .iter()
             .map(|e| (e.decision_ref.as_str(), e))
             .collect(),
+        // A fill row joins only once its fill is written: one skipped or
+        // failed may no longer match the file.
         retirable: plan
             .unchanged
             .iter()
-            .chain(&plan.fill)
             .map(|r| r.decision_ref.clone())
             .collect(),
     };
@@ -2018,7 +2019,10 @@ fn apply_plan(
             continue;
         };
         match store.transaction(|page| write_fill(page, batch.project, entry, row)) {
-            Ok(None) => applied.filled.push(row.clone()),
+            Ok(None) => {
+                batch.retirable.insert(row.decision_ref.clone());
+                applied.filled.push(row.clone());
+            }
             Ok(Some(why)) => applied.skipped.push(held(row, &why)),
             Err(e) => applied.failed.push(held(row, &e.to_string())),
         }
@@ -2131,6 +2135,9 @@ fn moved_since_planning(memory: &Memory, project: &str, reference: &str) -> Opti
     let stored = memory.project.as_deref().unwrap_or("");
     if !same_project(stored, project) {
         return Some(format!("moved to project {stored:?} since planning"));
+    }
+    if !identity_agrees(memory) {
+        return Some("its refs no longer agree".into());
     }
     match carried_ref(memory) {
         Some((r, _)) if r == reference => None,
@@ -2887,7 +2894,7 @@ mod apply_tests {
         let log = parse_log(
             "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D1 | x | x | [stated] |\n",
         );
-        let moves: [(&str, MemoryEdit); 3] = [
+        let moves: [(&str, MemoryEdit); 4] = [
             (
                 "moved",
                 MemoryEdit {
@@ -2899,6 +2906,15 @@ mod apply_tests {
                 "retyped",
                 MemoryEdit {
                     memory_type: Some("fact".into()),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "conflicting refs",
+                MemoryEdit {
+                    metadata: Some(
+                        serde_json::json!({"decision_ref": "D1", "decision_id": "D9", "rationale": "x"}),
+                    ),
                     ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
                 },
             ),
@@ -3041,6 +3057,41 @@ mod apply_tests {
         let stored = memories.get_live("m-1").expect("read").expect("live");
         assert!(stored.superseded_by.is_none(), "D1 is not retired");
         assert_eq!(stored.metadata["tag"], "[default]", "its tag stands");
+    }
+
+    /// A fill skipped at its turn does not leave its ref retirable, even
+    /// when only its identity, not its metadata, changed.
+    #[test]
+    fn a_skipped_fill_is_not_retirable() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        let conflicting = MemoryEdit {
+            metadata: Some(
+                serde_json::json!({"decision_ref": "D1", "decision_id": "D9", "rationale": "x"}),
+            ),
+            ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+        };
+        memories.apply_edit("m-1", &conflicting).expect("edit");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D1", "D2"]);
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
     }
 
     /// A write that lands between planning and a row's turn is seen by
