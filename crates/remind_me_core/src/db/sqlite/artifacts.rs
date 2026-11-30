@@ -1,0 +1,331 @@
+//! The artifact store on its own SQLite file (#1190): [`SqliteArtifacts`].
+//!
+//! Append-only is enforced in the file itself, as for dialogs: triggers
+//! abort any UPDATE or DELETE and ignore a REPLACE of an existing id.
+
+use super::sqlite_error;
+use crate::db::artifacts::{Appended, ArtifactRecord, ArtifactStore};
+use crate::db::{Result, StoreError};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::path::Path;
+
+/// The artifact file inside a store directory.
+pub const FILE: &str = "artifacts.sqlite3";
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+    url TEXT, title TEXT, saved_at TEXT, ingested_at TEXT NOT NULL,
+    tags TEXT NOT NULL, highlights TEXT NOT NULL, fetch_path TEXT,
+    head TEXT NOT NULL, body_hash TEXT NOT NULL, body_bytes INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS artifacts_item
+    ON artifacts (source, source_id, ingested_at, id);
+CREATE INDEX IF NOT EXISTS artifacts_order ON artifacts (ingested_at, id);
+CREATE TRIGGER IF NOT EXISTS artifacts_no_update BEFORE UPDATE ON artifacts
+    BEGIN SELECT RAISE(ABORT, 'artifacts are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS artifacts_no_replace BEFORE INSERT ON artifacts
+    WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = NEW.id)
+    BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER IF NOT EXISTS artifacts_no_delete BEFORE DELETE ON artifacts
+    BEGIN SELECT RAISE(ABORT, 'artifacts are append-only'); END;
+";
+
+const COLUMNS: &str = "id, source, source_id, url, title, saved_at, ingested_at, \
+                       tags, highlights, fetch_path, head, body_hash, body_bytes";
+
+/// Artifacts in `<dir>/artifacts.sqlite3`, WAL with `synchronous = FULL`.
+pub struct SqliteArtifacts {
+    conn: Connection,
+}
+
+impl SqliteArtifacts {
+    /// Open (or create) the artifact file in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the directory or file cannot be opened.
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| StoreError::Engine(format!("artifacts: {}: {e}", dir.display())))?;
+        let conn = Connection::open(dir.join(FILE)).map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+            .map_err(sqlite_error)?;
+        Self::with_schema(conn)
+    }
+
+    /// A private in-memory store, gone when dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the schema cannot be created.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
+    }
+
+    fn with_schema(conn: Connection) -> Result<Self> {
+        // With recursive triggers on, REPLACE's implicit delete also fires
+        // the delete trigger: a second line behind `artifacts_no_replace`.
+        conn.execute_batch("PRAGMA recursive_triggers = ON;")
+            .map_err(sqlite_error)?;
+        conn.execute_batch(SCHEMA).map_err(sqlite_error)?;
+        Ok(Self { conn })
+    }
+
+    fn select(&self, filter: &str, args: &[&str]) -> Result<Vec<ArtifactRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM artifacts {filter} ORDER BY ingested_at, id"
+            ))
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(args), record)
+            .map_err(sqlite_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_error)?;
+        Ok(rows)
+    }
+}
+
+fn list(row: &Row<'_>, idx: usize) -> rusqlite::Result<Vec<String>> {
+    let text: String = row.get(idx)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn record(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
+    Ok(ArtifactRecord {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        source_id: row.get(2)?,
+        url: row.get(3)?,
+        title: row.get(4)?,
+        saved_at: row.get(5)?,
+        ingested_at: row.get(6)?,
+        tags: list(row, 7)?,
+        highlights: list(row, 8)?,
+        fetch_path: row.get(9)?,
+        head: row.get(10)?,
+        body_hash: row.get(11)?,
+        body_bytes: row.get::<_, i64>(12)?.try_into().unwrap_or(0),
+    })
+}
+
+fn json(list: &[String]) -> Result<String> {
+    serde_json::to_string(list).map_err(|e| StoreError::Invalid(format!("artifact list: {e}")))
+}
+
+impl ArtifactStore for SqliteArtifacts {
+    fn append(&mut self, r: &ArtifactRecord) -> Result<Appended> {
+        let bytes = i64::try_from(r.body_bytes)
+            .map_err(|_| StoreError::Invalid("artifact body is too large".into()))?;
+        // One statement decides insert-or-not, so two connections racing on
+        // an id cannot both miss it; the loser reads the winner's row.
+        let inserted = self
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO artifacts ({COLUMNS}) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                     ON CONFLICT(id) DO NOTHING"
+                ),
+                params![
+                    r.id,
+                    r.source,
+                    r.source_id,
+                    r.url,
+                    r.title,
+                    r.saved_at,
+                    r.ingested_at,
+                    json(&r.tags)?,
+                    json(&r.highlights)?,
+                    r.fetch_path,
+                    r.head,
+                    r.body_hash,
+                    bytes
+                ],
+            )
+            .map_err(sqlite_error)?;
+        if inserted == 1 {
+            return Ok(Appended::Inserted);
+        }
+        match self.get(&r.id)? {
+            Some(existing) if existing == *r => Ok(Appended::Duplicate),
+            Some(_) => Err(StoreError::Invalid(format!(
+                "artifact {} already exists with different content",
+                r.id
+            ))),
+            None => Err(StoreError::Engine(format!(
+                "artifact {} conflicted but is not readable",
+                r.id
+            ))),
+        }
+    }
+
+    fn get(&self, id: &str) -> Result<Option<ArtifactRecord>> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM artifacts WHERE id = ?1"),
+                [id],
+                record,
+            )
+            .optional()
+            .map_err(sqlite_error)
+    }
+
+    fn versions(&self, source: &str, source_id: &str) -> Result<Vec<ArtifactRecord>> {
+        self.select("WHERE source = ?1 AND source_id = ?2", &[source, source_id])
+    }
+
+    fn count(&self) -> Result<u64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get::<_, i64>(0))
+            .map(|n| n.try_into().unwrap_or(0))
+            .map_err(sqlite_error)
+    }
+
+    fn scan(&self, visit: &mut dyn FnMut(ArtifactRecord) -> Result<()>) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM artifacts ORDER BY ingested_at, id"
+            ))
+            .map_err(sqlite_error)?;
+        for row in stmt.query_map([], record).map_err(sqlite_error)? {
+            visit(row.map_err(sqlite_error)?)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blobs::BlobStore;
+    use crate::db::artifacts::{conformance, ArtifactLog, NewArtifact};
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sqlite_artifacts_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    crate::artifact_conformance!(SqliteArtifacts::open_in_memory().unwrap());
+
+    mod on_disk {
+        use super::*;
+
+        struct OnDisk(SqliteArtifacts, PathBuf);
+        impl Drop for OnDisk {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+        impl std::ops::Deref for OnDisk {
+            type Target = SqliteArtifacts;
+            fn deref(&self) -> &SqliteArtifacts {
+                &self.0
+            }
+        }
+        impl std::ops::DerefMut for OnDisk {
+            fn deref_mut(&mut self) -> &mut SqliteArtifacts {
+                &mut self.0
+            }
+        }
+
+        fn fresh() -> OnDisk {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = scratch(&format!("conf{}", N.fetch_add(1, Ordering::Relaxed)));
+            OnDisk(SqliteArtifacts::open(&dir).unwrap(), dir)
+        }
+
+        crate::artifact_conformance!(*fresh());
+    }
+
+    #[test]
+    fn update_delete_and_replace_leave_a_row_unchanged() {
+        let mut s = SqliteArtifacts::open_in_memory().unwrap();
+        let r = conformance::record("p1", "2026-11-30T00:00:00Z", "hi");
+        s.append(&r).unwrap();
+        for sql in [
+            "UPDATE artifacts SET head = 'x'",
+            "DELETE FROM artifacts",
+            "INSERT OR REPLACE INTO artifacts (id, source, source_id, ingested_at, tags, \
+             highlights, head, body_hash, body_bytes) \
+             SELECT id, 's', 'x', 't', '[]', '[]', 'changed', 'y', 9 FROM artifacts",
+        ] {
+            if let Ok(changed) = s.conn.execute(sql, []) {
+                assert_eq!(changed, 0, "{sql} wrote a row");
+            }
+            assert_eq!(
+                s.get(&r.id).unwrap(),
+                Some(r.clone()),
+                "{sql} changed the row"
+            );
+        }
+        assert_eq!(s.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn rows_survive_a_reopen() {
+        let dir = scratch("reopen");
+        let r = conformance::record("p1", "2026-11-30T00:00:00Z", "hi");
+        SqliteArtifacts::open(&dir).unwrap().append(&r).unwrap();
+        let again = SqliteArtifacts::open(&dir).unwrap();
+        assert_eq!(again.get(&r.id).unwrap(), Some(r));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_ingests_into_its_own_directory_once_per_body() {
+        let dir = scratch("log");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteArtifacts::open(&dir).unwrap();
+        let mut log = ArtifactLog::new(store, BlobStore::new(dir.join("blobs")));
+        let body = "x".repeat(2000);
+        let tags = vec!["t".to_owned()];
+        let page = NewArtifact {
+            source: "raindrop",
+            source_id: "42",
+            ingested_at: "2026-11-30T00:00:00Z",
+            tags: &tags,
+            body: &body,
+            ..NewArtifact::default()
+        };
+        let first = log.ingest(&page).unwrap();
+        assert_eq!(first.appended, Appended::Inserted);
+        let later = NewArtifact {
+            ingested_at: "2026-12-01T00:00:00Z",
+            ..page.clone()
+        };
+        let again = log.ingest(&later).unwrap();
+        assert_eq!(again.appended, Appended::Duplicate);
+        assert_eq!(again.record, first.record);
+        assert_eq!(log.store().count().unwrap(), 1);
+        assert_eq!(first.record.head.len(), 512);
+        assert_eq!(log.body(&first.record).unwrap(), body);
+        assert!(dir.join(FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_connections_racing_on_one_id_classify_correctly() {
+        let dir = scratch("race");
+        let mut a = SqliteArtifacts::open(&dir).unwrap();
+        let mut b = SqliteArtifacts::open(&dir).unwrap();
+        let first = conformance::record("p1", "2026-11-30T00:00:00Z", "one");
+        let retagged = ArtifactRecord {
+            tags: vec!["x".into()],
+            ..first.clone()
+        };
+        assert_eq!(a.append(&first).unwrap(), Appended::Inserted);
+        assert_eq!(b.append(&first).unwrap(), Appended::Duplicate);
+        assert!(matches!(b.append(&retagged), Err(StoreError::Invalid(_))));
+        assert_eq!(a.get(&first.id).unwrap(), Some(first));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

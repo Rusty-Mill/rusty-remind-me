@@ -2,6 +2,16 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-30 — Artifact store: the DBS knowledge rung's own store and ingest (Mill Board #1190, ADR-0039, D190)
+
+### Added
+- `db::artifacts` (library only, `#[doc(hidden)]`): an append-only `ArtifactStore` port for raw artifacts (clipped pages from #763, DBS items), one row per version, with an id derived from source, source id and body hash, so ingest is idempotent by content and a changed body is a new version. `ArtifactLog::ingest` redacts every text field before hashing (D15), publishes the body to a `BlobStore` and then appends the row (metadata and a 512-byte head). `ArtifactLog::resolve` follows a memory's `metadata.source_artifact` back to its version; `SourceArtifact::artifact` builds that link.
+- `db::sqlite::SqliteArtifacts`: the adapter, in `artifacts.sqlite3` inside `<db>.artifacts/` (WAL, `synchronous = FULL`); triggers refuse UPDATE and DELETE and ignore a REPLACE.
+- Nothing opens the store yet: no server wiring, no tool, no backup change, and `dbs_import` is unchanged.
+
+### Tests
+- A conformance suite (`artifact_conformance!`) run against an in-memory fake and the SQLite adapter, in memory and on disk; idempotent ingest, including a rerun with other metadata; a changed body as a second version; redaction before hashing; a failed blob publication appends no row; a missing or altered blob is an error; the provenance link round-trips through memory metadata; update, delete and replace leave a row unchanged; two connections racing on one id.
+
 ## 2026-11-30 — `remind_me_resolve` can link a superseded memory to its replacement (Mill Board #1564, D186, D187)
 
 ### Added

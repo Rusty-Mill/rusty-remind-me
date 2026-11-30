@@ -1,8 +1,8 @@
 //! The provenance link from a memory to the raw artifact it came from.
 //!
 //! A memory imported or distilled from a raw artifact (a DBS item today; a
-//! clipped page or a verbatim dialog once the artifact store exists, Mill
-//! Board #762) carries one [`SourceArtifact`] under
+//! clipped page in the artifact store, `crate::db::artifacts`, Mill Board
+//! #762 and #1190) carries one [`SourceArtifact`] under
 //! `metadata.source_artifact`. It lives in metadata, not in a column, because
 //! memory rows are positional on the engine and a new column is a migration.
 //!
@@ -35,6 +35,16 @@ impl SourceArtifact {
             store: format!("dbs:{source_name}"),
             id: external_id.to_string(),
             hash: content_hash.to_string(),
+        }
+    }
+
+    /// The link to one version in remind-me's own artifact store
+    /// ([`crate::db::artifacts`]): its id there and its body's sha256.
+    pub fn artifact(id: &str, body_hash: &str) -> Self {
+        Self {
+            store: crate::db::artifacts::STORE.to_string(),
+            id: id.to_string(),
+            hash: body_hash.to_string(),
         }
     }
 
