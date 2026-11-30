@@ -839,7 +839,8 @@ decisions, marked with what replaced them. Columns are D, Date, Decision,
 Rationale, Rejected, Tag, Status, Superseded by and Source; rows with a
 `D<n>` ref come first, by number, then the rest by date. Each row is dated by
 its event time (`metadata.occurred_at`) when it has one; an imported row with
-no logged day shows `—`. With `--out <path> --check` it
+no logged day shows `—`. The Decision cell holds the whole decision on one
+line, so a generated file reads back through `decisions import` unchanged. With `--out <path> --check` it
 writes nothing and exits 1, printing `stale: <path>`, when the file differs
 from what it would render. `--check` needs the daemon already running and
 fails closed without one, so it never opens the store itself.

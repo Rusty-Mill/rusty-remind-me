@@ -2231,3 +2231,93 @@ fn the_dry_run_report_lists_fill_rows_and_their_keys() {
     assert!(report.contains("## Fill"), "{report}");
     assert!(report.contains("Fills: tag, rejected, source"), "{report}");
 }
+
+// -- export → plan round trip (review on #461) --------------------------------
+
+#[test]
+fn an_exported_log_plans_back_as_unchanged() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let rows = [
+        // A stored source, a bracketed tag, rejected options and a capture.
+        (
+            "m-1",
+            "One memory for every agent",
+            json!({"decision_ref": "D1", "rationale": "The purpose", "tag": "[stated]",
+                   "rejected": "Per-client stores", "source": "Nano, thread: \"yes\" · `src`"}),
+            Some("cap-1"),
+        ),
+        // No source, a bare tag the log brackets, imported with no day.
+        (
+            "m-2",
+            "Keep the store small",
+            json!({"decision_ref": "D2", "rationale": "Disk", "tag": "default",
+                   "imported": {"source": "DECISIONS.md", "line": 4}}),
+            None,
+        ),
+        // No source, tag or rejected at all; long, multi-line text with a
+        // pipe, which the log shows whole on one line.
+        (
+            "m-10",
+            "Tenth: a decision long enough to pass the hundred characters an old title cut \
+             would keep,\nwith | a pipe and a second line that must survive the trip",
+            json!({"decision_ref": "D10", "rationale": "why"}),
+            None,
+        ),
+    ];
+    for (id, content, metadata, capture) in rows {
+        let mut row = decision(id, "rusty-remind-me", content, metadata);
+        row.capture_id = capture.map(Into::into);
+        memories.insert(&row).unwrap();
+    }
+    let log = export(
+        &store,
+        &DecisionsQuery {
+            project: "rusty-remind-me".into(),
+            include_superseded: false,
+        },
+    )
+    .unwrap();
+    let parsed = parse_log(&log.markdown);
+    let by_ref = |r: &str| parsed.entries.iter().find(|e| e.decision_ref == r).unwrap();
+    assert_eq!(
+        by_ref("D1").source.as_deref(),
+        Some("Nano, thread: \"yes\" · `src`")
+    );
+    assert_eq!(by_ref("D2").source, None, "the ids alone are not a source");
+    assert_eq!(by_ref("D2").date, None, "a dash is no day");
+    assert_eq!(by_ref("D10").tag, None);
+
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parsed, "rusty-remind-me", "DECISIONS.md", &live);
+    let refs = |rows: &[remind_me_core::decisions_backfill::ImportRow]| {
+        rows.iter()
+            .map(|r| r.decision_ref.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        refs(&plan.unchanged),
+        ["D1", "D2", "D10"],
+        "{}",
+        render_import(&plan)
+    );
+    assert!(plan.fill.is_empty() && plan.changed.is_empty() && plan.new.is_empty());
+    assert!(parsed.unparsed.is_empty(), "{:?}", parsed.unparsed);
+}
+
+#[test]
+fn tags_compare_without_brackets_or_case() {
+    let memories = stored(vec![decision(
+        "m-1",
+        "mill",
+        "Build fresh",
+        json!({"decision_ref": "D1", "rationale": "Gap", "tag": "Stated"}),
+    )]);
+    let log = parse_log(
+        "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D1 | Build fresh | Gap | [stated] |\n",
+    );
+    let plan = plan_import(&log, "mill", "d.md", &memories);
+    assert_eq!(plan.unchanged.len(), 1, "{}", render_import(&plan));
+}

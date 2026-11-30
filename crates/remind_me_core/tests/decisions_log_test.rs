@@ -33,7 +33,7 @@ fn seed(db: &Database) {
     old.superseded_by = Some("m-new".into());
     let mut new = decision(
         "m-new",
-        "Use the engine store\nsecond line is not the title",
+        "Use the engine store\nand keep every line",
         "2026-11-03T10:00:00Z",
     );
     new.metadata = json!({"decision_ref": "D2", "rationale": "one writer"});
@@ -68,7 +68,7 @@ fn live_log_lists_numbered_decisions_first_then_the_rest_by_event_date() {
          `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
          | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n\
          |---|---|---|---|---|---|---|---|---|\n\
-         | D2 | 2026-11-03 | Use the engine store | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
+         | D2 | 2026-11-03 | Use the engine store and keep every line | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
          | — | 2026-10-30 | Keep one binary | — | — | — | done | — | `m-early` |\n"
     );
 }

@@ -2,17 +2,17 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
-## 2026-11-30 — Decisions log: pack columns, D-number order, and a metadata fill on import (Mill Board #1564, D182, D183)
+## 2026-11-30 — Decisions log: pack columns, D-number order, and a metadata fill on import (Mill Board #1564, D182, D183, D184)
 
 ### Changed
-- The decisions log gains Rejected (`metadata.rejected`) and Tag (`metadata.tag`, shown as `[stated]`/`[default]`) columns, and Source shows `metadata.source` before the memory id and capture (D182). Rows with a `D<n>` ref come first, by number (`D9` before `D10`, `D93b` after `D93`); the rest follow by date, `created_at` and id. An imported row with none of `occurred_at`, `valid_from` or `metadata.date` shows `—` instead of its import day. No tool, argument or template name changes.
-- `decisions import` reads the Rejected and Source columns into `metadata.rejected` and `metadata.source`; a cell holding only `—` or `-` counts as empty.
+- The decisions log gains Rejected (`metadata.rejected`) and Tag (`metadata.tag`, shown as `[stated]`/`[default]`) columns, and Source shows `metadata.source` before the memory id and capture (D182). Rows with a `D<n>` ref come first, by number (`D9` before `D10`, `D93b` after `D93`); the rest follow by date, `created_at` and id. An imported row with none of `occurred_at`, `valid_from` or `metadata.date` shows `—` instead of its import day. The Decision cell is `metadata.title`, else the whole content on one line, no longer cut at 100 characters (D184), so the file reads back as stored. No tool, argument or template name changes.
+- `decisions import` reads the Rejected and Source columns into `metadata.rejected` and `metadata.source`; a cell holding only `—` or `-` counts as empty. In a table the log rendered (one with a `Superseded by` column), Source drops the memory id and capture the log appends, so they are never read back as a source. Tags compare without brackets or case (`stated` = `[Stated]`).
 
 ### Added
 - A `fill` bucket in the import plan (D183): the stored decision matches the file's text and rationale but lacks `tag`, `rejected` or `source`, which the file gives. `--apply` adds only those keys, rechecked in each row's transaction, with a revision and no review; text, rationale and keys already stored are never replaced. A key stored with another value is `changed` (`same text; tag differs`) and left for a person. Dry-run and apply reports list the bucket and its keys.
 
 ### Tests
-- Export column rendering, D-number order and the `—` day for an undated import; the import reads Rejected and Source and treats a dash as empty; a fill adds the missing keys once, leaves text, rationale and provenance as they were, and a second run is unchanged; a differing key is `changed` and nothing is written beside it; the dry-run report lists fill rows with their keys.
+- Export column rendering, D-number order and the `—` day for an undated import; the import reads Rejected and Source and treats a dash as empty; a fill adds the missing keys once, leaves text, rationale and provenance as they were, and a second run is unchanged; a differing key is `changed` and nothing is written beside it; the dry-run report lists fill rows with their keys; an exported log, with and without stored sources, bare tags, an undated import and long multi-line text, plans back as all unchanged.
 
 ## 2026-11-29 — Decisions: event-time dates, a regenerate command in the export header, `export --check`, and a `memory_type` search filter (Mill Board #1564, D177, D178, D180, D181)
 

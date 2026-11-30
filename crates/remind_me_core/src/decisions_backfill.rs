@@ -1033,6 +1033,9 @@ struct Columns {
     tag: Option<usize>,
     rejected: Option<usize>,
     source: Option<usize>,
+    /// A table the decisions log rendered (it has a `Superseded by`
+    /// column): its Source cells end in the row's ids, not the source.
+    exported: bool,
 }
 
 fn columns(header: &[String]) -> Columns {
@@ -1047,6 +1050,10 @@ fn columns(header: &[String]) -> Columns {
             "tag" | "tier" => &mut cols.tag,
             "rejected" => &mut cols.rejected,
             "source" => &mut cols.source,
+            "superseded by" => {
+                cols.exported = true;
+                continue;
+            }
             _ => continue,
         };
         slot.get_or_insert(i);
@@ -1126,7 +1133,7 @@ fn read_row(
         let (date, _) = at(cols.date).filter(|(d, _)| is_date(d))?;
         Some((format!("{prefix}-{date}"), false))
     };
-    let reference = at(cols.reference).filter(|(r, _)| !r.is_empty());
+    let reference = at(cols.reference).filter(|(r, _)| !r.is_empty() && !is_placeholder(r));
     let from_date = reference.is_none();
     let Some((reference, ref_struck)) = reference.or_else(generated) else {
         log.unparsed.push(unparsed("no ref column"));
@@ -1145,7 +1152,15 @@ fn read_row(
         log.rejected_refs.push(rejected(reference));
         return;
     };
-    let some = |c: Option<usize>| at(c).map(|(t, _)| t).filter(|t| !t.is_empty());
+    let some = |c: Option<usize>| {
+        at(c)
+            .map(|(t, _)| t)
+            .filter(|t| !t.is_empty() && !is_placeholder(t))
+    };
+    let source = match cols.exported {
+        true => some(cols.source).and_then(|s| written_source(&s)),
+        false => some(cols.source),
+    };
     let date = some(cols.date);
     if date.as_deref().is_some_and(|d| !is_date(d)) {
         log.unparsed.push(unparsed("date is not a YYYY-MM-DD day"));
@@ -1158,8 +1173,8 @@ fn read_row(
         rationale: some(cols.why),
         date,
         tag: some(cols.tag),
-        rejected: some(cols.rejected).filter(|t| !is_placeholder(t)),
-        source: some(cols.source).filter(|t| !is_placeholder(t)),
+        rejected: some(cols.rejected),
+        source,
         line,
         struck: ref_struck || title_struck,
         decision: None,
@@ -1169,6 +1184,36 @@ fn read_row(
 /// A cell that says only "nothing here": `—` or `-`.
 fn is_placeholder(text: &str) -> bool {
     matches!(text, "—" | "-")
+}
+
+/// The source written in an exported Source cell: the cell less the
+/// `` `<id>` `` and `` · capture `<id>` `` the log appends, or `None` when
+/// only those are there.
+fn written_source(cell: &str) -> Option<String> {
+    let mut rest = cell.trim();
+    if let Some(at) = rest.rfind(" · capture `").filter(|_| rest.ends_with('`')) {
+        rest = &rest[..at];
+    }
+    if !rest.ends_with('`') {
+        return Some(rest.to_string());
+    }
+    let open = rest[..rest.len() - 1].rfind('`')?;
+    let written = rest[..open].trim_end().strip_suffix('·').map(str::trim_end);
+    match (open, written) {
+        (0, _) => None,
+        (_, Some(written)) if !written.is_empty() => Some(written.to_string()),
+        _ => Some(rest.to_string()),
+    }
+}
+
+/// A tag as compared: brackets and case dropped, so `stated`, `[stated]`
+/// and `[Stated]` are one tag.
+fn bare_tag(tag: &str) -> String {
+    tag.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// `## D<n>. Title` (or `###`) sections, with the `**Decision.**` and
@@ -1531,7 +1576,8 @@ fn file_metadata(entry: &LogEntry) -> [(&'static str, Option<&str>); 3] {
     ]
 }
 
-/// Compare `memory`'s metadata with what `entry` gives, trimmed. A key
+/// Compare `memory`'s metadata with what `entry` gives, trimmed, and tags
+/// by [`bare_tag`]. A key
 /// stored as null or blank is missing; one stored as anything but a string
 /// differs, so it is never written over.
 fn metadata_gap(memory: &Memory, entry: &LogEntry) -> Gap {
@@ -1547,9 +1593,13 @@ fn metadata_gap(memory: &Memory, entry: &LogEntry) -> Gap {
                 None => return Gap::Differs(key),
             },
         };
+        let same = |stored: &str| match key {
+            "tag" => bare_tag(stored) == bare_tag(file),
+            _ => stored == file,
+        };
         match stored {
             None => missing.push(key.to_string()),
-            Some(stored) if stored == file => {}
+            Some(stored) if same(stored) => {}
             Some(_) => return Gap::Differs(key),
         }
     }
@@ -2560,6 +2610,24 @@ mod tests {
         assert!(same_project("let-em-loose", "Let Em Loose"));
         assert!(same_project("let_em_loose", "let-em-loose"));
         assert!(!same_project("mill", "millwright"));
+    }
+
+    #[test]
+    fn an_exported_source_cell_gives_back_only_the_written_source() {
+        assert_eq!(written_source("`m-1`"), None);
+        assert_eq!(written_source("`m-1` · capture `cap`"), None);
+        assert_eq!(written_source("Nano · `m-1`").as_deref(), Some("Nano"));
+        assert_eq!(
+            written_source("see `x` · `m-1` · capture `c`").as_deref(),
+            Some("see `x`")
+        );
+        assert_eq!(written_source("plain").as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn tags_are_bare_and_lowercase_for_comparison() {
+        assert_eq!(bare_tag(" [Stated] "), "stated");
+        assert_eq!(bare_tag("default"), "default");
     }
 
     #[test]

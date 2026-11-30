@@ -11,8 +11,9 @@
 //! (a span's `from`), else `valid_from`, else `metadata.date` when it is a
 //! `YYYY-MM-DD` day (an imported log entry's Date, #1564), else
 //! `created_at`, except that an imported entry with none of the first
-//! three shows `—` rather than its import day (D182); title
-//! `metadata.title`, else the first line of `content`; rejected
+//! three shows `—` rather than its import day (D182); decision
+//! `metadata.title`, else the whole `content` on one line, never cut, so
+//! the file reads back as it was stored (D184); rejected
 //! `metadata.rejected`; tag `metadata.tag` as `[stated]`/`[default]`;
 //! status `outcome`, else `superseded` when superseded, else `open`; source
 //! `metadata.source`, then the memory id and capture.
@@ -22,9 +23,6 @@ use crate::db::Store;
 use crate::kinds::OccurredAt;
 use crate::models::Memory;
 use chrono::{DateTime, Utc};
-
-/// Longest title taken from `content`, in characters.
-const TITLE_MAX_CHARS: usize = 100;
 
 /// Placeholder for an empty cell.
 const NONE: &str = "—";
@@ -256,23 +254,12 @@ fn day(raw: &str) -> String {
     }
 }
 
+/// What the row decides: `metadata.title`, else all of `content` (D184);
+/// [`cell`] folds it onto one line.
 fn title(memory: &Memory) -> String {
-    if let Some(title) = metadata_str(memory, "title") {
-        return title.to_string();
-    }
-    let first = memory.content.lines().next().unwrap_or("").trim();
-    truncate_on_word(first, TITLE_MAX_CHARS)
-}
-
-/// `text` cut to at most `max` characters, at the last space when there is
-/// one, with an ellipsis when anything was cut.
-fn truncate_on_word(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(max).collect();
-    let kept = cut.rfind(' ').map_or(cut.as_str(), |i| &cut[..i]);
-    format!("{}…", kept.trim_end())
+    metadata_str(memory, "title")
+        .unwrap_or(&memory.content)
+        .to_string()
 }
 
 fn status(memory: &Memory) -> &str {
@@ -407,13 +394,6 @@ mod tests {
     fn code_spans_survive_hostile_ids() {
         assert_eq!(code("mem_1"), "`mem_1`");
         assert_eq!(code("a`b|c\nd"), "`ab\\|c d`");
-    }
-
-    #[test]
-    fn truncate_keeps_short_text_and_cuts_long_text_on_a_word() {
-        assert_eq!(truncate_on_word("short", 10), "short");
-        assert_eq!(truncate_on_word("alpha beta gamma", 12), "alpha beta…");
-        assert_eq!(truncate_on_word("abcdefghijkl", 5), "abcde…");
     }
 
     #[test]
