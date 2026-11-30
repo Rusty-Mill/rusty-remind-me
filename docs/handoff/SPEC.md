@@ -29,6 +29,18 @@ connector, the only async crate), `remind_me_cli` (binary `rusty-remind-me`).
 Store: `rusty_multimodal_db` engine in-process, behind one port per table group
 (ADR-0035). ARCHITECTURE.md § 2 is authoritative.
 
+## Decisions
+Architecture decisions live in `docs/adr/` (ADR-0001 onward). Keep that numbering;
+a new architecture decision is a new ADR. ADRs are agent-written: treat them as
+`[default]` unless a decision row quotes Nano for them.
+
+Everything else is a decision row in remind-me (`memory_type: decision`, project
+`rusty-remind-me`, `metadata.decision_ref` = `D<n>`): Nano's statements and the
+defaults `rusty-remind-me-expert` makes (D36, D179). `DECISIONS.md` is generated
+from those rows by the command in its header and holds the header and table only
+(D182 (4)); never hand-edit it. Rows are append-only: to confirm or replace one,
+add a row that says `confirms D<n>` or `supersedes D<n>` (D34).
+
 ## Index
 | Subsystem | Docs | Owner | Status | Expert |
 |---|---|---|---|---|
