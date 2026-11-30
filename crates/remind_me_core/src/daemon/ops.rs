@@ -415,7 +415,6 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             memory_id,
             outcome,
             note.as_deref(),
-            None,
         )),
         Op::Review {
             memory_id,

@@ -47,16 +47,47 @@ pub fn dead_end_hint(outcome: &str, memory_id: &str) -> Option<String> {
 /// Resolve memory `memory_id` to `outcome`, with an optional `note`
 /// (stored as `metadata.outcome_note`). `None` when no live memory has the id.
 ///
-/// `superseded_by` names the existing memory that replaces this one: only
-/// with outcome `superseded`, it sets `superseded_by` in the same
-/// transaction as the outcome, so the memory leaves search and the decisions
-/// log and points at its replacement. Undone like any supersede, with
-/// `remind_me_update` `clear_superseded`.
-///
-/// Refused as [`StoreError::Invalid`] for an unknown outcome, a memory whose
-/// kind does not track one (only decisions and action items do), or a
-/// `superseded_by` that [`check_replacement`] refuses.
+/// Refused as [`StoreError::Invalid`] for an unknown outcome, or a memory
+/// whose kind does not track one (only decisions and action items do).
 pub fn resolve_memory(
+    store: &Store<'_>,
+    memory_id: &str,
+    outcome: &str,
+    note: Option<&str>,
+) -> Result<Option<Memory>> {
+    resolve(store, memory_id, outcome, note, None)
+}
+
+/// [`resolve_memory`], also setting `superseded_by` to `replacement`, the
+/// existing memory that replaces this one (D186, D187). Only with outcome
+/// `superseded`, and in the same transaction as the outcome, so the memory
+/// leaves search and the decisions log and points at its replacement.
+/// Undone like any supersede, with `remind_me_update` `clear_superseded`.
+///
+/// Refused as [`StoreError::Invalid`], with nothing written, for any other
+/// outcome, a blank `replacement`, or one [`check_replacement`] refuses.
+pub fn resolve_memory_superseded_by(
+    store: &Store<'_>,
+    memory_id: &str,
+    outcome: &str,
+    note: Option<&str>,
+    replacement: &str,
+) -> Result<Option<Memory>> {
+    let replacement = replacement.trim();
+    if replacement.is_empty() {
+        return Err(StoreError::Invalid(
+            "`superseded_by` must name a memory id".to_string(),
+        ));
+    }
+    if outcome != "superseded" {
+        return Err(StoreError::Invalid(
+            "`superseded_by` goes only with outcome `superseded`".to_string(),
+        ));
+    }
+    resolve(store, memory_id, outcome, note, Some(replacement))
+}
+
+fn resolve(
     store: &Store<'_>,
     memory_id: &str,
     outcome: &str,
@@ -68,12 +99,6 @@ pub fn resolve_memory(
             "`outcome` must be one of {}",
             OUTCOMES.join(", ")
         )));
-    }
-    let superseded_by = superseded_by.map(str::trim).filter(|id| !id.is_empty());
-    if superseded_by.is_some() && outcome != "superseded" {
-        return Err(StoreError::Invalid(
-            "`superseded_by` goes only with outcome `superseded`".to_string(),
-        ));
     }
     let Some(memory) = Memories::new(store).get_live(memory_id)? else {
         return Ok(None);
@@ -325,7 +350,7 @@ mod tests {
         let before = revisions(&store, "d1");
 
         FAIL_EDIT.with(|fail| fail.set(true));
-        assert!(resolve_memory(&store, "d1", "reverted", Some("backed out"), None).is_err());
+        assert!(resolve_memory(&store, "d1", "reverted", Some("backed out")).is_err());
         unchanged(&store, "d1", before);
     }
 
@@ -354,9 +379,7 @@ mod tests {
         assert!(reviewed.metadata.get("review").is_some());
         assert_eq!(revisions(&store, "d1"), before + 1);
 
-        let resolved = resolve_memory(&store, "d1", "done", None, None)
-            .unwrap()
-            .unwrap();
+        let resolved = resolve_memory(&store, "d1", "done", None).unwrap().unwrap();
         assert_eq!(resolved.outcome.as_deref(), Some("done"));
         assert_eq!(revisions(&store, "d1"), before + 2);
     }
@@ -385,12 +408,12 @@ mod tests {
         decision_in(&store, "d47", "p");
         let before = revisions(&store, "repeat");
 
-        let resolved = resolve_memory(
+        let resolved = resolve_memory_superseded_by(
             &store,
             "repeat",
             "superseded",
             Some("repeat of D47"),
-            Some(" d47 "),
+            " d47 ",
         )
         .unwrap()
         .unwrap();
@@ -411,9 +434,9 @@ mod tests {
         let store = db.store();
         decision_in(&store, "repeat", "p");
         decision_in(&store, "d79", "p");
-        resolve_memory(&store, "repeat", "superseded", None, None).unwrap();
+        resolve_memory(&store, "repeat", "superseded", None).unwrap();
 
-        resolve_memory(&store, "repeat", "superseded", None, Some("d79")).unwrap();
+        resolve_memory_superseded_by(&store, "repeat", "superseded", None, "d79").unwrap();
 
         assert_eq!(superseded_by(&store, "repeat").as_deref(), Some("d79"));
     }
@@ -434,11 +457,12 @@ mod tests {
         for (outcome, target, why) in [
             ("done", "new", "only with outcome"),
             ("superseded", "a", "itself"),
+            ("superseded", "  ", "must name a memory id"),
             ("superseded", "mem_ghost", "not a live memory"),
             ("superseded", "old", "itself superseded"),
             ("superseded", "other", "in project"),
         ] {
-            let err = resolve_memory(&store, "a", outcome, None, Some(target)).unwrap_err();
+            let err = resolve_memory_superseded_by(&store, "a", outcome, None, target).unwrap_err();
             assert!(err.to_string().contains(why), "{target}: {err}");
         }
         unchanged(&store, "a", before);
@@ -452,9 +476,9 @@ mod tests {
         decision_in(&store, "a", "p");
         decision_in(&store, "b", "p");
         decision_in(&store, "c", "p");
-        resolve_memory(&store, "a", "superseded", None, Some("b")).unwrap();
+        resolve_memory_superseded_by(&store, "a", "superseded", None, "b").unwrap();
 
-        let err = resolve_memory(&store, "a", "superseded", None, Some("c")).unwrap_err();
+        let err = resolve_memory_superseded_by(&store, "a", "superseded", None, "c").unwrap_err();
 
         assert!(err.to_string().contains("clear it first"), "{err}");
         assert_eq!(superseded_by(&store, "a").as_deref(), Some("b"));
@@ -468,7 +492,7 @@ mod tests {
         let before = revisions(&store, "d1");
 
         let outer: Result<()> = store.transaction(|page| {
-            resolve_memory(page, "d1", "abandoned", None, None)?;
+            resolve_memory(page, "d1", "abandoned", None)?;
             Err(StoreError::Invalid("caller gives up".into()))
         });
         assert!(outer.is_err());

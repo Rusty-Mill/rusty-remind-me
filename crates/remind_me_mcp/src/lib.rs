@@ -2730,26 +2730,45 @@ impl McpServer {
                         let outcome = args.get("outcome").and_then(Value::as_str);
                         let review = args.get("review").and_then(Value::as_str);
                         let note = args.get("note").and_then(Value::as_str);
-                        let superseded_by = args.get("superseded_by").and_then(Value::as_str);
-                        let resolved = match (outcome, review) {
-                            (Some(outcome), None) => remind_me_core::resolve::resolve_memory(
-                                &store,
-                                memory_id,
-                                outcome,
-                                note,
-                                superseded_by,
-                            )
-                            .map(|m| m.map(|m| (m, format!("resolved as {outcome}")))),
-                            (None, Some(_)) if superseded_by.is_some() => {
+                        // Present means "link": a blank or non-string id is
+                        // refused rather than read as an unlinked resolve.
+                        let superseded_by = match args.get("superseded_by") {
+                            None | Some(Value::Null) => Ok(None),
+                            Some(Value::String(id)) => Ok(Some(id.as_str())),
+                            Some(_) => Err(remind_me_core::db::StoreError::Invalid(
+                                "`superseded_by` must be a memory id string".to_string(),
+                            )),
+                        };
+                        let resolved = match (outcome, review, superseded_by) {
+                            (_, _, Err(e)) => Err(e),
+                            (Some(outcome), None, Ok(None)) => {
+                                remind_me_core::resolve::resolve_memory(
+                                    &store, memory_id, outcome, note,
+                                )
+                                .map(|m| m.map(|m| (m, format!("resolved as {outcome}"))))
+                            }
+                            (Some(outcome), None, Ok(Some(replacement))) => {
+                                remind_me_core::resolve::resolve_memory_superseded_by(
+                                    &store,
+                                    memory_id,
+                                    outcome,
+                                    note,
+                                    replacement,
+                                )
+                                .map(|m| m.map(|m| (m, format!("resolved as {outcome}"))))
+                            }
+                            (None, Some(_), Ok(Some(_))) => {
                                 Err(remind_me_core::db::StoreError::Invalid(
                                     "`superseded_by` goes only with outcome `superseded`"
                                         .to_string(),
                                 ))
                             }
-                            (None, Some(review)) => remind_me_core::review::record_review(
-                                &store, memory_id, review, note,
-                            )
-                            .map(|m| m.map(|m| (m, format!("reviewed: {review}")))),
+                            (None, Some(review), Ok(None)) => {
+                                remind_me_core::review::record_review(
+                                    &store, memory_id, review, note,
+                                )
+                                .map(|m| m.map(|m| (m, format!("reviewed: {review}"))))
+                            }
                             _ => Err(remind_me_core::db::StoreError::Invalid(
                                 "pass exactly one of `outcome` and `review`".to_string(),
                             )),
@@ -7187,6 +7206,25 @@ mod structure_tests {
             json!({ "memory_id": repeat, "review": "held", "superseded_by": kept }),
         );
         assert!(is_error(&with_review), "{}", text(&with_review));
+
+        for bad in [json!(""), json!("  "), json!(7), json!([kept.clone()])] {
+            let refused = call(
+                &s,
+                "remind_me_resolve",
+                json!({ "memory_id": repeat, "outcome": "superseded", "superseded_by": bad }),
+            );
+            assert!(is_error(&refused), "{bad}: {}", text(&refused));
+        }
+        let untouched = call(
+            &s,
+            "remind_me_get",
+            json!({ "memory_id": repeat, "response_format": "json" }),
+        );
+        assert!(
+            !text(&untouched).contains("\"outcome\": \"superseded\""),
+            "{}",
+            text(&untouched)
+        );
 
         let resolved = call(
             &s,
