@@ -1993,7 +1993,7 @@ fn apply_plan(
             applied.skipped.push(noted("no longer in the file".into()));
             continue;
         };
-        match store.transaction(|page| write_fill(page, entry, row)) {
+        match store.transaction(|page| write_fill(page, batch.project, entry, row)) {
             Ok(None) => applied.filled.push(row.clone()),
             Ok(Some(why)) => applied.skipped.push(noted(why)),
             Err(e) => applied.failed.push(noted(e.to_string())),
@@ -2059,12 +2059,14 @@ fn apply_plan(
 }
 
 /// Add a `fill` row's missing keys to its memory, inside the row's
-/// transaction: re-read it, check that its text and rationale still match
-/// and that it still lacks exactly those keys, merge, then record the
+/// transaction: re-read it, check that it is still the decision the plan
+/// matched (type, project and ref), that its text and rationale still
+/// match and that it still lacks exactly those keys, merge, then record the
 /// replaced values as a revision (written last, as [`write_normalized`]
 /// does). `Some` is the reason a row was skipped.
 fn write_fill(
     store: &Store<'_>,
+    project: &str,
     entry: &LogEntry,
     row: &ImportRow,
 ) -> crate::db::Result<Option<String>> {
@@ -2076,6 +2078,9 @@ fn write_fill(
     };
     if let Err(refused) = crate::project::refuse_claim_edit(&current) {
         return Ok(Some(refused.to_string()));
+    }
+    if let Some(moved) = moved_since_planning(&current, project, &row.decision_ref) {
+        return Ok(Some(moved));
     }
     if difference(&current, entry).is_some() {
         return Ok(Some("text or rationale changed since planning".into()));
@@ -2112,6 +2117,23 @@ fn write_fill(
         &current.category,
     );
     Ok(None)
+}
+
+/// Why `memory` is no longer the decision [`plan_import`] matched to
+/// `reference` in `project`, or `None` when it still is.
+fn moved_since_planning(memory: &Memory, project: &str, reference: &str) -> Option<String> {
+    if memory.memory_type.as_deref() != Some("decision") {
+        return Some("no longer a decision".into());
+    }
+    let stored = memory.project.as_deref().unwrap_or("");
+    if !same_project(stored, project) {
+        return Some(format!("moved to project {stored:?} since planning"));
+    }
+    match carried_ref(memory) {
+        Some((r, _)) if r == reference => None,
+        Some((r, _)) => Some(format!("ref changed to {r} since planning")),
+        None => Some("no longer carries a ref".into()),
+    }
 }
 
 /// The links `reference` states, each target once: an entry may name the
@@ -2849,6 +2871,59 @@ mod apply_tests {
         let live = Memories::new(&store).all_live().expect("read");
         assert_eq!(live.len(), 1, "D2 left nothing behind");
         assert!(live[0].superseded_by.is_none(), "D1 is not retired");
+    }
+
+    /// A fill row whose memory moved or was retyped after planning is
+    /// skipped, not written: the same text and missing keys are not enough.
+    #[test]
+    fn a_fill_row_that_changed_identity_after_planning_is_skipped() {
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D1 | x | x | [stated] |\n",
+        );
+        let moves: [(&str, MemoryEdit); 3] = [
+            (
+                "moved",
+                MemoryEdit {
+                    project: Some("tick".into()),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "retyped",
+                MemoryEdit {
+                    memory_type: Some("fact".into()),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "re-ref'd",
+                MemoryEdit {
+                    metadata: Some(serde_json::json!({"decision_id": "D9", "rationale": "x"})),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+        ];
+        for (what, edit) in moves {
+            let db = Database::open_in_memory().expect("database");
+            let store = db.store();
+            let memories = Memories::new(&store);
+            memories.insert(&decision("m-1", "D1")).expect("insert");
+            let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+            assert_eq!(ids_of(&plan.fill), ["D1"], "{what}");
+            memories.apply_edit("m-1", &edit).expect("edit");
+
+            let applied = apply_plan(&store, &log, plan, &|tx, add, targets| {
+                add.write(tx, targets)
+            });
+
+            assert!(applied.filled.is_empty(), "{what}: {applied:?}");
+            assert_eq!(ids_of(&applied.skipped), ["D1"], "{what}");
+            let stored = memories.get_live("m-1").expect("read").expect("live");
+            assert!(
+                stored.metadata.get("tag").is_none(),
+                "{what}: nothing written"
+            );
+        }
     }
 
     /// A write that lands between planning and a row's turn is seen by

@@ -11,9 +11,9 @@
 //! (a span's `from`), else `valid_from`, else `metadata.date` when it is a
 //! `YYYY-MM-DD` day (an imported log entry's Date, #1564), else
 //! `created_at`, except that an imported entry with none of the first
-//! three shows `—` rather than its import day (D182); decision
-//! `metadata.title`, else the whole `content` on one line, never cut, so
-//! the file reads back as it was stored (D184); rejected
+//! three shows `—` rather than its import day (D182); decision the whole
+//! `content` on one line, never cut and never replaced by `metadata.title` (D185),
+//! so the file reads back as it was stored (D184); rejected
 //! `metadata.rejected`; tag `metadata.tag` as `[stated]`/`[default]`;
 //! status `outcome`, else `superseded` when superseded, else `open`; source
 //! `metadata.source`, then the memory id and capture.
@@ -196,7 +196,7 @@ fn row(memory: &Memory, all: &[&Memory]) -> String {
         "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
         text("decision_ref"),
         cell(event_day(memory).as_deref().unwrap_or(NONE)),
-        cell(&title(memory)),
+        cell(title(memory)),
         text("rationale"),
         text("rejected"),
         tag(memory),
@@ -254,12 +254,10 @@ fn day(raw: &str) -> String {
     }
 }
 
-/// What the row decides: `metadata.title`, else all of `content` (D184);
-/// [`cell`] folds it onto one line.
-fn title(memory: &Memory) -> String {
-    metadata_str(memory, "title")
-        .unwrap_or(&memory.content)
-        .to_string()
+/// What the row decides: all of `content`, the statement the import
+/// compares (D184, D185), never a display title; [`cell`] folds it onto one line.
+fn title(memory: &Memory) -> &str {
+    &memory.content
 }
 
 fn status(memory: &Memory) -> &str {

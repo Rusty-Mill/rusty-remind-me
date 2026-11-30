@@ -2257,6 +2257,13 @@ fn an_exported_log_plans_back_as_unchanged() {
                    "imported": {"source": "DECISIONS.md", "line": 4}}),
             None,
         ),
+        // A short display title beside a distinct, full decision body.
+        (
+            "m-3",
+            "Every row keeps its whole statement, so the file reads back unchanged",
+            json!({"decision_ref": "D3", "rationale": "Round trip", "title": "Whole rows"}),
+            None,
+        ),
         // No source, tag or rejected at all; long, multi-line text with a
         // pipe, which the log shows whole on one line.
         (
@@ -2289,6 +2296,11 @@ fn an_exported_log_plans_back_as_unchanged() {
     assert_eq!(by_ref("D2").source, None, "the ids alone are not a source");
     assert_eq!(by_ref("D2").date, None, "a dash is no day");
     assert_eq!(by_ref("D10").tag, None);
+    assert_eq!(
+        by_ref("D3").title,
+        "Every row keeps its whole statement, so the file reads back unchanged",
+        "the statement, not the display title"
+    );
 
     let live = memories.live_of_type("decision").unwrap();
     let plan = plan_import(&parsed, "rusty-remind-me", "DECISIONS.md", &live);
@@ -2299,7 +2311,7 @@ fn an_exported_log_plans_back_as_unchanged() {
     };
     assert_eq!(
         refs(&plan.unchanged),
-        ["D1", "D2", "D10"],
+        ["D1", "D2", "D3", "D10"],
         "{}",
         render_import(&plan)
     );
@@ -2320,4 +2332,32 @@ fn tags_compare_without_brackets_or_case() {
     );
     let plan = plan_import(&log, "mill", "d.md", &memories);
     assert_eq!(plan.unchanged.len(), 1, "{}", render_import(&plan));
+}
+
+#[test]
+fn an_edited_statement_still_plans_as_changed_after_a_round_trip() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    memories
+        .insert(&decision(
+            "m-1",
+            "rusty-remind-me",
+            "Keep the store small",
+            json!({"decision_ref": "D1", "rationale": "Disk", "title": "Small store"}),
+        ))
+        .unwrap();
+    let query = DecisionsQuery {
+        project: "rusty-remind-me".into(),
+        include_superseded: false,
+    };
+    let edited = export(&store, &query)
+        .unwrap()
+        .markdown
+        .replace("Keep the store small", "Keep the store tiny");
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parse_log(&edited), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.changed.len(), 1, "{}", render_import(&plan));
+    assert_eq!(plan.changed[0].note, "decision text differs");
 }
