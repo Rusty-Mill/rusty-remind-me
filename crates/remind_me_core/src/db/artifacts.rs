@@ -44,7 +44,7 @@ pub struct ArtifactRecord {
     pub source_id: String,
     pub url: Option<String>,
     pub title: Option<String>,
-    /// When the item was saved at its source (RFC 3339).
+    /// When the item was saved at its source, in [`canonical_instant`] form.
     pub saved_at: Option<String>,
     /// When this version was ingested, in [`canonical_instant`] form, so
     /// text order is time order; orders versions.
@@ -86,16 +86,32 @@ pub fn artifact_id(source: &str, source_id: &str, body_hash: &str) -> String {
 ///
 /// [`StoreError::Invalid`] if `at` is not an RFC 3339 timestamp.
 pub fn canonical_instant(at: &str) -> Result<String> {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .map(|t| {
-            t.with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-        })
-        .map_err(|e| StoreError::Invalid(format!("artifact time {at:?}: {e}")))
+    use chrono::Datelike;
+    let utc = chrono::DateTime::parse_from_rfc3339(at)
+        .map_err(|e| StoreError::Invalid(format!("artifact time {at:?}: {e}")))?
+        .with_timezone(&chrono::Utc);
+    // A local time near year 0 or 9999 can land outside RFC 3339's
+    // four-digit years once moved to UTC; that form would not parse back.
+    if !(0..=9999).contains(&utc.year()) {
+        return Err(StoreError::Invalid(format!(
+            "artifact time {at:?} is outside years 0000 to 9999 in UTC"
+        )));
+    }
+    Ok(utc.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+}
+
+fn require_canonical(field: &str, at: &str) -> Result<()> {
+    if canonical_instant(at)? == at {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "artifact {field} {at:?} is not canonical UTC"
+    )))
 }
 
 /// The invariants a row must hold before any store appends it: a source,
-/// a source id and an `ingested_at` already in [`canonical_instant`] form.
+/// a source id, and `ingested_at` and any `saved_at` already in
+/// [`canonical_instant`] form.
 /// Every [`ArtifactStore::append`] calls it first, so a direct append
 /// cannot store a row that would sort out of time order.
 ///
@@ -108,13 +124,11 @@ pub fn check(record: &ArtifactRecord) -> Result<()> {
             "an artifact needs a source and a source id".into(),
         ));
     }
-    if canonical_instant(&record.ingested_at)? != record.ingested_at {
-        return Err(StoreError::Invalid(format!(
-            "artifact time {:?} is not canonical UTC",
-            record.ingested_at
-        )));
+    require_canonical("ingested_at", &record.ingested_at)?;
+    match &record.saved_at {
+        Some(at) => require_canonical("saved_at", at),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The artifact store's directory for the database file `db`: its own
@@ -205,44 +219,22 @@ impl<S: ArtifactStore> ArtifactLog<S> {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] for a blank source or source id or an
-    /// `ingested_at` that is not RFC 3339 (nothing is written),
+    /// [`StoreError::Invalid`] for a blank source or source id, or an
+    /// `ingested_at` or `saved_at` that is not RFC 3339 within years 0000
+    /// to 9999 in UTC; the whole row is checked before the blob is
+    /// written, so a refusal writes nothing.
     /// [`StoreError::Engine`] if the blob cannot be written, otherwise the
     /// store's error.
     pub fn ingest(&mut self, artifact: &NewArtifact<'_>) -> Result<Ingested> {
-        if artifact.source.trim().is_empty() || artifact.source_id.trim().is_empty() {
-            return Err(StoreError::Invalid(
-                "an artifact needs a source and a source id".into(),
-            ));
-        }
-        let ingested_at = canonical_instant(artifact.ingested_at)?;
-        let body = boundary::scrub_field(artifact.body);
-        let body_hash = content_key(body.as_bytes());
-        let source = boundary::scrub_field(artifact.source);
-        let source_id = boundary::scrub_field(artifact.source_id);
-        let id = artifact_id(&source, &source_id, &body_hash);
+        let (record, body) = Self::record_for(artifact)?;
+        check(&record)?;
         // Published on every call, as dialogs do: a rerun also repairs a
         // blob that went missing or corrupt after its row was written.
         let published = self
             .blobs
             .put_durable(body.as_bytes())
             .map_err(|e| StoreError::Engine(format!("artifact blob: {e}")))?;
-        debug_assert_eq!(published, body_hash);
-        let record = ArtifactRecord {
-            id,
-            source,
-            source_id,
-            url: artifact.url.map(boundary::scrub_field),
-            title: artifact.title.map(boundary::scrub_field),
-            saved_at: artifact.saved_at.map(str::to_owned),
-            ingested_at,
-            tags: scrub_all(artifact.tags),
-            highlights: scrub_all(artifact.highlights),
-            fetch_path: artifact.fetch_path.map(boundary::scrub_field),
-            head: head_of(&body).to_owned(),
-            body_hash,
-            body_bytes: body.len() as u64,
-        };
+        debug_assert_eq!(published, record.body_hash);
         match self.store.append(&record) {
             Ok(appended) => Ok(Ingested { record, appended }),
             // This version is already stored with other metadata (a rerun
@@ -259,6 +251,40 @@ impl<S: ArtifactStore> ArtifactLog<S> {
             },
             Err(e) => Err(e),
         }
+    }
+
+    /// The row `artifact` becomes, with the redacted body it stores: every
+    /// text field redacted (D15), times in canonical form, id and hash
+    /// derived from what is stored.
+    fn record_for(artifact: &NewArtifact<'_>) -> Result<(ArtifactRecord, String)> {
+        if artifact.source.trim().is_empty() || artifact.source_id.trim().is_empty() {
+            return Err(StoreError::Invalid(
+                "an artifact needs a source and a source id".into(),
+            ));
+        }
+        let ingested_at = canonical_instant(artifact.ingested_at)?;
+        let saved_at = artifact.saved_at.map(canonical_instant).transpose()?;
+        let body = boundary::scrub_field(artifact.body);
+        let body_hash = content_key(body.as_bytes());
+        let source = boundary::scrub_field(artifact.source);
+        let source_id = boundary::scrub_field(artifact.source_id);
+        let id = artifact_id(&source, &source_id, &body_hash);
+        let record = ArtifactRecord {
+            id,
+            source,
+            source_id,
+            url: artifact.url.map(boundary::scrub_field),
+            title: artifact.title.map(boundary::scrub_field),
+            saved_at,
+            ingested_at,
+            tags: scrub_all(artifact.tags),
+            highlights: scrub_all(artifact.highlights),
+            fetch_path: artifact.fetch_path.map(boundary::scrub_field),
+            head: head_of(&body).to_owned(),
+            body_hash,
+            body_bytes: body.len() as u64,
+        };
+        Ok((record, body))
     }
 
     /// The full body of `record`, checked against its hash.
@@ -323,7 +349,7 @@ pub mod conformance {
             source_id: source_id.into(),
             url: Some(format!("https://example.com/{source_id}")),
             title: Some("A page".into()),
-            saved_at: Some("2026-11-01T00:00:00Z".into()),
+            saved_at: Some(canonical_instant("2026-11-01T00:00:00Z").unwrap()),
             ingested_at: canonical_instant(at).unwrap(),
             tags: vec!["rust".into(), "db".into()],
             highlights: vec!["a highlight".into()],
@@ -394,6 +420,20 @@ pub mod conformance {
         ] {
             let bad = ArtifactRecord {
                 ingested_at: at.into(),
+                ..record("p2", "2026-11-30T00:00:00Z", "x")
+            };
+            assert!(
+                matches!(s.append(&bad), Err(StoreError::Invalid(_))),
+                "{at:?}"
+            );
+        }
+        for at in [
+            "2026-11-01T00:00:00Z",
+            "last week",
+            "+10000-01-01T00:00:00.000000000Z",
+        ] {
+            let bad = ArtifactRecord {
+                saved_at: Some(at.into()),
                 ..record("p2", "2026-11-30T00:00:00Z", "x")
             };
             assert!(
@@ -606,6 +646,20 @@ mod tests {
             .unwrap()
             .record;
         assert_eq!(rec.ingested_at, "2026-11-30T20:00:00.100000000Z");
+        assert_eq!(
+            rec.saved_at.as_deref(),
+            Some("2026-11-01T00:00:00.000000000Z")
+        );
+        // The extremes of the range stay in it.
+        for (at, want) in [
+            ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59.000000000Z"),
+            (
+                "0000-01-01T00:30:00-01:00",
+                "0000-01-01T01:30:00.000000000Z",
+            ),
+        ] {
+            assert_eq!(canonical_instant(at).unwrap(), want);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -614,16 +668,28 @@ mod tests {
         let dir = scratch("badtime");
         let root = dir.join("blobs");
         let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(&root));
-        for at in [
+        let boundary = [
             "",
             "2026-11-30",
             "2026-11-30 20:00:00",
             "2026-13-01T00:00:00Z",
             "now",
-        ] {
+            // Valid locally, outside four-digit years once in UTC.
+            "9999-12-31T23:30:00-01:00",
+            "0000-01-01T00:30:00+01:00",
+        ];
+        for at in boundary {
             assert!(
                 matches!(log.ingest(&page("x", at, &[])), Err(StoreError::Invalid(_))),
-                "{at:?}"
+                "ingested_at {at:?}"
+            );
+            let bad_saved = NewArtifact {
+                saved_at: Some(at),
+                ..page("x", T, &[])
+            };
+            assert!(
+                matches!(log.ingest(&bad_saved), Err(StoreError::Invalid(_))),
+                "saved_at {at:?}"
             );
         }
         assert_eq!(log.store().count().unwrap(), 0);
