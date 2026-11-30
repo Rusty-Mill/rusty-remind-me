@@ -517,7 +517,7 @@ fn a_reverted_decision_adds_no_evidence() {
         .put(&reverted, 0, &bytes)
         .unwrap();
     set_vitality_and_access(&store, &reverted, 0.1, 0);
-    remind_me_core::resolve::resolve_memory(&store, &reverted, "reverted", None)
+    remind_me_core::resolve::resolve_memory(&store, &reverted, "reverted", None, None)
         .unwrap()
         .unwrap();
     let original = get(&store, &canonical).base_weight;

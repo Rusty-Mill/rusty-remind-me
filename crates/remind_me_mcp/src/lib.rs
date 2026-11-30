@@ -2730,11 +2730,22 @@ impl McpServer {
                         let outcome = args.get("outcome").and_then(Value::as_str);
                         let review = args.get("review").and_then(Value::as_str);
                         let note = args.get("note").and_then(Value::as_str);
+                        let superseded_by = args.get("superseded_by").and_then(Value::as_str);
                         let resolved = match (outcome, review) {
                             (Some(outcome), None) => remind_me_core::resolve::resolve_memory(
-                                &store, memory_id, outcome, note,
+                                &store,
+                                memory_id,
+                                outcome,
+                                note,
+                                superseded_by,
                             )
                             .map(|m| m.map(|m| (m, format!("resolved as {outcome}")))),
+                            (None, Some(_)) if superseded_by.is_some() => {
+                                Err(remind_me_core::db::StoreError::Invalid(
+                                    "`superseded_by` goes only with outcome `superseded`"
+                                        .to_string(),
+                                ))
+                            }
                             (None, Some(review)) => remind_me_core::review::record_review(
                                 &store, memory_id, review, note,
                             )
@@ -3849,7 +3860,8 @@ fn handler_table(req_id: Value) -> Value {
                             "memory_id": { "type": "string" },
                             "outcome": { "type": "string", "enum": ["done", "abandoned", "reverted", "superseded", "carded"] },
                             "review": { "type": "string", "enum": ["held", "revised", "reverted"], "description": "Decisions only. `reverted` also sets outcome to reverted." },
-                            "note": { "type": "string", "description": "Why; stored as metadata.outcome_note, or metadata.review.note for a review." }
+                            "note": { "type": "string", "description": "Why; stored as metadata.outcome_note, or metadata.review.note for a review." },
+                            "superseded_by": { "type": "string", "description": "With outcome superseded only: id of the live memory in the same project that replaces this one; sets superseded_by." }
                         },
                         "required": ["memory_id"]
                     }
@@ -7151,6 +7163,40 @@ mod structure_tests {
             json!({ "memory_id": id, "outcome": "meh" }),
         );
         assert!(is_error(&bad) && text(&bad).contains("outcome"));
+    }
+
+    #[test]
+    fn resolve_superseded_by_links_a_repeat_to_its_replacement() {
+        let s = server();
+        let schema = &tool(&s, "remind_me_resolve")["inputSchema"];
+        assert_eq!(schema["properties"]["superseded_by"]["type"], "string");
+        let add = |content: &str| {
+            stored_id(&call(
+                &s,
+                "remind_me_add",
+                json!({ "content": content, "memory_type": "decision",
+                        "project": "p", "metadata": { "rationale": "r" } }),
+            ))
+        };
+        let kept = add("adopt X, the numbered row");
+        let repeat = add("adopt X, said again");
+
+        let with_review = call(
+            &s,
+            "remind_me_resolve",
+            json!({ "memory_id": repeat, "review": "held", "superseded_by": kept }),
+        );
+        assert!(is_error(&with_review), "{}", text(&with_review));
+
+        let resolved = call(
+            &s,
+            "remind_me_resolve",
+            json!({ "memory_id": repeat, "outcome": "superseded", "superseded_by": kept }),
+        );
+        assert!(!is_error(&resolved), "{}", text(&resolved));
+        let m: Value = serde_json::from_str(&text(&resolved)).unwrap();
+        assert_eq!(m["outcome"], "superseded");
+        assert_eq!(m["superseded_by"], json!(kept));
     }
 
     #[test]

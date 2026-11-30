@@ -188,7 +188,7 @@ fn reverted_halves_the_weight_and_leaves_a_resolve_revision() {
         .unwrap()
         .unwrap();
 
-    let m = resolve_memory(&store, &id, "reverted", Some("it broke CI"))
+    let m = resolve_memory(&store, &id, "reverted", Some("it broke CI"), None)
         .unwrap()
         .unwrap();
     assert_eq!(m.outcome.as_deref(), Some("reverted"));
@@ -217,8 +217,8 @@ fn done_leaves_the_weight_and_abandoned_demotes() {
     };
     let (w_done, w_dropped) = (w(&done), w(&dropped));
 
-    resolve_memory(&store, &done, "done", None).unwrap();
-    resolve_memory(&store, &dropped, "abandoned", None).unwrap();
+    resolve_memory(&store, &done, "done", None, None).unwrap();
+    resolve_memory(&store, &dropped, "abandoned", None, None).unwrap();
 
     assert_eq!(w(&done), w_done);
     assert!((w(&dropped) - w_dropped * 0.5).abs() < 1e-9);
@@ -237,7 +237,7 @@ fn carded_closes_a_decision_without_demoting_it() {
         .unwrap()
         .unwrap();
 
-    let m = resolve_memory(&store, &id, "carded", Some("Mill Board #61"))
+    let m = resolve_memory(&store, &id, "carded", Some("Mill Board #61"), None)
         .unwrap()
         .unwrap();
 
@@ -259,12 +259,12 @@ fn resolve_refuses_the_wrong_kind_or_outcome_and_misses_cleanly() {
         json!({"memory_type": "fact"}),
         json!({}),
     );
-    let err = resolve_memory(&store, &fact, "done", None).unwrap_err();
+    let err = resolve_memory(&store, &fact, "done", None, None).unwrap_err();
     assert!(invalid(err).contains("outcome"));
     let d = decision(&store, "d");
-    let err = resolve_memory(&store, &d, "maybe", None).unwrap_err();
+    let err = resolve_memory(&store, &d, "maybe", None, None).unwrap_err();
     assert!(invalid(err).contains("outcome"));
-    assert!(resolve_memory(&store, "mem_ghost", "done", None)
+    assert!(resolve_memory(&store, "mem_ghost", "done", None, None)
         .unwrap()
         .is_none());
 }
