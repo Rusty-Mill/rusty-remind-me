@@ -57,8 +57,11 @@ pub struct Status {
 /// [`crate::db::StoreError`] if the store cannot be read.
 pub fn of(dialogs: &dyn DialogStore) -> Result<Status> {
     let mut ends: Option<(Placed, Placed)> = None;
-    let mut unparsed_rows = 0;
+    let (mut total_rows, mut unparsed_rows) = (0, 0);
+    // One pass fills the count and both ends, so they describe the same rows
+    // even if a capture commits while this runs.
     dialogs.scan(&mut |r| {
+        total_rows += 1;
         let Some(at) = parse_rfc3339(&r.created_at) else {
             unparsed_rows += 1;
             return Ok(());
@@ -84,7 +87,7 @@ pub fn of(dialogs: &dyn DialogStore) -> Result<Status> {
     Ok(Status {
         newest,
         oldest,
-        total_rows: dialogs.count()?,
+        total_rows,
         unparsed_rows,
     })
 }
@@ -177,6 +180,40 @@ mod tests {
         ]);
         assert_eq!(s.newest.unwrap().id, "c");
         assert_eq!(s.oldest.unwrap().id, "a");
+    }
+
+    /// A store whose `count()` disagrees with its rows: the status must take
+    /// every figure from the one scan, never from a second read.
+    struct CountLies(SqliteDialogs);
+
+    impl DialogStore for CountLies {
+        fn append(&mut self, r: &DialogRecord) -> Result<crate::db::dialogs::Appended> {
+            self.0.append(r)
+        }
+        fn get(&self, id: &str) -> Result<Option<DialogRecord>> {
+            self.0.get(id)
+        }
+        fn for_capture(&self, c: &str) -> Result<Vec<DialogRecord>> {
+            self.0.for_capture(c)
+        }
+        fn count(&self) -> Result<u64> {
+            Ok(999)
+        }
+        fn scan(&self, v: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
+            self.0.scan(v)
+        }
+    }
+
+    #[test]
+    fn the_count_and_the_ends_come_from_one_scan() {
+        let mut dialogs = CountLies(SqliteDialogs::open_in_memory().unwrap());
+        dialogs
+            .append(&record("a", "cap", "2026-11-25T00:00:01Z", "a"))
+            .unwrap();
+        dialogs.append(&record("b", "cap", "nope", "b")).unwrap();
+        let s = of(&dialogs).unwrap();
+        assert_eq!((s.total_rows, s.unparsed_rows), (2, 1));
+        assert_eq!(s.newest.unwrap().id, "a");
     }
 
     #[test]
