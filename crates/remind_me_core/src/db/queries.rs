@@ -1027,6 +1027,14 @@ fn search_ranked(
     // `limit` applies after `apply_validity`, so a dropped or demoted row
     // gives its place to an eligible one, as in the ranked path.
     if phrases.is_empty() {
+        // A dated dialog listing is bounded to what the dialog store holds
+        // in the window (#1650, D172); `memories` stays the authority on
+        // what a caller may see, so every filter below still applies.
+        let in_store = if crate::dialog_listing::wants(input) {
+            crate::dialog_listing::ids(store, input, &deadline)?
+        } else {
+            None
+        };
         let mut dormant_excluded = 0;
         let listed = if input.window.is_unbounded() {
             Vec::new()
@@ -1040,6 +1048,7 @@ fn search_ranked(
                     ..filter.clone()
                 })?
                 .into_iter()
+                .filter(|m| in_store.as_ref().is_none_or(|ids| ids.contains(&m.id)))
                 .filter(|m| !skip(m))
                 .partition(|m| filter.vital_enough(m, now));
             dormant_excluded = dormant
