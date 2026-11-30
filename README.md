@@ -835,8 +835,12 @@ MIT License. See [LICENSE](LICENSE) for details.
 `rusty-remind-me export --template decisions --project <p> [--out <path>]`
 renders a project's decision memories as a markdown decisions log, deterministic
 so a regenerated file diffs cleanly. Add `--include-superseded` to keep replaced
-decisions, marked with what replaced them. Each row is dated by its event
-time (`metadata.occurred_at`) when it has one. With `--out <path> --check` it
+decisions, marked with what replaced them. Columns are D, Date, Decision,
+Rationale, Rejected, Tag, Status, Superseded by and Source; rows with a
+`D<n>` ref come first, by number, then the rest by date. Each row is dated by
+its event time (`metadata.occurred_at`) when it has one; an imported row with
+no logged day shows `—`. The Decision cell holds the whole decision on one
+line, so a generated file reads back through `decisions import` unchanged. With `--out <path> --check` it
 writes nothing and exits 1, printing `stale: <path>`, when the file differs
 from what it would render. `--check` needs the daemon already running and
 fails closed without one, so it never opens the store itself.
@@ -847,7 +851,11 @@ plans for bringing decisions onto one `memory_type` and importing repo
 decision logs. They write nothing to the store: they run only in a store
 daemon that is already running, and never start one or open the store
 themselves, since opening it runs housekeeping that writes. With no daemon
-they fail without reading or writing anything.
+they fail without reading or writing anything. The import reads a log's
+Rejected, Tag and Source columns too. A stored decision whose text and
+rationale match but which lacks one of those keys is planned as `fill`:
+`--apply` adds only the missing keys, with a revision, and never replaces a
+value already stored (one stored differently is `changed`, for a person).
 
 `rusty-remind-me decisions normalize --apply [--project <p>] [--fold FROM=TO]...`
 carries out the plan, re-planned at that moment rather than trusting an earlier

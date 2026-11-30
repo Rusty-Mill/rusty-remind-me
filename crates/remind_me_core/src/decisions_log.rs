@@ -10,18 +10,19 @@
 //! written and never generated; date the event time `metadata.occurred_at`
 //! (a span's `from`), else `valid_from`, else `metadata.date` when it is a
 //! `YYYY-MM-DD` day (an imported log entry's Date, #1564), else
-//! `created_at`; title
-//! `metadata.title`, else the first line of `content`; status `outcome`, else
-//! `superseded` when superseded, else `open`.
+//! `created_at`, except that an imported entry with none of the first
+//! three shows `—` rather than its import day (D182); decision the whole
+//! `content` on one line, never cut and never replaced by `metadata.title` (D185),
+//! so the file reads back as it was stored (D184); rejected
+//! `metadata.rejected`; tag `metadata.tag` as `[stated]`/`[default]`;
+//! status `outcome`, else `superseded` when superseded, else `open`; source
+//! `metadata.source`, then the memory id and capture.
 
 use crate::db::memories::Memories;
 use crate::db::Store;
 use crate::kinds::OccurredAt;
 use crate::models::Memory;
 use chrono::{DateTime, Utc};
-
-/// Longest title taken from `content`, in characters.
-const TITLE_MAX_CHARS: usize = 100;
 
 /// Placeholder for an empty cell.
 const NONE: &str = "—";
@@ -56,8 +57,9 @@ pub fn export(store: &Store<'_>, query: &DecisionsQuery) -> crate::db::Result<De
     })
 }
 
-/// The decisions `query` takes from `memories`, in log order: by date, then
-/// `created_at`, then id. Sensitive memories never reach a file.
+/// The decisions `query` takes from `memories`, in log order (D182): rows
+/// whose ref is `D<n>` by n, then the rest by date, `created_at` and id.
+/// Sensitive memories never reach a file.
 pub fn select<'m>(memories: &'m [Memory], query: &DecisionsQuery) -> Vec<&'m Memory> {
     let mut picked: Vec<&Memory> = memories
         .iter()
@@ -70,8 +72,31 @@ pub fn select<'m>(memories: &'m [Memory], query: &DecisionsQuery) -> Vec<&'m Mem
                 .is_some_and(|p| p.trim().eq_ignore_ascii_case(query.project.trim()))
         })
         .collect();
-    picked.sort_by(|a, b| (date(a), &a.created_at, &a.id).cmp(&(date(b), &b.created_at, &b.id)));
+    picked.sort_by_cached_key(|m| order_key(m));
     picked
+}
+
+/// Where a decision sorts: numbered refs first, by number and suffix, then
+/// unnumbered rows by day, `created_at` and id, so the order is total.
+fn order_key(memory: &Memory) -> (bool, Option<(u32, String)>, String, String, String) {
+    let number = metadata_str(memory, "decision_ref").and_then(ref_number);
+    let day = event_day(memory).unwrap_or_else(|| day(&memory.created_at));
+    (
+        number.is_none(),
+        number,
+        day,
+        memory.created_at.clone(),
+        memory.id.clone(),
+    )
+}
+
+/// The number and any suffix of a `D<n>` ref (`D93b` is `(93, "b")`);
+/// `None` for any other ref.
+fn ref_number(reference: &str) -> Option<(u32, String)> {
+    let rest = reference.strip_prefix('D')?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let number = rest[..digits].parse().ok()?;
+    Some((number, rest[digits..].to_string()))
 }
 
 /// Render `decisions` (already in log order) as the project's log.
@@ -83,8 +108,10 @@ pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
         out.push_str("_No decisions recorded._\n");
         return out;
     }
-    out.push_str("| D | Date | Decision | Rationale | Status | Superseded by | Source |\n");
-    out.push_str("|---|---|---|---|---|---|---|\n");
+    out.push_str(
+        "| D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n",
+    );
+    out.push_str("|---|---|---|---|---|---|---|---|---|\n");
     for memory in decisions {
         out.push_str(&row(memory, decisions));
     }
@@ -164,13 +191,15 @@ fn code_span(text: &str) -> String {
 }
 
 fn row(memory: &Memory, all: &[&Memory]) -> String {
-    let rationale = metadata_str(memory, "rationale").unwrap_or(NONE);
+    let text = |key: &str| cell(metadata_str(memory, key).unwrap_or(NONE));
     format!(
-        "| {} | {} | {} | {} | {} | {} | {} |\n",
-        cell(metadata_str(memory, "decision_ref").unwrap_or(NONE)),
-        cell(&date(memory)),
-        cell(&title(memory)),
-        cell(rationale),
+        "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        text("decision_ref"),
+        cell(event_day(memory).as_deref().unwrap_or(NONE)),
+        cell(title(memory)),
+        text("rationale"),
+        text("rejected"),
+        tag(memory),
         cell(status(memory)),
         superseded_by(memory, all),
         source(memory),
@@ -181,17 +210,33 @@ fn row(memory: &Memory, all: &[&Memory]) -> String {
 /// `metadata.occurred_at` (a span's `from`; a malformed value reads as
 /// absent), else `valid_from`, else `metadata.date` when it is a calendar
 /// day, else `created_at`. An imported entry keeps the day its source log
-/// gave it, not the day it was imported.
-fn date(memory: &Memory) -> String {
+/// gave it, not the day it was imported: with none, it has no day (D182).
+fn event_day(memory: &Memory) -> Option<String> {
     if let Some(occurred) = OccurredAt::of(&memory.metadata) {
-        return occurred.earliest().format("%Y-%m-%d").to_string();
+        return Some(occurred.earliest().format("%Y-%m-%d").to_string());
     }
     if let Some(valid_from) = memory.valid_from.as_deref() {
-        return day(valid_from);
+        return Some(day(valid_from));
     }
-    match metadata_str(memory, "date").filter(|d| is_day(d)) {
-        Some(logged) => logged.to_string(),
-        None => day(&memory.created_at),
+    if let Some(logged) = metadata_str(memory, "date").filter(|d| is_day(d)) {
+        return Some(logged.to_string());
+    }
+    match memory.metadata.get("imported") {
+        Some(serde_json::Value::Null) | None => Some(day(&memory.created_at)),
+        Some(_) => None,
+    }
+}
+
+/// `metadata.tag` as `[stated]` or `[default]`, brackets added when the
+/// stored tag has none.
+fn tag(memory: &Memory) -> String {
+    let Some(tag) = metadata_str(memory, "tag") else {
+        return NONE.to_string();
+    };
+    let bare = tag.trim_start_matches('[').trim_end_matches(']').trim();
+    match bare.is_empty() {
+        true => NONE.to_string(),
+        false => cell(&format!("[{bare}]")),
     }
 }
 
@@ -209,23 +254,10 @@ fn day(raw: &str) -> String {
     }
 }
 
-fn title(memory: &Memory) -> String {
-    if let Some(title) = metadata_str(memory, "title") {
-        return title.to_string();
-    }
-    let first = memory.content.lines().next().unwrap_or("").trim();
-    truncate_on_word(first, TITLE_MAX_CHARS)
-}
-
-/// `text` cut to at most `max` characters, at the last space when there is
-/// one, with an ellipsis when anything was cut.
-fn truncate_on_word(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(max).collect();
-    let kept = cut.rfind(' ').map_or(cut.as_str(), |i| &cut[..i]);
-    format!("{}…", kept.trim_end())
+/// What the row decides: all of `content`, the statement the import
+/// compares (D184, D185), never a display title; [`cell`] folds it onto one line.
+fn title(memory: &Memory) -> &str {
+    &memory.content
 }
 
 fn status(memory: &Memory) -> &str {
@@ -251,14 +283,19 @@ fn superseded_by(memory: &Memory, all: &[&Memory]) -> String {
     }
 }
 
+/// `metadata.source` as written, then the memory id and its capture.
 fn source(memory: &Memory) -> String {
     let capture = memory
         .source_capture_id
         .as_deref()
         .or(memory.capture_id.as_deref());
-    match capture {
+    let ids = match capture {
         Some(c) => format!("{} · capture {}", code(&memory.id), code(c)),
         None => code(&memory.id),
+    };
+    match metadata_str(memory, "source") {
+        Some(written) => format!("{} · {ids}", cell(written)),
+        None => ids,
     }
 }
 
@@ -337,6 +374,16 @@ mod tests {
     }
 
     #[test]
+    fn d_refs_sort_by_number_and_suffix() {
+        assert_eq!(ref_number("D7"), Some((7, String::new())));
+        assert_eq!(ref_number("D93b"), Some((93, "b".into())));
+        assert!(ref_number("D2") < ref_number("D10"));
+        for other in ["D", "Dx1", "entry-rule", "gui-design D93", "d7"] {
+            assert_eq!(ref_number(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn cell_folds_newlines_and_escapes_pipes() {
         assert_eq!(cell("a |\n b\r\nc"), "a \\| b c");
     }
@@ -345,13 +392,6 @@ mod tests {
     fn code_spans_survive_hostile_ids() {
         assert_eq!(code("mem_1"), "`mem_1`");
         assert_eq!(code("a`b|c\nd"), "`ab\\|c d`");
-    }
-
-    #[test]
-    fn truncate_keeps_short_text_and_cuts_long_text_on_a_word() {
-        assert_eq!(truncate_on_word("short", 10), "short");
-        assert_eq!(truncate_on_word("alpha beta gamma", 12), "alpha beta…");
-        assert_eq!(truncate_on_word("abcdefghijkl", 5), "abcde…");
     }
 
     #[test]

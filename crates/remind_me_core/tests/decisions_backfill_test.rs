@@ -102,7 +102,7 @@ fn import_sorts_entries_into_buckets_and_states_links() {
             "m-d2",
             "mill",
             "mill D2: keep | pipes",
-            json!({"decision_ref": "D2", "rationale": "Escaped."}),
+            json!({"decision_ref": "D2", "rationale": "Escaped.", "tag": "[default]"}),
         ),
         decision(
             "m-d3",
@@ -1558,7 +1558,7 @@ fn an_imported_entry_exports_with_its_logged_date() {
 }
 
 #[test]
-fn imported_entries_export_in_logged_date_order() {
+fn imported_entries_export_in_d_number_order_whatever_their_dates() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let log = parse_log(
@@ -1568,23 +1568,19 @@ fn imported_entries_export_in_logged_date_order() {
     assert_eq!(
         exported_dates(&store),
         [
-            ("D2".into(), "2026-09-02".into()),
-            ("D1".into(), "2026-10-21".into())
+            ("D1".into(), "2026-10-21".into()),
+            ("D2".into(), "2026-09-02".into())
         ]
     );
 }
 
 #[test]
-fn an_undated_import_exports_its_created_day() {
+fn an_undated_import_exports_no_day_not_its_import_day() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let log = parse_log("| # | Decision | Why |\n|---|---|---|\n| D1 | Build fresh | Gap |\n");
-    let applied = apply_import(&store, &log, "rusty-remind-me", "d.md").unwrap();
-    let created = added_memory(&store, &applied, "D1").created_at;
-    assert_eq!(
-        exported_dates(&store),
-        [("D1".into(), created[..10].to_string())]
-    );
+    apply_import(&store, &log, "rusty-remind-me", "d.md").unwrap();
+    assert_eq!(exported_dates(&store), [("D1".into(), "—".into())]);
 }
 
 #[test]
@@ -2128,4 +2124,240 @@ fn apply_writes_the_logged_day_as_event_time() {
         got("D2").metadata.get("occurred_at").is_none(),
         "no Date, no event time"
     );
+}
+
+// -- D183: Rejected and Source columns, and the fill bucket -------------------
+
+/// The same decision logged first without, then with, its pack columns.
+const BARE: &str =
+    "| # | Date | Decision | Why |\n|---|---|---|---|\n| D1 | 2026-10-21 | Build fresh | Gap |\n";
+const FULL: &str = "| # | Date | Decision | Why | Rejected | Tag | Source |\n|---|---|---|---|---|---|---|\n| D1 | 2026-10-21 | Build fresh | Gap | Patch it | [stated] | Nano, thread 7: \"build it\" |\n";
+
+fn the_memory(store: &remind_me_core::db::Store<'_>) -> Memory {
+    let live = Memories::new(store).live_of_type("decision").unwrap();
+    assert_eq!(live.len(), 1, "one decision, never a copy");
+    live.into_iter().next().unwrap()
+}
+
+#[test]
+fn rejected_and_source_cells_are_read_and_a_dash_is_absent() {
+    let log = parse_log(&format!(
+        "{FULL}| D2 | 2026-10-22 | Other | Why | — | [default] | - |\n"
+    ));
+    let [full, dashed] = &log.entries[..] else {
+        panic!("{:?}", log.entries)
+    };
+    assert_eq!(full.rejected.as_deref(), Some("Patch it"));
+    assert_eq!(full.source.as_deref(), Some("Nano, thread 7: \"build it\""));
+    assert_eq!(
+        (dashed.rejected.as_deref(), dashed.source.as_deref()),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_new_entry_stores_its_rejected_options_and_source() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    apply_import(&store, &parse_log(FULL), "rusty-remind-me", "d.md").unwrap();
+    let metadata = the_memory(&store).metadata;
+    assert_eq!(metadata["rejected"], "Patch it");
+    assert_eq!(metadata["source"], "Nano, thread 7: \"build it\"");
+    assert_eq!(metadata["tag"], "[stated]");
+}
+
+#[test]
+fn missing_metadata_is_planned_as_fill_and_added_without_touching_the_text() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    apply_import(&store, &parse_log(BARE), "rusty-remind-me", "d.md").unwrap();
+    let before = the_memory(&store);
+
+    let applied = apply_import(&store, &parse_log(FULL), "rusty-remind-me", "d.md").unwrap();
+    let [row] = &applied.plan.fill[..] else {
+        panic!("{:?}", applied.plan)
+    };
+    assert_eq!(row.fill, ["tag", "rejected", "source"]);
+    assert!(applied.plan.new.is_empty() && applied.plan.changed.is_empty());
+    assert_eq!(applied.filled.len(), 1, "{applied:?}");
+    assert!(applied.added.is_empty());
+
+    let after = the_memory(&store);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.content, before.content);
+    assert_eq!(after.metadata["rationale"], before.metadata["rationale"]);
+    assert_eq!(after.metadata["imported"], before.metadata["imported"]);
+    assert_eq!(after.metadata["rejected"], "Patch it");
+    assert_eq!(after.metadata["tag"], "[stated]");
+
+    let again = plan_import(&parse_log(FULL), "rusty-remind-me", "d.md", &[after]);
+    assert_eq!(again.unchanged.len(), 1, "a second run has nothing to fill");
+    assert!(again.fill.is_empty());
+}
+
+#[test]
+fn a_key_stored_differently_is_changed_and_never_written_over() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let other_tag = BARE
+        .replace("| Why |", "| Why | Tag |")
+        .replace("|---|---|---|---|", "|---|---|---|---|---|")
+        .replace("| Gap |", "| Gap | [default] |");
+    apply_import(&store, &parse_log(&other_tag), "rusty-remind-me", "d.md").unwrap();
+
+    let applied = apply_import(&store, &parse_log(FULL), "rusty-remind-me", "d.md").unwrap();
+    let [row] = &applied.plan.changed[..] else {
+        panic!("{:?}", applied.plan)
+    };
+    assert_eq!(row.note, "same text; tag differs");
+    assert!(applied.plan.fill.is_empty() && applied.filled.is_empty());
+    let metadata = the_memory(&store).metadata;
+    assert_eq!(metadata["tag"], "[default]", "the stored tag stands");
+    assert!(
+        metadata.get("rejected").is_none(),
+        "nothing filled beside it"
+    );
+}
+
+#[test]
+fn the_dry_run_report_lists_fill_rows_and_their_keys() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    apply_import(&store, &parse_log(BARE), "rusty-remind-me", "d.md").unwrap();
+    let live = Memories::new(&store).live_of_type("decision").unwrap();
+    let plan = plan_import(&parse_log(FULL), "rusty-remind-me", "d.md", &live);
+    let report = render_import(&plan);
+    assert!(report.contains("fill 1,"), "{report}");
+    assert!(report.contains("## Fill"), "{report}");
+    assert!(report.contains("Fills: tag, rejected, source"), "{report}");
+}
+
+// -- export → plan round trip (review on #461) --------------------------------
+
+#[test]
+fn an_exported_log_plans_back_as_unchanged() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let rows = [
+        // A stored source, a bracketed tag, rejected options and a capture.
+        (
+            "m-1",
+            "One memory for every agent",
+            json!({"decision_ref": "D1", "rationale": "The purpose", "tag": "[stated]",
+                   "rejected": "Per-client stores", "source": "Nano, thread: \"yes\" · `src`"}),
+            Some("cap-1"),
+        ),
+        // No source, a bare tag the log brackets, imported with no day.
+        (
+            "m-2",
+            "Keep the store small",
+            json!({"decision_ref": "D2", "rationale": "Disk", "tag": "default",
+                   "imported": {"source": "DECISIONS.md", "line": 4}}),
+            None,
+        ),
+        // A short display title beside a distinct, full decision body.
+        (
+            "m-3",
+            "Every row keeps its whole statement, so the file reads back unchanged",
+            json!({"decision_ref": "D3", "rationale": "Round trip", "title": "Whole rows"}),
+            None,
+        ),
+        // No source, tag or rejected at all; long, multi-line text with a
+        // pipe, which the log shows whole on one line.
+        (
+            "m-10",
+            "Tenth: a decision long enough to pass the hundred characters an old title cut \
+             would keep,\nwith | a pipe and a second line that must survive the trip",
+            json!({"decision_ref": "D10", "rationale": "why"}),
+            None,
+        ),
+    ];
+    for (id, content, metadata, capture) in rows {
+        let mut row = decision(id, "rusty-remind-me", content, metadata);
+        row.capture_id = capture.map(Into::into);
+        memories.insert(&row).unwrap();
+    }
+    let log = export(
+        &store,
+        &DecisionsQuery {
+            project: "rusty-remind-me".into(),
+            include_superseded: false,
+        },
+    )
+    .unwrap();
+    let parsed = parse_log(&log.markdown);
+    let by_ref = |r: &str| parsed.entries.iter().find(|e| e.decision_ref == r).unwrap();
+    assert_eq!(
+        by_ref("D1").source.as_deref(),
+        Some("Nano, thread: \"yes\" · `src`")
+    );
+    assert_eq!(by_ref("D2").source, None, "the ids alone are not a source");
+    assert_eq!(by_ref("D2").date, None, "a dash is no day");
+    assert_eq!(by_ref("D10").tag, None);
+    assert_eq!(
+        by_ref("D3").title,
+        "Every row keeps its whole statement, so the file reads back unchanged",
+        "the statement, not the display title"
+    );
+
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parsed, "rusty-remind-me", "DECISIONS.md", &live);
+    let refs = |rows: &[remind_me_core::decisions_backfill::ImportRow]| {
+        rows.iter()
+            .map(|r| r.decision_ref.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        refs(&plan.unchanged),
+        ["D1", "D2", "D3", "D10"],
+        "{}",
+        render_import(&plan)
+    );
+    assert!(plan.fill.is_empty() && plan.changed.is_empty() && plan.new.is_empty());
+    assert!(parsed.unparsed.is_empty(), "{:?}", parsed.unparsed);
+}
+
+#[test]
+fn tags_compare_without_brackets_or_case() {
+    let memories = stored(vec![decision(
+        "m-1",
+        "mill",
+        "Build fresh",
+        json!({"decision_ref": "D1", "rationale": "Gap", "tag": "Stated"}),
+    )]);
+    let log = parse_log(
+        "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D1 | Build fresh | Gap | [stated] |\n",
+    );
+    let plan = plan_import(&log, "mill", "d.md", &memories);
+    assert_eq!(plan.unchanged.len(), 1, "{}", render_import(&plan));
+}
+
+#[test]
+fn an_edited_statement_still_plans_as_changed_after_a_round_trip() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    memories
+        .insert(&decision(
+            "m-1",
+            "rusty-remind-me",
+            "Keep the store small",
+            json!({"decision_ref": "D1", "rationale": "Disk", "title": "Small store"}),
+        ))
+        .unwrap();
+    let query = DecisionsQuery {
+        project: "rusty-remind-me".into(),
+        include_superseded: false,
+    };
+    let edited = export(&store, &query)
+        .unwrap()
+        .markdown
+        .replace("Keep the store small", "Keep the store tiny");
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parse_log(&edited), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.changed.len(), 1, "{}", render_import(&plan));
+    assert_eq!(plan.changed[0].note, "decision text differs");
 }

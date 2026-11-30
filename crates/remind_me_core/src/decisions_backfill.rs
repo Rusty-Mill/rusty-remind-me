@@ -6,11 +6,13 @@
 //!   `memory_type: decision`, or gain a `metadata.decision_ref`, and which
 //!   cannot without a person (no rationale, a project conflict).
 //! - [`plan_import`]: which entries of a repo `DECISIONS.md` are new, already
-//!   in the store, or changed, plus supersedes links the file states outright.
+//!   in the store, missing metadata the file gives (`fill`, D183), or
+//!   changed, plus supersedes links the file states outright.
 //!
-//! One writer, [`apply_normalize_with`], carries out the plan's proposals:
+//! [`apply_normalize_with`] carries out the normalise plan's proposals:
 //! `respell` (an explicit project fold, D71), then `retype` (D72), then
-//! `add_ref`. Every other bucket still needs a person.
+//! `add_ref`. [`apply_import`] adds `new` entries, fills missing metadata
+//! and makes the links. Every other bucket still needs a person.
 //!
 //! Anything ambiguous is reported, never guessed (D32 to D34). Plans are
 //! deterministic: same input, same report (D35).
@@ -729,6 +731,12 @@ pub struct LogEntry {
     pub rationale: Option<String>,
     pub date: Option<String>,
     pub tag: Option<String>,
+    /// The Rejected cell: the options turned down (D183).
+    #[serde(default)]
+    pub rejected: Option<String>,
+    /// The Source cell: where the decision was said (D183).
+    #[serde(default)]
+    pub source: Option<String>,
     /// 1-based line of the row or heading.
     pub line: usize,
     /// Struck through (`~~...~~`): kept for the report, never imported live.
@@ -1023,6 +1031,11 @@ struct Columns {
     why: Option<usize>,
     date: Option<usize>,
     tag: Option<usize>,
+    rejected: Option<usize>,
+    source: Option<usize>,
+    /// A table the decisions log rendered (it has a `Superseded by`
+    /// column): its Source cells end in the row's ids, not the source.
+    exported: bool,
 }
 
 fn columns(header: &[String]) -> Columns {
@@ -1035,6 +1048,12 @@ fn columns(header: &[String]) -> Columns {
             "why" | "rationale" | "reason" => &mut cols.why,
             "date" => &mut cols.date,
             "tag" | "tier" => &mut cols.tag,
+            "rejected" => &mut cols.rejected,
+            "source" => &mut cols.source,
+            "superseded by" => {
+                cols.exported = true;
+                continue;
+            }
             _ => continue,
         };
         slot.get_or_insert(i);
@@ -1114,7 +1133,7 @@ fn read_row(
         let (date, _) = at(cols.date).filter(|(d, _)| is_date(d))?;
         Some((format!("{prefix}-{date}"), false))
     };
-    let reference = at(cols.reference).filter(|(r, _)| !r.is_empty());
+    let reference = at(cols.reference).filter(|(r, _)| !r.is_empty() && !is_placeholder(r));
     let from_date = reference.is_none();
     let Some((reference, ref_struck)) = reference.or_else(generated) else {
         log.unparsed.push(unparsed("no ref column"));
@@ -1133,7 +1152,15 @@ fn read_row(
         log.rejected_refs.push(rejected(reference));
         return;
     };
-    let some = |c: Option<usize>| at(c).map(|(t, _)| t).filter(|t| !t.is_empty());
+    let some = |c: Option<usize>| {
+        at(c)
+            .map(|(t, _)| t)
+            .filter(|t| !t.is_empty() && !is_placeholder(t))
+    };
+    let source = match cols.exported {
+        true => some(cols.source).and_then(|s| written_source(&s)),
+        false => some(cols.source),
+    };
     let date = some(cols.date);
     if date.as_deref().is_some_and(|d| !is_date(d)) {
         log.unparsed.push(unparsed("date is not a YYYY-MM-DD day"));
@@ -1146,10 +1173,47 @@ fn read_row(
         rationale: some(cols.why),
         date,
         tag: some(cols.tag),
+        rejected: some(cols.rejected),
+        source,
         line,
         struck: ref_struck || title_struck,
         decision: None,
     });
+}
+
+/// A cell that says only "nothing here": `—` or `-`.
+fn is_placeholder(text: &str) -> bool {
+    matches!(text, "—" | "-")
+}
+
+/// The source written in an exported Source cell: the cell less the
+/// `` `<id>` `` and `` · capture `<id>` `` the log appends, or `None` when
+/// only those are there.
+fn written_source(cell: &str) -> Option<String> {
+    let mut rest = cell.trim();
+    if let Some(at) = rest.rfind(" · capture `").filter(|_| rest.ends_with('`')) {
+        rest = &rest[..at];
+    }
+    if !rest.ends_with('`') {
+        return Some(rest.to_string());
+    }
+    let open = rest[..rest.len() - 1].rfind('`')?;
+    let written = rest[..open].trim_end().strip_suffix('·').map(str::trim_end);
+    match (open, written) {
+        (0, _) => None,
+        (_, Some(written)) if !written.is_empty() => Some(written.to_string()),
+        _ => Some(rest.to_string()),
+    }
+}
+
+/// A tag as compared: brackets and case dropped, so `stated`, `[stated]`
+/// and `[Stated]` are one tag.
+fn bare_tag(tag: &str) -> String {
+    tag.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// `## D<n>. Title` (or `###`) sections, with the `**Decision.**` and
@@ -1238,6 +1302,8 @@ fn section_heading(line: &str, number: usize) -> Option<LogEntry> {
         rationale: None,
         date: None,
         tag: None,
+        rejected: None,
+        source: None,
         line: number,
         struck,
         decision: None,
@@ -1261,6 +1327,13 @@ pub struct ImportRow {
     pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// A `fill` row's metadata keys the store lacks and the file supplies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fill: Vec<String>,
     /// The matching memory, when the store already holds this ref.
     pub memory_id: Option<String>,
     /// A changed row's stored content and rationale, to set beside the file's.
@@ -1289,6 +1362,9 @@ impl ImportRow {
             rationale: entry.rationale.clone(),
             date: entry.date.clone(),
             tag: entry.tag.clone(),
+            rejected: entry.rejected.clone(),
+            source: entry.source.clone(),
+            fill: Vec::new(),
             memory_id,
             stored: None,
             stored_rationale: None,
@@ -1312,7 +1388,12 @@ pub struct ImportPlan {
     pub source: String,
     pub new: Vec<ImportRow>,
     pub unchanged: Vec<ImportRow>,
-    /// The store holds the ref with different text.
+    /// Same text and rationale, but the store lacks metadata the file has
+    /// (tag, rejected, source): `--apply` adds only those keys (D183).
+    #[serde(default)]
+    pub fill: Vec<ImportRow>,
+    /// The store holds the ref with different text, or a metadata key the
+    /// file gives differently.
     pub changed: Vec<ImportRow>,
     /// New, but with no rationale in the file.
     pub needs_rationale: Vec<ImportRow>,
@@ -1420,9 +1501,19 @@ fn place(
             .push(row(None, "no rationale column or Why")),
         [] => plan.new.push(row(None, "not in the store")),
         [one] => match difference(one, entry) {
-            None => plan
-                .unchanged
-                .push(row(Some(one.id.clone()), "same ref, text and rationale")),
+            None => match metadata_gap(one, entry) {
+                Gap::None => plan
+                    .unchanged
+                    .push(row(Some(one.id.clone()), "same ref, text and rationale")),
+                Gap::Differs(key) => plan.changed.push(row(
+                    Some(one.id.clone()),
+                    &format!("same text; {key} differs"),
+                )),
+                Gap::Missing(keys) => plan.fill.push(ImportRow {
+                    fill: keys,
+                    ..row(Some(one.id.clone()), "same text; the store lacks metadata")
+                }),
+            },
             Some(what) => plan.changed.push(ImportRow {
                 stored: Some(one.content.clone()),
                 stored_rationale: metadata_rationale(one).map(str::to_string),
@@ -1462,6 +1553,59 @@ fn difference(memory: &Memory, entry: &LogEntry) -> Option<&'static str> {
         (a, b) if a == b => None,
         (None, Some(_)) => Some("same text; the store has no rationale"),
         _ => Some("same text, different rationale"),
+    }
+}
+
+/// How a stored decision's metadata stands against the file's (D183).
+#[derive(Debug, PartialEq, Eq)]
+enum Gap {
+    /// Every key the file gives is stored with the same value.
+    None,
+    /// A key is stored with another value: left for a person.
+    Differs(&'static str),
+    /// These keys are absent from the store and the file gives them.
+    Missing(Vec<String>),
+}
+
+/// The metadata a file row gives beside its text, filled when missing.
+fn file_metadata(entry: &LogEntry) -> [(&'static str, Option<&str>); 3] {
+    [
+        ("tag", entry.tag.as_deref()),
+        ("rejected", entry.rejected.as_deref()),
+        ("source", entry.source.as_deref()),
+    ]
+}
+
+/// Compare `memory`'s metadata with what `entry` gives, trimmed, and tags
+/// by [`bare_tag`]. A key
+/// stored as null or blank is missing; one stored as anything but a string
+/// differs, so it is never written over.
+fn metadata_gap(memory: &Memory, entry: &LogEntry) -> Gap {
+    let mut missing = Vec::new();
+    for (key, file) in file_metadata(entry) {
+        let Some(file) = file.map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let stored = match memory.metadata.get(key) {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => match value.as_str() {
+                Some(text) => Some(text.trim()).filter(|t| !t.is_empty()),
+                None => return Gap::Differs(key),
+            },
+        };
+        let same = |stored: &str| match key {
+            "tag" => bare_tag(stored) == bare_tag(file),
+            _ => stored == file,
+        };
+        match stored {
+            None => missing.push(key.to_string()),
+            Some(stored) if same(stored) => {}
+            Some(_) => return Gap::Differs(key),
+        }
+    }
+    match missing.is_empty() {
+        true => Gap::None,
+        false => Gap::Missing(missing),
     }
 }
 
@@ -1729,6 +1873,9 @@ fn ambiguous_row(entry: &LogEntry, note: &str) -> ImportRow {
 pub struct ImportApplied {
     /// `new` rows now in the store, each with its `memory_id`.
     pub added: Vec<ImportRow>,
+    /// `fill` rows whose missing metadata keys are now stored.
+    #[serde(default)]
+    pub filled: Vec<ImportRow>,
     /// Supersedes links carried out: the older decision now points at the
     /// newer one.
     pub linked: Vec<SupersedesRow>,
@@ -1745,11 +1892,13 @@ pub struct ImportApplied {
 }
 
 /// Plan `log` against the store, then add every `new` entry as a decision
-/// of `project` and carry out the supersedes links the file states. Nothing
-/// else is written: `changed`, `needs_rationale`, `conflicts` and
-/// `ambiguous` rows stay for a person (a row with any ambiguous link
-/// wording is not written, even with a plain link beside it), and a stored
-/// decision is never overwritten (D30). A second run finds every entry
+/// of `project`, add each `fill` row's missing metadata keys (D183), and
+/// carry out the supersedes links the file states. Nothing else is written:
+/// `changed`, `needs_rationale`, `conflicts` and `ambiguous` rows stay for
+/// a person (a row with any ambiguous link wording is not written, even
+/// with a plain link beside it). Text, rationale and metadata already
+/// stored are never overwritten (D30); `fill` adds missing keys only, with
+/// a revision and no review (D74). A second run finds every entry
 /// unchanged.
 ///
 /// Rows go in supersession order: an entry that supersedes another entry of
@@ -1828,33 +1977,61 @@ fn apply_plan(
             .iter()
             .map(|e| (e.decision_ref.as_str(), e))
             .collect(),
+        // A fill row joins only once its fill is written: one skipped or
+        // failed may no longer match the file.
         retirable: plan
             .unchanged
             .iter()
             .map(|r| r.decision_ref.clone())
             .collect(),
     };
+    // The refusals come before any write: a row with ambiguous link
+    // wording is never written, fill included, and a cycle writes nothing.
     let ambiguous: HashSet<&str> = plan
         .ambiguous
         .iter()
         .map(|r| r.decision_ref.as_str())
         .collect();
-    let rows: Vec<&ImportRow> = plan
-        .new
-        .iter()
-        .filter(|r| !ambiguous.contains(r.decision_ref.as_str()))
-        .collect();
-    let Some(order) = supersession_order(&rows, &plan.supersedes) else {
-        applied.skipped = rows
+    let clear = |r: &&ImportRow| !ambiguous.contains(r.decision_ref.as_str());
+    let rows: Vec<&ImportRow> = plan.new.iter().filter(clear).collect();
+    let fills: Vec<&ImportRow> = plan.fill.iter().filter(clear).collect();
+    let held = |r: &ImportRow, note: &str| ImportRow {
+        note: note.into(),
+        ..r.clone()
+    };
+    applied.skipped.extend(
+        plan.fill
             .iter()
-            .map(|r| ImportRow {
-                note: "supersedes links form a cycle: nothing written".into(),
-                ..(*r).clone()
-            })
-            .collect();
+            .filter(|r| !clear(r))
+            .map(|r| held(r, "ambiguous link wording: not filled")),
+    );
+    // The cycle check spans the fills as well: a fill and a new row that
+    // supersede each other refuse the import like two new rows. Inserts
+    // still go in the new rows' own order.
+    let writable: Vec<&ImportRow> = rows.iter().chain(&fills).copied().collect();
+    let acyclic = supersession_order(&writable, &plan.supersedes).is_some();
+    let Some(order) = supersession_order(&rows, &plan.supersedes).filter(|_| acyclic) else {
+        let cycle = "supersedes links form a cycle: nothing written";
+        applied
+            .skipped
+            .extend(rows.iter().chain(&fills).map(|r| held(r, cycle)));
         applied.plan = plan;
         return applied;
     };
+    for row in fills {
+        let Some(entry) = batch.entries.get(row.decision_ref.as_str()) else {
+            applied.skipped.push(held(row, "no longer in the file"));
+            continue;
+        };
+        match store.transaction(|page| write_fill(page, batch.project, entry, row)) {
+            Ok(None) => {
+                batch.retirable.insert(row.decision_ref.clone());
+                applied.filled.push(row.clone());
+            }
+            Ok(Some(why)) => applied.skipped.push(held(row, &why)),
+            Err(e) => applied.failed.push(held(row, &e.to_string())),
+        }
+    }
     for row in order {
         let links = links_of(&plan.supersedes, &row.decision_ref);
         let confirms: Vec<String> = links_of(&plan.confirms, &row.decision_ref)
@@ -1891,6 +2068,87 @@ fn apply_plan(
     }
     applied.plan = plan;
     applied
+}
+
+/// Add a `fill` row's missing keys to its memory, inside the row's
+/// transaction: re-read it, check that it is still the decision the plan
+/// matched (type, project and ref), that its text and rationale still
+/// match and that it still lacks exactly those keys, merge, then record the
+/// replaced values as a revision (written last, as [`write_normalized`]
+/// does). `Some` is the reason a row was skipped.
+fn write_fill(
+    store: &Store<'_>,
+    project: &str,
+    entry: &LogEntry,
+    row: &ImportRow,
+) -> crate::db::Result<Option<String>> {
+    let Some(id) = row.memory_id.as_deref() else {
+        return Ok(Some("no memory to fill".into()));
+    };
+    let Some(current) = queries::get_memory_by_id(store, id)? else {
+        return Ok(Some("no longer live".into()));
+    };
+    if let Err(refused) = crate::project::refuse_claim_edit(&current) {
+        return Ok(Some(refused.to_string()));
+    }
+    if let Some(moved) = moved_since_planning(&current, project, &row.decision_ref) {
+        return Ok(Some(moved));
+    }
+    if difference(&current, entry).is_some() {
+        return Ok(Some("text or rationale changed since planning".into()));
+    }
+    if metadata_gap(&current, entry) != Gap::Missing(row.fill.clone()) {
+        return Ok(Some("metadata changed since planning".into()));
+    }
+    let serde_json::Value::Object(mut metadata) = current.metadata.clone() else {
+        return Ok(Some(
+            "metadata is not an object, so there is nothing to merge into".into(),
+        ));
+    };
+    for (key, value) in file_metadata(entry) {
+        if let Some(value) = value.filter(|_| row.fill.iter().any(|k| k == key)) {
+            metadata.insert(key.into(), value.trim().into());
+        }
+    }
+    let metadata = serde_json::Value::Object(metadata);
+    StructuredFields::default()
+        .validate(&metadata, current.memory_type.as_deref())
+        .map_err(|e| StoreError::Invalid(e.to_string()))?;
+    let edit = MemoryEdit {
+        metadata: Some(metadata),
+        ..MemoryEdit::at(chrono::Utc::now().to_rfc3339())
+    };
+    let before = Revisions::new(store)
+        .current(&current.id)?
+        .ok_or(StoreError::NotFound)?;
+    Memories::new(store).apply_edit(&current.id, &edit)?;
+    record_revision(store, &current.id, &before)?;
+    crate::events::emit(
+        crate::events::Event::Updated,
+        &current.id,
+        &current.category,
+    );
+    Ok(None)
+}
+
+/// Why `memory` is no longer the decision [`plan_import`] matched to
+/// `reference` in `project`, or `None` when it still is.
+fn moved_since_planning(memory: &Memory, project: &str, reference: &str) -> Option<String> {
+    if memory.memory_type.as_deref() != Some("decision") {
+        return Some("no longer a decision".into());
+    }
+    let stored = memory.project.as_deref().unwrap_or("");
+    if !same_project(stored, project) {
+        return Some(format!("moved to project {stored:?} since planning"));
+    }
+    if !identity_agrees(memory) {
+        return Some("its refs no longer agree".into());
+    }
+    match carried_ref(memory) {
+        Some((r, _)) if r == reference => None,
+        Some((r, _)) => Some(format!("ref changed to {r} since planning")),
+        None => Some("no longer carries a ref".into()),
+    }
 }
 
 /// The links `reference` states, each target once: an entry may name the
@@ -2005,8 +2263,12 @@ fn matches_file(
     let Some(entry) = batch.entries.get(target) else {
         return false;
     };
+    // Its metadata too: a stored key the file gives otherwise makes the
+    // row `changed`, so it may not be retired as the file's entry.
     match live.get(target).map(Vec::as_slice) {
-        Some([one]) => difference(one, entry).is_none(),
+        Some([one]) => {
+            difference(one, entry).is_none() && !matches!(metadata_gap(one, entry), Gap::Differs(_))
+        }
         _ => false,
     }
 }
@@ -2093,7 +2355,8 @@ fn logged_day_span(date: &str) -> Option<serde_json::Value> {
 
 /// `row` as a decision of the batch's project, ready to write. Its text is
 /// the entry's statement, so a re-plan reads it as unchanged; the ref, why,
-/// date, tag and where it came from go in `metadata`. No review date is
+/// date, tag, rejected options, the cited source and where it came from go
+/// in `metadata`. No review date is
 /// set: these were decided before they were written down (pack D74).
 fn prepare_imported(
     batch: &ImportBatch<'_>,
@@ -2105,7 +2368,13 @@ fn prepare_imported(
         "rationale": row.rationale,
         "imported": { "source": batch.source, "line": row.line },
     });
-    for (key, value) in [("date", &row.date), ("tag", &row.tag)] {
+    let keyed = [
+        ("date", &row.date),
+        ("tag", &row.tag),
+        ("rejected", &row.rejected),
+        ("source", &row.source),
+    ];
+    for (key, value) in keyed {
         if let Some(value) = value {
             metadata[key] = value.clone().into();
         }
@@ -2228,6 +2497,8 @@ fn import_line(r: &ImportRow) -> String {
         ("Why", &r.rationale),
         ("Date", &r.date),
         ("Tag", &r.tag),
+        ("Rejected", &r.rejected),
+        ("Source", &r.source),
         ("Stored", &r.stored),
         ("Stored why", &r.stored_rationale),
     ];
@@ -2235,6 +2506,9 @@ fn import_line(r: &ImportRow) -> String {
         if let Some(value) = value {
             line.push_str(&format!("\n  - {label}: {}", one_line(value)));
         }
+    }
+    if !r.fill.is_empty() {
+        line.push_str(&format!("\n  - Fills: {}", r.fill.join(", ")));
     }
     line
 }
@@ -2275,11 +2549,12 @@ fn link_line(r: &SupersedesRow) -> String {
 /// The import plan as markdown: counts, then every row per bucket.
 pub fn render_import(plan: &ImportPlan) -> String {
     let mut out = format!(
-        "# Decisions import dry run: {} from {}\n\nNothing was written to the store. New {}, unchanged {}, changed {}, needs rationale {}, conflicts {}, supersedes {}, confirms {}, ambiguous {}, unparsed {}.\n",
+        "# Decisions import dry run: {} from {}\n\nNothing was written to the store. New {}, unchanged {}, fill {}, changed {}, needs rationale {}, conflicts {}, supersedes {}, confirms {}, ambiguous {}, unparsed {}.\n",
         plan.project,
         plan.source,
         plan.new.len(),
         plan.unchanged.len(),
+        plan.fill.len(),
         plan.changed.len(),
         plan.needs_rationale.len(),
         plan.conflicts.len(),
@@ -2289,6 +2564,7 @@ pub fn render_import(plan: &ImportPlan) -> String {
         plan.unparsed.len()
     );
     section(&mut out, "New", &plan.new, import_line);
+    section(&mut out, "Fill", &plan.fill, import_line);
     section(&mut out, "Changed", &plan.changed, import_line);
     section(&mut out, "Unchanged", &plan.unchanged, import_line);
     section(
@@ -2318,10 +2594,11 @@ pub fn render_import(plan: &ImportPlan) -> String {
 pub fn render_import_applied(applied: &ImportApplied) -> String {
     let plan = &applied.plan;
     let mut out = format!(
-        "# Decisions import applied: {} from {}\n\nAdded {} decisions and made {} supersedes links; {} links left unmade, {} skipped as already stored, {} failed. Left for a person: {} changed, {} need rationale, {} conflicts, {} ambiguous, {} unparsed.\n",
+        "# Decisions import applied: {} from {}\n\nAdded {} decisions, filled metadata on {} and made {} supersedes links; {} links left unmade, {} skipped as already stored, {} failed. Left for a person: {} changed, {} need rationale, {} conflicts, {} ambiguous, {} unparsed.\n",
         plan.project,
         plan.source,
         applied.added.len(),
+        applied.filled.len(),
         applied.linked.len(),
         applied.unlinked.len(),
         applied.skipped.len(),
@@ -2333,6 +2610,7 @@ pub fn render_import_applied(applied: &ImportApplied) -> String {
         plan.unparsed.len()
     );
     section(&mut out, "Added", &applied.added, import_line);
+    section(&mut out, "Filled", &applied.filled, import_line);
     section(&mut out, "Linked", &applied.linked, link_line);
     section(&mut out, "Unlinked", &applied.unlinked, link_line);
     section(&mut out, "Skipped", &applied.skipped, import_line);
@@ -2373,6 +2651,24 @@ mod tests {
         assert!(same_project("let-em-loose", "Let Em Loose"));
         assert!(same_project("let_em_loose", "let-em-loose"));
         assert!(!same_project("mill", "millwright"));
+    }
+
+    #[test]
+    fn an_exported_source_cell_gives_back_only_the_written_source() {
+        assert_eq!(written_source("`m-1`"), None);
+        assert_eq!(written_source("`m-1` · capture `cap`"), None);
+        assert_eq!(written_source("Nano · `m-1`").as_deref(), Some("Nano"));
+        assert_eq!(
+            written_source("see `x` · `m-1` · capture `c`").as_deref(),
+            Some("see `x`")
+        );
+        assert_eq!(written_source("plain").as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn tags_are_bare_and_lowercase_for_comparison() {
+        assert_eq!(bare_tag(" [Stated] "), "stated");
+        assert_eq!(bare_tag("default"), "default");
     }
 
     #[test]
@@ -2594,6 +2890,250 @@ mod apply_tests {
         let live = Memories::new(&store).all_live().expect("read");
         assert_eq!(live.len(), 1, "D2 left nothing behind");
         assert!(live[0].superseded_by.is_none(), "D1 is not retired");
+    }
+
+    /// A fill row whose memory moved or was retyped after planning is
+    /// skipped, not written: the same text and missing keys are not enough.
+    #[test]
+    fn a_fill_row_that_changed_identity_after_planning_is_skipped() {
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D1 | x | x | [stated] |\n",
+        );
+        let moves: [(&str, MemoryEdit); 4] = [
+            (
+                "moved",
+                MemoryEdit {
+                    project: Some("tick".into()),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "retyped",
+                MemoryEdit {
+                    memory_type: Some("fact".into()),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "conflicting refs",
+                MemoryEdit {
+                    metadata: Some(
+                        serde_json::json!({"decision_ref": "D1", "decision_id": "D9", "rationale": "x"}),
+                    ),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+            (
+                "re-ref'd",
+                MemoryEdit {
+                    metadata: Some(serde_json::json!({"decision_id": "D9", "rationale": "x"})),
+                    ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+                },
+            ),
+        ];
+        for (what, edit) in moves {
+            let db = Database::open_in_memory().expect("database");
+            let store = db.store();
+            let memories = Memories::new(&store);
+            memories.insert(&decision("m-1", "D1")).expect("insert");
+            let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+            assert_eq!(ids_of(&plan.fill), ["D1"], "{what}");
+            memories.apply_edit("m-1", &edit).expect("edit");
+
+            let applied = apply_plan(&store, &log, plan, &|tx, add, targets| {
+                add.write(tx, targets)
+            });
+
+            assert!(applied.filled.is_empty(), "{what}: {applied:?}");
+            assert_eq!(ids_of(&applied.skipped), ["D1"], "{what}");
+            let stored = memories.get_live("m-1").expect("read").expect("live");
+            assert!(
+                stored.metadata.get("tag").is_none(),
+                "{what}: nothing written"
+            );
+        }
+    }
+
+    /// A stored decision `id` carrying `reference`, with `content` and
+    /// rationale `x`, in project mill.
+    fn stored_as(id: &str, reference: &str, content: &str) -> NewMemory {
+        let mut row = decision(id, reference);
+        row.content = content.into();
+        row
+    }
+
+    fn apply_all(store: &Store<'_>, log: &ParsedLog, plan: ImportPlan) -> ImportApplied {
+        apply_plan(store, log, plan, &|tx, add, targets| add.write(tx, targets))
+    }
+
+    /// A fill row with ambiguous link wording is held back like any
+    /// ambiguous row: nothing is written to it.
+    #[test]
+    fn an_ambiguous_fill_row_is_not_filled() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let text = "Supersedes the Millwright D74";
+        memories
+            .insert(&stored_as("m-6", "D6", text))
+            .expect("insert");
+        let log = parse_log(&format!(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D6 | {text} | x | [stated] |\n"
+        ));
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(ids_of(&plan.fill), ["D6"]);
+        assert_eq!(ids_of(&plan.ambiguous), ["D6"]);
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(applied.filled.is_empty(), "{applied:?}");
+        assert_eq!(ids_of(&applied.skipped), ["D6"]);
+        assert!(applied.skipped[0].note.contains("ambiguous"));
+        let stored = memories.get_live("m-6").expect("read").expect("live");
+        assert!(stored.metadata.get("tag").is_none(), "nothing written");
+    }
+
+    /// A supersedes cycle among the new rows writes nothing at all, so a
+    /// fill planned beside it is not written either.
+    #[test]
+    fn a_cycle_holds_back_fills_too() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "x"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | x | x | [stated] |\n\
+             | D2 | Supersedes D3. Two | y | [stated] |\n\
+             | D3 | Supersedes D2. Three | z | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(ids_of(&plan.fill), ["D1"]);
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D2", "D3", "D1"]);
+        assert!(applied.skipped.iter().all(|r| r.note.contains("cycle")));
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.metadata.get("tag").is_none(), "nothing written");
+    }
+
+    /// A fill row and a new row that supersede each other form a cycle the
+    /// guard sees: no fill, no insert, no retirement.
+    #[test]
+    fn a_cycle_through_a_fill_row_writes_nothing() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Supersedes D2. Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Supersedes D2. Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(
+            (ids_of(&plan.fill), ids_of(&plan.new)),
+            (vec!["D1"], vec!["D2"])
+        );
+        assert!(plan.ambiguous.is_empty(), "{plan:?}");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert!(applied.linked.is_empty());
+        assert_eq!(ids_of(&applied.skipped), ["D2", "D1"]);
+        assert!(applied.skipped.iter().all(|r| r.note.contains("cycle")));
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
+        assert!(stored.metadata.get("tag").is_none(), "nothing filled");
+        assert_eq!(memories.all_live().expect("read").len(), 1, "D2 not added");
+    }
+
+    /// A fill row whose stored metadata came to conflict with the file
+    /// after planning is neither filled nor retired by a new entry.
+    #[test]
+    fn a_conflicting_fill_target_is_not_retired() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(
+            (ids_of(&plan.fill), ids_of(&plan.new)),
+            (vec!["D1"], vec!["D2"])
+        );
+        let conflict = MemoryEdit {
+            metadata: Some(
+                serde_json::json!({"decision_id": "D1", "rationale": "x", "tag": "[default]"}),
+            ),
+            ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+        };
+        memories.apply_edit("m-1", &conflict).expect("edit");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D1", "D2"]);
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
+        assert_eq!(stored.metadata["tag"], "[default]", "its tag stands");
+    }
+
+    /// A fill skipped at its turn does not leave its ref retirable, even
+    /// when only its identity, not its metadata, changed.
+    #[test]
+    fn a_skipped_fill_is_not_retirable() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        let conflicting = MemoryEdit {
+            metadata: Some(
+                serde_json::json!({"decision_ref": "D1", "decision_id": "D9", "rationale": "x"}),
+            ),
+            ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+        };
+        memories.apply_edit("m-1", &conflicting).expect("edit");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D1", "D2"]);
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
     }
 
     /// A write that lands between planning and a row's turn is seen by
