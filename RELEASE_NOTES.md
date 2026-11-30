@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-30 — Decisions import: the applied summary no longer calls held rows "already stored" (Mill Board #1564)
+
+### Fixed
+- The `decisions import --apply` summary said "N skipped as already stored" for every skipped row, including rows held for ambiguous link wording, a supersedes cycle, or a memory that changed since planning. It now says "N skipped (reasons under Skipped)"; the Skipped section already gave each row's reason. Found on the remind-me pack pilot apply, where 5 fills held for link wording were reported as already stored.
+
+### Tests
+- The applied report for an ambiguous fill row counts it as skipped without calling it already stored.
+
 ## 2026-11-30 — Decisions log: pack columns, D-number order, and a metadata fill on import (Mill Board #1564, D182, D183, D184, D185)
 
 ### Changed

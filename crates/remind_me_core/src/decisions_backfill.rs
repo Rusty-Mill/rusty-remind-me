@@ -2594,7 +2594,7 @@ pub fn render_import(plan: &ImportPlan) -> String {
 pub fn render_import_applied(applied: &ImportApplied) -> String {
     let plan = &applied.plan;
     let mut out = format!(
-        "# Decisions import applied: {} from {}\n\nAdded {} decisions, filled metadata on {} and made {} supersedes links; {} links left unmade, {} skipped as already stored, {} failed. Left for a person: {} changed, {} need rationale, {} conflicts, {} ambiguous, {} unparsed.\n",
+        "# Decisions import applied: {} from {}\n\nAdded {} decisions, filled metadata on {} and made {} supersedes links; {} links left unmade, {} skipped (reasons under Skipped), {} failed. Left for a person: {} changed, {} need rationale, {} conflicts, {} ambiguous, {} unparsed.\n",
         plan.project,
         plan.source,
         applied.added.len(),
@@ -2989,6 +2989,12 @@ mod apply_tests {
         assert!(applied.filled.is_empty(), "{applied:?}");
         assert_eq!(ids_of(&applied.skipped), ["D6"]);
         assert!(applied.skipped[0].note.contains("ambiguous"));
+        let report = render_import_applied(&applied);
+        assert!(
+            report.contains("1 skipped (reasons under Skipped)"),
+            "{report}"
+        );
+        assert!(!report.contains("already stored"), "{report}");
         let stored = memories.get_live("m-6").expect("read").expect("live");
         assert!(stored.metadata.get("tag").is_none(), "nothing written");
     }
