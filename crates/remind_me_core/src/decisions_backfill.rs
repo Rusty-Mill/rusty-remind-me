@@ -2005,7 +2005,12 @@ fn apply_plan(
             .filter(|r| !clear(r))
             .map(|r| held(r, "ambiguous link wording: not filled")),
     );
-    let Some(order) = supersession_order(&rows, &plan.supersedes) else {
+    // The cycle check spans the fills as well: a fill and a new row that
+    // supersede each other refuse the import like two new rows. Inserts
+    // still go in the new rows' own order.
+    let writable: Vec<&ImportRow> = rows.iter().chain(&fills).copied().collect();
+    let acyclic = supersession_order(&writable, &plan.supersedes).is_some();
+    let Some(order) = supersession_order(&rows, &plan.supersedes).filter(|_| acyclic) else {
         let cycle = "supersedes links form a cycle: nothing written";
         applied
             .skipped
@@ -3017,6 +3022,43 @@ mod apply_tests {
         assert!(applied.skipped.iter().all(|r| r.note.contains("cycle")));
         let stored = memories.get_live("m-1").expect("read").expect("live");
         assert!(stored.metadata.get("tag").is_none(), "nothing written");
+    }
+
+    /// A fill row and a new row that supersede each other form a cycle the
+    /// guard sees: no fill, no insert, no retirement.
+    #[test]
+    fn a_cycle_through_a_fill_row_writes_nothing() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Supersedes D2. Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Supersedes D2. Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(
+            (ids_of(&plan.fill), ids_of(&plan.new)),
+            (vec!["D1"], vec!["D2"])
+        );
+        assert!(plan.ambiguous.is_empty(), "{plan:?}");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert!(applied.linked.is_empty());
+        assert_eq!(ids_of(&applied.skipped), ["D2", "D1"]);
+        assert!(applied.skipped.iter().all(|r| r.note.contains("cycle")));
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
+        assert!(stored.metadata.get("tag").is_none(), "nothing filled");
+        assert_eq!(memories.all_live().expect("read").len(), 1, "D2 not added");
     }
 
     /// A fill row whose stored metadata came to conflict with the file
