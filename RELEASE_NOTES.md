@@ -15,6 +15,25 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Tests
 - Event time dates a decision ahead of `valid_from` and the logged day, a point time is taken as its UTC day, and a malformed one falls back. An import row with a Date gets the day span and one without gets none. The header carries the command, with `--include-superseded` when asked; projects with spaces, shell syntax, a quote, a backtick or a newline stay one literal argument and keep the code span intact (compared as text, never run). `--check` flags a missing file and a hand edit, passes a freshly written one, and never writes; `--check` without `--out` is refused. - Only live decisions come back for `decision`, a type with no rows returns nothing, a blank value is unset, a window listing is narrowed too, and an unknown value is refused with the allowed list.
+## 2026-11-29 — Dated dialog listing is bounded by the dialog store (Mill Board #1650, D172, D175)
+
+### Changed
+- A search with no query, a bounded `since`/`until` window and `category: dialog` now lists only dialogs the dialog store holds in the window, newest first (`since` inclusive, `until` exclusive; `project`, `session_id` and `limit` apply, decided on the `memories` row with the search's own rules, so project matching stays case-insensitive). `memories` stays the authority on what a caller may see: the existing filters (sensitive off by default, scope, dormancy, expiry) run on the `memories` row, and the result is that row. The store has no visibility flag, so a dialog the store holds but `memories` lacks or hides is never returned.
+- A database file with no dialog store beside it now fails this search with an error naming the store, instead of listing `memories` rows. The store is read unordered, with no sort, keeping only ids; the search deadline is checked before the read, on every row and after the read (an empty scan too), and the read stops with an error once it has passed. Lock waits on this one read connection are capped at the time left in the budget (`SqliteDialogs::open_read_only_within`); other callers keep the default wait, and an unbounded search keeps it too. A database with no file (in memory) and any search the store cannot answer (tags, entity, topic, repo, branch or writer filters, or a window over `updated_at` or `occurred_at`) keep the `memories` path. No search API, MCP tool, schema or dependency change.
+
+### Tests
+- A missing store is an error; an empty store lists nothing even when `memories` has dialogs; newest first with capture id, source and created time; an empty range; `since` inclusive and `until` exclusive; a dialog only in the store, or only in `memories`, is not listed; a sensitive dialog stays hidden unless `include_sensitive` is set; project, session and limit; a scan past the deadline errors; a locked store waits no longer than the deadline; a tagged search keeps the `memories` path.
+
+## 2026-11-29 — Dialog status (Mill Board #1650, D172, D173)
+
+### Added
+- `rusty-remind-me dialogs status` prints the dialog store's newest and oldest dialog (id, capture id, session, project, created time) and its row count as JSON, all taken from one scan. Both ends are `null` on an empty store. It reads the store read only through an already-running daemon, and says so when there is no dialog store. The ends are chosen by the parsed `created_at` instant (not the stored text, so mixed precision and offsets order correctly), ties go to the id, and a row whose date is not RFC 3339 is counted in `unparsed_rows` and is never an end. No port change: it reads through the existing `scan`.
+
+### Not done
+- The dated listing (`since`/`until`, newest first, from the dialog store) is not part of this change; #1650's listing acceptance stays open (D173).
+
+### Tests
+- `bounds` on an empty store, one row, and several rows; `status` on an empty store, on rows, and on a database with no dialog store; the CLI verb takes no arguments.
 
 ## 2026-11-29 — Dialog restore never replaces a destination created mid-run (Mill Board #528, D170, D171)
 
