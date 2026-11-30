@@ -123,7 +123,7 @@ fn resolve(
     };
     store.atomically(|store| {
         if let Some(replacement) = superseded_by {
-            check_replacement(store, &memory, replacement)?;
+            check_replacement(store, memory_id, replacement)?;
         }
         write_outcome(
             store,
@@ -143,19 +143,22 @@ fn resolve(
     Memories::new(store).get_live(memory_id)
 }
 
-/// Why `replacement` cannot supersede `memory`, as [`StoreError::Invalid`]:
+/// Why `replacement` cannot supersede `memory_id`, as [`StoreError::Invalid`]:
 /// it is the memory itself, missing or deleted, already superseded, in
-/// another project, or `memory` is already superseded (clear it first).
-/// Read inside the resolve's transaction, so the check and the write agree.
-fn check_replacement(store: &Store<'_>, memory: &Memory, replacement: &str) -> Result<()> {
+/// another project, or `memory_id` is gone or already superseded (clear it
+/// first). Both are read here, inside the resolve's transaction, so the
+/// check sees the state the write lands on, not an earlier read.
+fn check_replacement(store: &Store<'_>, memory_id: &str, replacement: &str) -> Result<()> {
     let refuse = |why: String| Err(StoreError::Invalid(why));
-    if replacement == memory.id {
+    if replacement == memory_id {
         return refuse("a memory cannot supersede itself".to_string());
     }
+    let Some(memory) = Memories::new(store).get_live(memory_id)? else {
+        return refuse(format!("{memory_id} is no longer a live memory"));
+    };
     if let Some(current) = &memory.superseded_by {
         return refuse(format!(
-            "{} is already superseded by {current}; clear it first",
-            memory.id
+            "{memory_id} is already superseded by {current}; clear it first"
         ));
     }
     let Some(target) = Memories::new(store).get_live(replacement)? else {
