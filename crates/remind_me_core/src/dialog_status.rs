@@ -2,10 +2,19 @@
 //! (#1650, D172). Read only: nothing is appended, repaired or deleted.
 //!
 //! `rusty-remind-me dialogs status` prints the [`Status`] as JSON.
+//!
+//! `created_at` is stored verbatim, so the ends are chosen by the parsed
+//! instant, never by the text: `...00.500Z` sorts before `...00Z` as a string
+//! but is the later instant, and offsets differ in text only. Equal instants
+//! tie-break on id (greatest is the newest, smallest the oldest). A row whose
+//! `created_at` is not RFC 3339 has no place on the timeline: it is left out
+//! of both ends and counted in [`Status::unparsed_rows`], never misordered.
 
 use crate::db::dialogs::{dir_beside, DialogRecord, DialogStore};
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, Store};
+use crate::time_window::parse_rfc3339;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// One end of the store: the row's identity and when it was created.
@@ -36,24 +45,52 @@ pub struct Status {
     pub newest: Option<Dialog>,
     pub oldest: Option<Dialog>,
     pub total_rows: u64,
+    /// Rows whose `created_at` is not RFC 3339, so neither end can be one.
+    #[serde(default)]
+    pub unparsed_rows: u64,
 }
 
-/// [`Status`] of `dialogs`.
+/// [`Status`] of `dialogs`: one streamed pass, keeping only the two ends.
 ///
 /// # Errors
 ///
 /// [`crate::db::StoreError`] if the store cannot be read.
 pub fn of(dialogs: &dyn DialogStore) -> Result<Status> {
-    let (newest, oldest) = match dialogs.bounds()? {
-        Some((newest, oldest)) => (Some(newest.into()), Some(oldest.into())),
+    let mut ends: Option<(Placed, Placed)> = None;
+    let mut unparsed_rows = 0;
+    dialogs.scan(&mut |r| {
+        let Some(at) = parse_rfc3339(&r.created_at) else {
+            unparsed_rows += 1;
+            return Ok(());
+        };
+        let key = (at, r.id.clone());
+        ends = Some(match ends.take() {
+            None => ((key.clone(), r.clone()), (key, r)),
+            Some((new, old)) => (
+                if key > new.0 {
+                    (key.clone(), r.clone())
+                } else {
+                    new
+                },
+                if key < old.0 { (key, r) } else { old },
+            ),
+        });
+        Ok(())
+    })?;
+    let (newest, oldest) = match ends {
+        Some((new, old)) => (Some(new.1.into()), Some(old.1.into())),
         None => (None, None),
     };
     Ok(Status {
         newest,
         oldest,
         total_rows: dialogs.count()?,
+        unparsed_rows,
     })
 }
+
+/// A row with the (instant, id) it is ordered by.
+type Placed = ((DateTime<Utc>, String), DialogRecord);
 
 /// [`Status`] of the dialog store beside `store`'s database. `None` when
 /// there is no dialog store, which is not the same as an empty one.
@@ -98,5 +135,62 @@ mod tests {
         assert_eq!(status.total_rows, 3);
         assert_eq!(status.newest.unwrap().id, "c");
         assert_eq!(status.oldest.unwrap().created_at, "2026-11-25T00:00:01Z");
+    }
+
+    fn status_of(rows: &[(&str, &str)]) -> Status {
+        let mut dialogs = SqliteDialogs::open_in_memory().unwrap();
+        for (id, at) in rows {
+            dialogs.append(&record(id, "cap", at, id)).unwrap();
+        }
+        of(&dialogs).unwrap()
+    }
+
+    #[test]
+    fn mixed_precision_orders_by_instant_not_text() {
+        // As text "...00.500Z" < "...00Z" ('.' sorts before 'Z').
+        let s = status_of(&[
+            ("whole", "2026-11-25T00:00:00Z"),
+            ("frac", "2026-11-25T00:00:00.500Z"),
+        ]);
+        assert_eq!(s.newest.unwrap().id, "frac");
+        assert_eq!(s.oldest.unwrap().id, "whole");
+    }
+
+    #[test]
+    fn offsets_order_by_instant_and_keep_the_stored_text() {
+        // 01:00+02:00 is 23:00Z the day before, so it is the oldest.
+        let s = status_of(&[
+            ("utc", "2026-11-25T00:00:00Z"),
+            ("east", "2026-11-25T01:00:00+02:00"),
+            ("west", "2026-11-24T20:00:00-05:00"),
+        ]);
+        assert_eq!(s.oldest.unwrap().created_at, "2026-11-25T01:00:00+02:00");
+        assert_eq!(s.newest.unwrap().created_at, "2026-11-24T20:00:00-05:00");
+    }
+
+    #[test]
+    fn equal_instants_tie_break_on_id() {
+        let s = status_of(&[
+            ("b", "2026-11-25T00:00:00Z"),
+            ("c", "2026-11-25T02:00:00+02:00"),
+            ("a", "2026-11-25T00:00:00.000Z"),
+        ]);
+        assert_eq!(s.newest.unwrap().id, "c");
+        assert_eq!(s.oldest.unwrap().id, "a");
+    }
+
+    #[test]
+    fn a_malformed_date_is_counted_and_never_an_end() {
+        let s = status_of(&[
+            ("bad", "yesterday"),
+            ("one", "2026-11-25T00:00:01Z"),
+            ("two", "2026-11-25T00:00:02Z"),
+        ]);
+        assert_eq!((s.total_rows, s.unparsed_rows), (3, 1));
+        assert_eq!(s.newest.unwrap().id, "two");
+        assert_eq!(s.oldest.unwrap().id, "one");
+        let only_bad = status_of(&[("bad", "")]);
+        assert_eq!((only_bad.newest, only_bad.oldest), (None, None));
+        assert_eq!((only_bad.total_rows, only_bad.unparsed_rows), (1, 1));
     }
 }

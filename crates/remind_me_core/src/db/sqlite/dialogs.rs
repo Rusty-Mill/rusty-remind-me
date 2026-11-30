@@ -193,20 +193,6 @@ impl DialogStore for SqliteDialogs {
             .map_err(sqlite_error)
     }
 
-    fn bounds(&self) -> Result<Option<(DialogRecord, DialogRecord)>> {
-        let end = |order: &str| {
-            self.conn
-                .query_row(
-                    &format!("SELECT {COLUMNS} FROM dialogs ORDER BY created_at {order}, id {order} LIMIT 1"),
-                    [],
-                    record,
-                )
-                .optional()
-                .map_err(sqlite_error)
-        };
-        Ok(end("DESC")?.zip(end("ASC")?))
-    }
-
     fn scan(&self, visit: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()> {
         let mut stmt = self
             .conn
