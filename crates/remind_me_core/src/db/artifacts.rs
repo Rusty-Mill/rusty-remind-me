@@ -86,26 +86,33 @@ pub fn artifact_id(source: &str, source_id: &str, body_hash: &str) -> String {
 ///
 /// [`StoreError::Invalid`] if `at` is not an RFC 3339 timestamp.
 pub fn canonical_instant(at: &str) -> Result<String> {
+    instant("time", at)
+}
+
+/// [`canonical_instant`] for the field named `field`. Errors name the
+/// field and a fixed reason, never the supplied value: it is untrusted
+/// input that has not been redacted, and importers log errors.
+fn instant(field: &str, at: &str) -> Result<String> {
     use chrono::Datelike;
     let utc = chrono::DateTime::parse_from_rfc3339(at)
-        .map_err(|e| StoreError::Invalid(format!("artifact time {at:?}: {e}")))?
+        .map_err(|_| StoreError::Invalid(format!("artifact {field} is not an RFC 3339 time")))?
         .with_timezone(&chrono::Utc);
     // A local time near year 0 or 9999 can land outside RFC 3339's
     // four-digit years once moved to UTC; that form would not parse back.
     if !(0..=9999).contains(&utc.year()) {
         return Err(StoreError::Invalid(format!(
-            "artifact time {at:?} is outside years 0000 to 9999 in UTC"
+            "artifact {field} is outside years 0000 to 9999 in UTC"
         )));
     }
     Ok(utc.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
 }
 
 fn require_canonical(field: &str, at: &str) -> Result<()> {
-    if canonical_instant(at)? == at {
+    if instant(field, at)? == at {
         return Ok(());
     }
     Err(StoreError::Invalid(format!(
-        "artifact {field} {at:?} is not canonical UTC"
+        "artifact {field} is not in canonical UTC form"
     )))
 }
 
@@ -262,8 +269,11 @@ impl<S: ArtifactStore> ArtifactLog<S> {
                 "an artifact needs a source and a source id".into(),
             ));
         }
-        let ingested_at = canonical_instant(artifact.ingested_at)?;
-        let saved_at = artifact.saved_at.map(canonical_instant).transpose()?;
+        let ingested_at = instant("ingested_at", artifact.ingested_at)?;
+        let saved_at = artifact
+            .saved_at
+            .map(|at| instant("saved_at", at))
+            .transpose()?;
         let body = boundary::scrub_field(artifact.body);
         let body_hash = content_key(body.as_bytes());
         let source = boundary::scrub_field(artifact.source);
@@ -450,6 +460,25 @@ pub mod conformance {
         assert_eq!(s.get(&good.id).unwrap(), Some(good));
     }
 
+    pub fn a_refusal_never_echoes_the_value(s: &mut dyn ArtifactStore) {
+        const SENTINEL: &str = "private-sentinel-7f3a";
+        let fields: [fn(&mut ArtifactRecord, String); 2] =
+            [|r, v| r.ingested_at = v, |r, v| r.saved_at = Some(v)];
+        for set in fields {
+            for value in [
+                SENTINEL.to_owned(),
+                format!("2026-11-30T00:00:00Z {SENTINEL}"),
+            ] {
+                let mut bad = record("p1", "2026-11-30T00:00:00Z", "x");
+                set(&mut bad, value);
+                let err = s.append(&bad).unwrap_err();
+                assert!(matches!(err, StoreError::Invalid(_)));
+                assert!(!format!("{err} {err:?}").contains(SENTINEL), "{err:?}");
+            }
+        }
+        assert_eq!(s.count().unwrap(), 0);
+    }
+
     pub fn order_is_by_instant_then_id(s: &mut dyn ArtifactStore) {
         // Mixed precision: .1 s is later than the whole second, although
         // the raw text "…00.100Z" sorts before "…00Z".
@@ -524,6 +553,10 @@ macro_rules! artifact_conformance {
         #[test]
         fn artifact_a_broken_row_is_refused_and_changes_nothing() {
             artifact_checks::a_broken_row_is_refused_and_changes_nothing(&mut $make);
+        }
+        #[test]
+        fn artifact_a_refusal_never_echoes_the_value() {
+            artifact_checks::a_refusal_never_echoes_the_value(&mut $make);
         }
         #[test]
         fn artifact_order_is_by_instant_then_id() {
@@ -691,6 +724,38 @@ mod tests {
                 matches!(log.ingest(&bad_saved), Err(StoreError::Invalid(_))),
                 "saved_at {at:?}"
             );
+        }
+        assert_eq!(log.store().count().unwrap(), 0);
+        assert!(!root.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ingest_refusal_never_echoes_the_value_and_stores_nothing() {
+        const SENTINEL: &str = "private-sentinel-9c1e";
+        let dir = scratch("sentinel");
+        let root = dir.join("blobs");
+        let mut log = ArtifactLog::new(Fake::default(), BlobStore::new(&root));
+        let bad_ingested = page("x", SENTINEL, &[]);
+        let bad_saved = NewArtifact {
+            saved_at: Some(SENTINEL),
+            ..page("x", T, &[])
+        };
+        let out_of_range = format!("9999-12-31T23:30:00-01:00{SENTINEL}");
+        let bad_range = NewArtifact {
+            saved_at: Some(&out_of_range),
+            ..page("x", T, &[])
+        };
+        for (a, field) in [
+            (bad_ingested, "ingested_at"),
+            (bad_saved, "saved_at"),
+            (bad_range, "saved_at"),
+        ] {
+            let err = log.ingest(&a).unwrap_err();
+            let text = format!("{err} {err:?}");
+            assert!(matches!(err, StoreError::Invalid(_)));
+            assert!(!text.contains(SENTINEL), "{text}");
+            assert!(text.contains(field), "{text}");
         }
         assert_eq!(log.store().count().unwrap(), 0);
         assert!(!root.exists());
