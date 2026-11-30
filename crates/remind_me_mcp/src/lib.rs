@@ -2730,10 +2730,10 @@ impl McpServer {
                         let outcome = args.get("outcome").and_then(Value::as_str);
                         let review = args.get("review").and_then(Value::as_str);
                         let note = args.get("note").and_then(Value::as_str);
-                        // Present means "link": a blank or non-string id is
-                        // refused rather than read as an unlinked resolve.
+                        // Present means "link": a blank, null or non-string id
+                        // is refused rather than read as an unlinked resolve.
                         let superseded_by = match args.get("superseded_by") {
-                            None | Some(Value::Null) => Ok(None),
+                            None => Ok(None),
                             Some(Value::String(id)) => Ok(Some(id.as_str())),
                             Some(_) => Err(remind_me_core::db::StoreError::Invalid(
                                 "`superseded_by` must be a memory id string".to_string(),
@@ -7207,7 +7207,13 @@ mod structure_tests {
         );
         assert!(is_error(&with_review), "{}", text(&with_review));
 
-        for bad in [json!(""), json!("  "), json!(7), json!([kept.clone()])] {
+        for bad in [
+            json!(""),
+            json!("  "),
+            json!(null),
+            json!(7),
+            json!([kept.clone()]),
+        ] {
             let refused = call(
                 &s,
                 "remind_me_resolve",
