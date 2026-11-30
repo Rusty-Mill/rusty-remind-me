@@ -13,6 +13,7 @@ use remind_me_core::dialog_apply::Applied as BackfillApplied;
 use remind_me_core::dialog_backfill::Report as BackfillReport;
 use remind_me_core::dialog_rebuild::Report as RebuildReport;
 use remind_me_core::dialog_reconcile::Report as DialogReport;
+use remind_me_core::dialog_status::Status as DialogStatus;
 use remind_me_core::entity::Entity;
 use remind_me_core::entity_duplicates::{self, DuplicateCandidate};
 use remind_me_core::models::{Memory, MemoryListResult, MemorySearchResult};
@@ -1859,6 +1860,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&report)?);
                         report.findings()
                     }
+                    DialogsVerb::Status => {
+                        let status: Option<DialogStatus> =
+                            daemon_plan(&mut store, Op::DialogsStatus)?;
+                        match status {
+                            Some(status) => {
+                                println!("{}", serde_json::to_string_pretty(&status)?);
+                            }
+                            None => println!("no dialog store beside {}", db_path.display()),
+                        }
+                        0
+                    }
                     DialogsVerb::Backfill { export_dir } => {
                         // The daemon may run elsewhere: give it an absolute path.
                         let export_dir = export_dir.map(std::path::absolute).transpose()?;
@@ -1904,6 +1916,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
+                             dialogs status | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
                              dialogs backfill [--export-dir DIR] \
                              [--apply --append-digest HEX] | \
@@ -1958,6 +1971,8 @@ enum DialogsVerb {
         scratch: Option<PathBuf>,
         keep: bool,
     },
+    /// `status`: the newest and oldest dialog and the row count (#1650).
+    Status,
     /// `package-verify PACKAGE`: check a `.dialogs` package (D78).
     PackageVerify { package: PathBuf },
     /// `package-restore PACKAGE --into DIR [--compare-live]`: restore it as
@@ -1975,6 +1990,7 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
     match (verb.as_str(), rest) {
         ("check", []) => Ok(DialogsVerb::Check { full: false }),
         ("check", [full]) if full == "--full" => Ok(DialogsVerb::Check { full: true }),
+        ("status", []) => Ok(DialogsVerb::Status),
         ("rebuild-check", _) => parse_rebuild_flags(rest).ok_or_else(usage),
         ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
         ("package-verify", [package]) if !package.starts_with("--") => {
@@ -2104,6 +2120,15 @@ mod tests {
         assert!(parse_dialogs_args(&args(&[])).is_err());
         assert!(parse_dialogs_args(&args(&["check", "--fast"])).is_err());
         assert!(parse_dialogs_args(&args(&["repair"])).is_err());
+    }
+
+    #[test]
+    fn dialogs_status_takes_no_arguments() {
+        assert_eq!(
+            parse_dialogs_args(&args(&["status"])),
+            Ok(DialogsVerb::Status)
+        );
+        assert!(parse_dialogs_args(&args(&["status", "--full"])).is_err());
     }
 
     #[test]
