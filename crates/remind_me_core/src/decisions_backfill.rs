@@ -1984,42 +1984,45 @@ fn apply_plan(
             .map(|r| r.decision_ref.clone())
             .collect(),
     };
-    for row in &plan.fill {
-        let noted = |note: String| ImportRow {
-            note,
-            ..row.clone()
-        };
-        let Some(entry) = batch.entries.get(row.decision_ref.as_str()) else {
-            applied.skipped.push(noted("no longer in the file".into()));
-            continue;
-        };
-        match store.transaction(|page| write_fill(page, batch.project, entry, row)) {
-            Ok(None) => applied.filled.push(row.clone()),
-            Ok(Some(why)) => applied.skipped.push(noted(why)),
-            Err(e) => applied.failed.push(noted(e.to_string())),
-        }
-    }
+    // The refusals come before any write: a row with ambiguous link
+    // wording is never written, fill included, and a cycle writes nothing.
     let ambiguous: HashSet<&str> = plan
         .ambiguous
         .iter()
         .map(|r| r.decision_ref.as_str())
         .collect();
-    let rows: Vec<&ImportRow> = plan
-        .new
-        .iter()
-        .filter(|r| !ambiguous.contains(r.decision_ref.as_str()))
-        .collect();
-    let Some(order) = supersession_order(&rows, &plan.supersedes) else {
-        applied.skipped = rows
+    let clear = |r: &&ImportRow| !ambiguous.contains(r.decision_ref.as_str());
+    let rows: Vec<&ImportRow> = plan.new.iter().filter(clear).collect();
+    let fills: Vec<&ImportRow> = plan.fill.iter().filter(clear).collect();
+    let held = |r: &ImportRow, note: &str| ImportRow {
+        note: note.into(),
+        ..r.clone()
+    };
+    applied.skipped.extend(
+        plan.fill
             .iter()
-            .map(|r| ImportRow {
-                note: "supersedes links form a cycle: nothing written".into(),
-                ..(*r).clone()
-            })
-            .collect();
+            .filter(|r| !clear(r))
+            .map(|r| held(r, "ambiguous link wording: not filled")),
+    );
+    let Some(order) = supersession_order(&rows, &plan.supersedes) else {
+        let cycle = "supersedes links form a cycle: nothing written";
+        applied
+            .skipped
+            .extend(rows.iter().chain(&fills).map(|r| held(r, cycle)));
         applied.plan = plan;
         return applied;
     };
+    for row in fills {
+        let Some(entry) = batch.entries.get(row.decision_ref.as_str()) else {
+            applied.skipped.push(held(row, "no longer in the file"));
+            continue;
+        };
+        match store.transaction(|page| write_fill(page, batch.project, entry, row)) {
+            Ok(None) => applied.filled.push(row.clone()),
+            Ok(Some(why)) => applied.skipped.push(held(row, &why)),
+            Err(e) => applied.failed.push(held(row, &e.to_string())),
+        }
+    }
     for row in order {
         let links = links_of(&plan.supersedes, &row.decision_ref);
         let confirms: Vec<String> = links_of(&plan.confirms, &row.decision_ref)
@@ -2248,8 +2251,12 @@ fn matches_file(
     let Some(entry) = batch.entries.get(target) else {
         return false;
     };
+    // Its metadata too: a stored key the file gives otherwise makes the
+    // row `changed`, so it may not be retired as the file's entry.
     match live.get(target).map(Vec::as_slice) {
-        Some([one]) => difference(one, entry).is_none(),
+        Some([one]) => {
+            difference(one, entry).is_none() && !matches!(metadata_gap(one, entry), Gap::Differs(_))
+        }
         _ => false,
     }
 }
@@ -2924,6 +2931,116 @@ mod apply_tests {
                 "{what}: nothing written"
             );
         }
+    }
+
+    /// A stored decision `id` carrying `reference`, with `content` and
+    /// rationale `x`, in project mill.
+    fn stored_as(id: &str, reference: &str, content: &str) -> NewMemory {
+        let mut row = decision(id, reference);
+        row.content = content.into();
+        row
+    }
+
+    fn apply_all(store: &Store<'_>, log: &ParsedLog, plan: ImportPlan) -> ImportApplied {
+        apply_plan(store, log, plan, &|tx, add, targets| add.write(tx, targets))
+    }
+
+    /// A fill row with ambiguous link wording is held back like any
+    /// ambiguous row: nothing is written to it.
+    #[test]
+    fn an_ambiguous_fill_row_is_not_filled() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let text = "Supersedes the Millwright D74";
+        memories
+            .insert(&stored_as("m-6", "D6", text))
+            .expect("insert");
+        let log = parse_log(&format!(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n| D6 | {text} | x | [stated] |\n"
+        ));
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(ids_of(&plan.fill), ["D6"]);
+        assert_eq!(ids_of(&plan.ambiguous), ["D6"]);
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(applied.filled.is_empty(), "{applied:?}");
+        assert_eq!(ids_of(&applied.skipped), ["D6"]);
+        assert!(applied.skipped[0].note.contains("ambiguous"));
+        let stored = memories.get_live("m-6").expect("read").expect("live");
+        assert!(stored.metadata.get("tag").is_none(), "nothing written");
+    }
+
+    /// A supersedes cycle among the new rows writes nothing at all, so a
+    /// fill planned beside it is not written either.
+    #[test]
+    fn a_cycle_holds_back_fills_too() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "x"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | x | x | [stated] |\n\
+             | D2 | Supersedes D3. Two | y | [stated] |\n\
+             | D3 | Supersedes D2. Three | z | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(ids_of(&plan.fill), ["D1"]);
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D2", "D3", "D1"]);
+        assert!(applied.skipped.iter().all(|r| r.note.contains("cycle")));
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.metadata.get("tag").is_none(), "nothing written");
+    }
+
+    /// A fill row whose stored metadata came to conflict with the file
+    /// after planning is neither filled nor retired by a new entry.
+    #[test]
+    fn a_conflicting_fill_target_is_not_retired() {
+        let db = Database::open_in_memory().expect("database");
+        let store = db.store();
+        let memories = Memories::new(&store);
+        memories
+            .insert(&stored_as("m-1", "D1", "Old"))
+            .expect("insert");
+        let log = parse_log(
+            "| # | Decision | Why | Tag |\n|---|---|---|---|\n\
+             | D1 | Old | x | [stated] |\n\
+             | D2 | Supersedes D1. New | y | [stated] |\n",
+        );
+        let plan = plan_import(&log, "mill", "d.md", &memories.all_live().expect("read"));
+        assert_eq!(
+            (ids_of(&plan.fill), ids_of(&plan.new)),
+            (vec!["D1"], vec!["D2"])
+        );
+        let conflict = MemoryEdit {
+            metadata: Some(
+                serde_json::json!({"decision_id": "D1", "rationale": "x", "tag": "[default]"}),
+            ),
+            ..MemoryEdit::at("2026-11-02T00:00:00Z".to_string())
+        };
+        memories.apply_edit("m-1", &conflict).expect("edit");
+
+        let applied = apply_all(&store, &log, plan);
+
+        assert!(
+            applied.filled.is_empty() && applied.added.is_empty(),
+            "{applied:?}"
+        );
+        assert_eq!(ids_of(&applied.skipped), ["D1", "D2"]);
+        let stored = memories.get_live("m-1").expect("read").expect("live");
+        assert!(stored.superseded_by.is_none(), "D1 is not retired");
+        assert_eq!(stored.metadata["tag"], "[default]", "its tag stands");
     }
 
     /// A write that lands between planning and a row's turn is seen by
