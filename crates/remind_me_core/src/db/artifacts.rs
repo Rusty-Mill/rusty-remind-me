@@ -175,7 +175,9 @@ impl<S: ArtifactStore> ArtifactLog<S> {
         }
         let body = boundary::scrub_field(artifact.body);
         let body_hash = content_key(body.as_bytes());
-        let id = artifact_id(artifact.source, artifact.source_id, &body_hash);
+        let source = boundary::scrub_field(artifact.source);
+        let source_id = boundary::scrub_field(artifact.source_id);
+        let id = artifact_id(&source, &source_id, &body_hash);
         // Published on every call, as dialogs do: a rerun also repairs a
         // blob that went missing or corrupt after its row was written.
         let published = self
@@ -185,15 +187,15 @@ impl<S: ArtifactStore> ArtifactLog<S> {
         debug_assert_eq!(published, body_hash);
         let record = ArtifactRecord {
             id,
-            source: artifact.source.to_owned(),
-            source_id: artifact.source_id.to_owned(),
+            source,
+            source_id,
             url: artifact.url.map(boundary::scrub_field),
             title: artifact.title.map(boundary::scrub_field),
             saved_at: artifact.saved_at.map(str::to_owned),
             ingested_at: artifact.ingested_at.to_owned(),
             tags: scrub_all(artifact.tags),
             highlights: scrub_all(artifact.highlights),
-            fetch_path: artifact.fetch_path.map(str::to_owned),
+            fetch_path: artifact.fetch_path.map(boundary::scrub_field),
             head: head_of(&body).to_owned(),
             body_hash,
             body_bytes: body.len() as u64,
@@ -571,6 +573,8 @@ mod tests {
             url: Some("https://example.com/?k=AKIAIOSFODNN7EXAMPLE"),
             tags: &tags,
             highlights: &tags,
+            source_id: "id-AKIAIOSFODNN7EXAMPLE",
+            fetch_path: Some("reader AKIAIOSFODNN7EXAMPLE"),
             ..page(&body, "t", &[])
         };
         let rec = log.ingest(&a).unwrap().record;
@@ -583,6 +587,8 @@ mod tests {
             rec.head.clone(),
             rec.tags.join(" "),
             rec.highlights.join(" "),
+            rec.source_id.clone(),
+            rec.fetch_path.clone().unwrap(),
         ];
         assert!(fields.iter().all(|f| !f.contains(secret)), "{fields:?}");
         let _ = std::fs::remove_dir_all(&dir);

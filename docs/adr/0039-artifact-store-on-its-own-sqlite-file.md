@@ -31,7 +31,8 @@ for the artifact module and the dialog store (D75), and only for those two
    idempotent by content and a changed body is a new version beside the
    old one. A metadata-only change is not recorded (Q46).
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
-   text field (body, title, url, tags, highlights) before hashing (D15),
+   text field but the two timestamps (source, source id, url, title, tags,
+   highlights, fetch path, body) before deriving the id and hash (D15),
    publishes the body with `BlobStore::put_durable`, then appends the row
    holding metadata and a 512-byte head (D50, D51). The crash boundary is
    ADR-0037 item 3's.
