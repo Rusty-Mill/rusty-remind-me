@@ -64,7 +64,8 @@ fn live_log_lists_the_projects_decisions_by_event_date() {
     assert_eq!(
         export(&db, false),
         "# Decisions: Mill\n\n\
-         Generated from remind-me on 2026-11-05; do not hand-edit.\n\n\
+         Generated from remind-me on 2026-11-05 by \
+         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
          | D | Date | Decision | Rationale | Status | Superseded by | Source |\n\
          |---|---|---|---|---|---|---|\n\
          | — | 2026-10-30 | Keep one binary | — | done | — | `m-early` |\n\
@@ -80,6 +81,7 @@ fn superseded_decisions_are_kept_on_request_and_point_at_their_successor() {
     assert!(log.contains(
         "| D1 | 2026-11-01 | Use SQLite | small \\| local | superseded | D2 (`m-new`) | `m-old` |\n"
     ));
+    assert!(log.contains("--project Mill --include-superseded`; do not hand-edit."));
     assert_eq!(log, export(&db, true), "re-runs are byte-identical");
 }
 
@@ -88,7 +90,9 @@ fn a_project_without_decisions_renders_an_empty_log() {
     let db = Database::open_in_memory().expect("database");
     assert_eq!(
         export(&db, false),
-        "# Decisions: Mill\n\nGenerated from remind-me; do not hand-edit.\n\n_No decisions recorded._\n"
+        "# Decisions: Mill\n\nGenerated from remind-me by \
+         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
+         _No decisions recorded._\n"
     );
 }
 
@@ -134,4 +138,41 @@ fn export_memories_refuses_an_unknown_template_or_a_missing_project() {
             "{input:?}"
         );
     }
+}
+
+#[test]
+fn event_time_dates_a_decision_ahead_of_valid_from_and_the_logged_day() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut span = decision("m-span", "Span", "2026-11-20T10:00:00Z");
+        span.valid_from = Some("2026-11-10T00:00:00Z".into());
+        span.metadata = json!({
+            "date": "2026-11-12",
+            "occurred_at": {"from": "2026-11-02T00:00:00Z", "to": "2026-11-03T00:00:00Z"}
+        });
+        let mut point = decision("m-point", "Point", "2026-11-20T10:00:00Z");
+        point.metadata = json!({"occurred_at": "2026-11-05T23:30:00-02:00"});
+        let mut bad = decision("m-bad", "Bad", "2026-11-20T10:00:00Z");
+        bad.metadata = json!({"occurred_at": "not a time", "date": "2026-11-07"});
+        for row in [span, point, bad] {
+            memories.insert(&row).expect("insert");
+        }
+    } // release the store before `export` takes it again
+    let log = export(&db, false);
+    assert!(log.contains("| — | 2026-11-02 | Span |"), "{log}");
+    assert!(log.contains("| — | 2026-11-06 | Point |"), "UTC day: {log}");
+    assert!(
+        log.contains("| — | 2026-11-07 | Bad |"),
+        "malformed reads as absent: {log}"
+    );
+    let order: Vec<usize> = ["Span", "Point", "Bad"]
+        .iter()
+        .map(|t| log.find(&format!("| {t} |")).expect("row"))
+        .collect();
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "ordered by event day"
+    );
 }

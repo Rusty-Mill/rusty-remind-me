@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-11-29 — Decisions: event-time dates, a regenerate command in the export header, `export --check`, and a `memory_type` search filter (Mill Board #1564, D177, D178, D180, D181)
+
+### Changed
+- The decisions log's Date is now the decision's event time: `metadata.occurred_at` (a point, or a span's `from`) first, then `valid_from`, then the imported log's `metadata.date`, then `created_at` (D177, item 8; event time from #62). A malformed `occurred_at` reads as absent. Rows are ordered by that day.
+- `decisions import --apply` also writes `metadata.occurred_at` as the logged day's span, midnight to midnight UTC, beside `metadata.date`. The 685 decisions already imported are not rewritten; their Date still comes from `metadata.date`, so their logs do not change.
+- The generated header names the command that regenerates it: ``Generated from remind-me on <day> by `rusty-remind-me export --template decisions --project <p>`; do not hand-edit.`` (D178). The project is one shell-quoted word (single quotes, or `$'...'` with fixed-width `\xHH`/`\uHHHH` escapes when it holds a control character), and the code span's fence outgrows any backticks inside, so the command can be pasted as is.
+
+### Added
+- `remind_me_search` takes an optional `memory_type` (one of the `remind_me_add` types). It keeps only memories of that type, combined with the other filters, in ranked search and in a queryless window listing. Superseded memories stay hidden as before, so `memory_type: decision` returns the live decisions. An unknown value is refused, naming the allowed ones; a blank one is unset. Nano approved the MCP signature change (D180); the HTTP search route and CLI `search` are unchanged (D181).
+- `rusty-remind-me export --template decisions --project <p> --out PATH --check` writes nothing: it exits 0 when PATH already holds the rendered log, else prints `stale: PATH` and exits 1 (a missing file is stale). It reads through a daemon that is already running and fails closed without one, since opening the store runs housekeeping that writes. The output is byte-stable (D20), so a CI step or an agent can tell a hand-edited or out-of-date DECISIONS.md. CLI only; the MCP `remind_me_export_memories` signature is unchanged.
+
+### Tests
+- Event time dates a decision ahead of `valid_from` and the logged day, a point time is taken as its UTC day, and a malformed one falls back. An import row with a Date gets the day span and one without gets none. The header carries the command, with `--include-superseded` when asked; projects with spaces, shell syntax, a quote, a backtick or a newline stay one literal argument and keep the code span intact (compared as text, never run). `--check` flags a missing file and a hand edit, passes a freshly written one, and never writes; `--check` without `--out` is refused. - Only live decisions come back for `decision`, a type with no rows returns nothing, a blank value is unset, a window listing is narrowed too, and an unknown value is refused with the allowed list.
 ## 2026-11-29 — Dated dialog listing is bounded by the dialog store (Mill Board #1650, D172, D175)
 
 ### Changed

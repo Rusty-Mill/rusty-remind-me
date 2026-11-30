@@ -835,7 +835,11 @@ MIT License. See [LICENSE](LICENSE) for details.
 `rusty-remind-me export --template decisions --project <p> [--out <path>]`
 renders a project's decision memories as a markdown decisions log, deterministic
 so a regenerated file diffs cleanly. Add `--include-superseded` to keep replaced
-decisions, marked with what replaced them.
+decisions, marked with what replaced them. Each row is dated by its event
+time (`metadata.occurred_at`) when it has one. With `--out <path> --check` it
+writes nothing and exits 1, printing `stale: <path>`, when the file differs
+from what it would render. `--check` needs the daemon already running and
+fails closed without one, so it never opens the store itself.
 
 `rusty-remind-me decisions normalize [--project <p>]` and
 `rusty-remind-me decisions import <DECISIONS.md> --project <p>` print dry-run

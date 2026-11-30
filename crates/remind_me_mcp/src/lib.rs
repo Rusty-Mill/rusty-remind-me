@@ -3063,6 +3063,7 @@ fn handler_table(req_id: Value) -> Value {
                             "entity": { "type": "string", "description": "Only memories about this entity, by name or alias: linked to it, or naming it as subject or object. An unknown entity matches nothing." },
                             "topic": { "type": "string", "description": "Only memories in this topic or any topic below it, e.g. Systems Engineering. An unknown topic matches nothing." },
                             "repo": { "type": "string", "description": "Only memories written in this git repository (origin remote, any URL form, e.g. github.com/owner/repo)" },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "Only memories of this type, e.g. decision: the live decisions (superseded ones stay hidden)" },
                             "project": { "type": "string", "description": "Only memories written in this project (case-insensitive)" },
                             "project_status": { "type": "string", "enum": ["active", "dormant", "abandoned"], "description": "Only memories whose project is a registered project (remind_me_project, by name or alias) with this status" },
                             "branch": { "type": "string", "description": "Only memories written on this git branch" },

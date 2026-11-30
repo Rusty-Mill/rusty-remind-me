@@ -1,4 +1,4 @@
-//! `remind_me_search`'s tag, entity and repo filters: each alone, combined,
+//! `remind_me_search`'s tag, entity, repo and memory_type filters: each alone,
 //! and on both halves of the hybrid search.
 
 use remind_me_core::db::memories::{Memories, NewMemory};
@@ -408,4 +408,70 @@ fn the_window_is_admitted_inside_the_semantic_scan() {
             .map(|r| r.memory.id)
             .collect();
     assert_eq!(got, ["kept"]);
+}
+
+fn kind(value: &str) -> SearchFilters {
+    SearchFilters {
+        memory_type: Some(value.into()),
+        ..Default::default()
+    }
+}
+
+/// Two live decisions, one superseded, and a fact and an untyped note on the
+/// same subject.
+fn typed_fixture(store: &Store<'_>) {
+    let row = |id: &str, memory_type: &str, superseded_by: Option<&str>| NewMemory {
+        memory_type: memory_type.into(),
+        superseded_by: superseded_by.map(str::to_string),
+        ..NewMemory::new(id, "store backend choice", NOW)
+    };
+    for memory in [
+        row("live", "decision", None),
+        row("live2", "decision", None),
+        row("old", "decision", Some("live")),
+        row("fact", "fact", None),
+        NewMemory::new("plain", "store backend choice", NOW),
+    ] {
+        Memories::new(store).insert(&memory).unwrap();
+    }
+}
+
+#[test]
+fn memory_type_keeps_only_live_memories_of_that_type() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    typed_fixture(&store);
+    let found = |filters: SearchFilters| ids(&store, &input("store backend", &[], filters));
+    assert_eq!(
+        found(kind("decision")),
+        ["live", "live2"],
+        "superseded hidden"
+    );
+    assert_eq!(found(kind("fact")), ["fact"]);
+    assert!(found(kind("blocker")).is_empty());
+    assert_eq!(found(kind("  ")).len(), 4, "blank is unset");
+
+    let mut listing = input("", &[], kind("decision"));
+    listing.window = since("2026-10-25T00:00:00Z");
+    assert_eq!(
+        ids(&store, &listing),
+        ["live", "live2"],
+        "window listing too"
+    );
+}
+
+#[test]
+fn an_unknown_memory_type_is_refused_naming_the_allowed_ones() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    typed_fixture(&store);
+    let err = queries::search_memories_with_embedder(
+        &store,
+        &input("store", &[], kind("decisions")),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown memory_type `decisions`"), "{err}");
+    assert!(err.contains("decision, action_item"), "{err}");
 }

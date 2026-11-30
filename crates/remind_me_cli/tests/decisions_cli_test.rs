@@ -61,7 +61,19 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
     let log_arg = log.to_string_lossy().to_string();
     let before = snapshot(&store_dir);
 
-    let runs: [(&[&str], Option<&str>); 7] = [
+    let check_out = log_dir.join("EXPORT.md");
+    let check_arg = check_out.to_string_lossy().to_string();
+    let check: &[&str] = &[
+        "export",
+        "--template",
+        "decisions",
+        "--project",
+        "mill",
+        "--out",
+        &check_arg,
+        "--check",
+    ];
+    let runs: [(&[&str], Option<&str>); 9] = [
         (&["dialogs", "check"], None),
         (&["dialogs", "backfill"], None),
         (&["dialogs", "rebuild-check"], Some("0")),
@@ -75,6 +87,8 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
             &["decisions", "import", &log_arg, "--project", "mill"],
             Some("0"),
         ),
+        (check, None),
+        (check, Some("0")),
     ];
     for (args, daemon) in runs {
         let out = cli(&db, args, daemon);
@@ -88,6 +102,7 @@ fn with_no_daemon_read_only_commands_fail_closed_and_touch_nothing() {
         assert!(out.stdout.is_empty(), "{args:?} printed a plan");
     }
 
+    assert!(!check_out.exists(), "export --check wrote no file");
     assert_eq!(
         snapshot(&store_dir),
         before,

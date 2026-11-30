@@ -266,3 +266,22 @@ fn a_search_the_store_cannot_bound_keeps_the_memories_path() {
     tagged.tags = Some(vec!["x".into()]);
     assert!(ids(&db.store(), &tagged).is_empty());
 }
+
+#[test]
+fn a_memory_type_filter_narrows_the_store_bounded_listing() {
+    let (_dir, db, [one, two, _three]) = seeded();
+    let store = db.store();
+    testing::set_memory_column(&store, &two, "memory_type", "fact".to_string()).unwrap();
+    let typed = |kind: &str| {
+        let mut input = input(window(Some(T1), None));
+        input.filters.memory_type = Some(kind.into());
+        ids(&store, &input)
+    };
+    assert_eq!(
+        typed("fact"),
+        std::slice::from_ref(&two),
+        "only the fact, never more"
+    );
+    assert!(typed("decision").is_empty());
+    assert!(!typed("fact").contains(&one));
+}

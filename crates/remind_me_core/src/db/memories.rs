@@ -285,6 +285,8 @@ pub struct Narrowing {
     pub topic: Option<HashSet<String>>,
     /// Normalized with [`crate::context::normalize_remote`].
     pub repo: Option<String>,
+    /// Only memories of this kind.
+    pub memory_type: Option<crate::kinds::MemoryKind>,
     /// Only memories with no project. A scope's unset project admits every
     /// project; this admits none.
     pub projectless: bool,
@@ -316,6 +318,9 @@ impl Narrowing {
                     .and_then(crate::context::normalize_remote)
                     .is_some_and(|got| got.eq_ignore_ascii_case(want))
             })
+            && self
+                .memory_type
+                .is_none_or(|want| memory.memory_type.as_deref() == Some(want.as_str()))
             && (!self.projectless || memory.project.is_none())
     }
 

@@ -29,6 +29,15 @@ copy the file's text anywhere.
   before Nano answers, whatever its RECOMMEND says: leave that item pending
   and continue unrelated work.
 
+## Decisions: a generated DECISIONS.md is a snapshot
+
+A D-number read from a DECISIONS.md whose header says `Generated from
+remind-me` is a snapshot. Before relying on it, search remind-me (`project`,
+query `D<n>`) and use the stored decision; if they differ, remind-me wins and
+the file is stale (regenerate it with the command in its header, and check it
+with `--check`). A hand-written pack file stays authoritative until it is
+generated (pack D36, D179).
+
 ## Commit signing: retry once, then commit unsigned and say so
 
 This environment signs commits via a helper at `/tmp/code-sign` (a symlink to

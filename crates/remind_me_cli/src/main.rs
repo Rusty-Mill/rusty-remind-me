@@ -1070,9 +1070,12 @@ fn daemon_plan<T: serde::de::DeserializeOwned>(
 
 const EXPORT_USAGE: &str = "\
 Usage: rusty-remind-me export --template decisions --project <PROJECT>
-                              [--include-superseded] [--out <PATH>]
+                              [--include-superseded] [--out <PATH> [--check]]
   Renders the project's decision memories as a markdown log; prints to
-  stdout unless --out names a file.";
+  stdout unless --out names a file. --check writes nothing: it exits 0 when
+  PATH already holds the rendered log, else prints \"stale: PATH\" and
+  exits 1 (a missing file is stale). It reads through a daemon that is
+  already running and fails closed without one.";
 
 /// Parsed `export` arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -1080,6 +1083,8 @@ struct ExportArgs {
     project: String,
     include_superseded: bool,
     out: Option<std::path::PathBuf>,
+    /// Compare `out` with the rendered log instead of writing it (D178).
+    check: bool,
 }
 
 /// `export`'s flags. `--template` is required and `decisions` is its only
@@ -1089,12 +1094,18 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
     let mut project: Option<String> = None;
     let mut include_superseded = false;
     let mut out: Option<std::path::PathBuf> = None;
+    let mut check = false;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
             "--include-superseded" => {
                 include_superseded = true;
+                i += 1;
+                continue;
+            }
+            "--check" => {
+                check = true;
                 i += 1;
                 continue;
             }
@@ -1122,11 +1133,25 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("Error: --project is required.\n{EXPORT_USAGE}"))?;
+    if check && out.is_none() {
+        return Err(format!("Error: --check needs --out.\n{EXPORT_USAGE}"));
+    }
     Ok(ExportArgs {
         project,
         include_superseded,
         out,
+        check,
     })
+}
+
+/// Whether `path` already holds `rendered` byte for byte. A missing file is
+/// not current; any other read failure is an error, not "stale".
+fn export_is_current(path: &std::path::Path, rendered: &str) -> Result<bool, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes == rendered.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Error: cannot read {}: {e}", path.display())),
+    }
 }
 
 const ADMIN_USAGE: &str = "\
@@ -1319,11 +1344,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
-                let log: String = Store::open(&db_path)?.call(Op::DecisionsLog {
+                let op = Op::DecisionsLog {
                     project: parsed.project,
                     include_superseded: parsed.include_superseded,
-                })?;
+                };
+                // `--check` promises to write nothing, and opening the store
+                // runs housekeeping that writes: it reads through a daemon
+                // that is already running, or fails closed (as `decisions`).
+                let log: String = if parsed.check {
+                    daemon_plan(&mut daemon::existing_daemon(&db_path)?, op)?
+                } else {
+                    Store::open(&db_path)?.call(op)?
+                };
                 match parsed.out {
+                    Some(path) if parsed.check => {
+                        if !export_is_current(&path, &log)? {
+                            println!("stale: {}", path.display());
+                            std::process::exit(1);
+                        }
+                    }
                     Some(path) => std::fs::write(&path, log)
                         .map_err(|e| format!("Error: cannot write {}: {e}", path.display()))?,
                     None => print!("{log}"),
@@ -2408,6 +2447,23 @@ mod tests {
     }
 
     #[test]
+    fn export_check_compares_bytes_and_treats_a_missing_file_as_stale() {
+        let dir = std::env::temp_dir().join(format!("rrm-export-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("DECISIONS.md");
+        assert_eq!(export_is_current(&path, "log\n"), Ok(false), "missing");
+        std::fs::write(&path, "log\n").expect("write");
+        assert_eq!(export_is_current(&path, "log\n"), Ok(true));
+        assert_eq!(export_is_current(&path, "log \n"), Ok(false), "edited");
+        assert!(
+            export_is_current(&dir, "log\n").is_err(),
+            "a directory is an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_needs_the_decisions_template_and_a_project() {
         assert_eq!(
             parse_export_args(&args(&[
@@ -2423,13 +2479,28 @@ mod tests {
                 project: "mill".into(),
                 include_superseded: true,
                 out: Some("D.md".into()),
+                check: false,
             })
+        );
+        assert_eq!(
+            parse_export_args(&args(&[
+                "--template",
+                "decisions",
+                "--project",
+                "mill",
+                "--check",
+                "--out",
+                "D.md",
+            ]))
+            .map(|a| a.check),
+            Ok(true)
         );
         for bad in [
             &["--project", "mill"][..],
             &["--template", "roadmap", "--project", "mill"],
             &["--template", "decisions"],
             &["--template", "decisions", "--project", "mill", "stray"],
+            &["--template", "decisions", "--project", "mill", "--check"],
             &["--template"],
         ] {
             assert!(parse_export_args(&args(bad)).is_err(), "{bad:?}");

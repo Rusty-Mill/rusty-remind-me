@@ -2096,3 +2096,36 @@ fn a_link_to_a_renamed_repeat_the_file_still_means_retires_it() {
     assert!(again.added.is_empty());
     assert!(again.plan.changed.is_empty(), "{:?}", again.plan.changed);
 }
+
+#[test]
+fn apply_writes_the_logged_day_as_event_time() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let log = parse_log(
+        "| # | Date | Decision | Why |\n|---|---|---|---|\n\
+         | D1 | 2026-11-18 | Use the engine store | Measured |\n\
+         | D2 |  | Use SQLite | Benchmark |\n",
+    );
+
+    let applied = apply_import(&store, &log, "rusty-remind-me", "d.md").unwrap();
+    let memories = Memories::new(&store);
+    let got = |r: &str| {
+        let id = applied
+            .added
+            .iter()
+            .find(|a| a.decision_ref == r)
+            .and_then(|a| a.memory_id.clone())
+            .unwrap();
+        memories.get_live(&id).unwrap().unwrap()
+    };
+    let d1 = got("D1");
+    assert_eq!(d1.metadata["date"], "2026-11-18");
+    assert_eq!(
+        d1.metadata["occurred_at"],
+        json!({ "from": "2026-11-18T00:00:00Z", "to": "2026-11-19T00:00:00Z" })
+    );
+    assert!(
+        got("D2").metadata.get("occurred_at").is_none(),
+        "no Date, no event time"
+    );
+}
