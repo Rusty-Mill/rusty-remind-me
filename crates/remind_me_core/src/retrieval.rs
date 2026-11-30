@@ -736,6 +736,12 @@ impl Deadline {
         }
     }
 
+    /// Time left before the deadline, or `None` when unbounded.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.limit
+            .map(|limit| limit.saturating_sub(self.started.elapsed()))
+    }
+
     pub fn elapsed_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }

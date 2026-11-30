@@ -105,6 +105,15 @@ pub trait DialogStore {
     ///
     /// [`StoreError`] if the store cannot be read.
     fn count(&self) -> Result<u64>;
+    /// Visit every dialog in no particular order, streaming rows as they
+    /// are read: no sort, so nothing is held in temporary storage before
+    /// the first visit. An error from `visit` stops the scan and is
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the store cannot be read, or `visit`'s error.
+    fn for_each(&self, visit: &mut dyn FnMut(DialogRecord) -> Result<()>) -> Result<()>;
     /// Visit every dialog, oldest first (ties by id). An error from `visit`
     /// stops the scan and is returned.
     ///
@@ -254,6 +263,23 @@ pub mod conformance {
         assert!(s.for_capture("none").unwrap().is_empty());
     }
 
+    pub fn for_each_visits_every_row_and_stops_on_error(s: &mut dyn DialogStore) {
+        s.append(&record("b", "c1", "2026-11-25T00:00:02Z", "2"))
+            .unwrap();
+        s.append(&record("a", "c2", "2026-11-25T00:00:01Z", "1"))
+            .unwrap();
+        let mut ids = Vec::new();
+        s.for_each(&mut |r| {
+            ids.push(r.id);
+            Ok(())
+        })
+        .unwrap();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
+        let stopped = s.for_each(&mut |_| Err(StoreError::Invalid("stop".into())));
+        assert!(matches!(stopped, Err(StoreError::Invalid(_))));
+    }
+
     pub fn scan_visits_every_row_oldest_first(s: &mut dyn DialogStore) {
         s.append(&record("b", "c1", "2026-11-25T00:00:02Z", "2"))
             .unwrap();
@@ -294,6 +320,10 @@ macro_rules! dialog_conformance {
         #[test]
         fn dialog_for_capture_is_oldest_first() {
             conformance::for_capture_is_oldest_first(&mut $make);
+        }
+        #[test]
+        fn dialog_for_each_visits_every_row_and_stops_on_error() {
+            conformance::for_each_visits_every_row_and_stops_on_error(&mut $make);
         }
         #[test]
         fn dialog_scan_visits_every_row_oldest_first() {
