@@ -14,6 +14,8 @@
 
 use crate::db::artifacts::{Appended, ArtifactLog, ArtifactStore, NewArtifact};
 use serde::Serialize;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The artifact `source` every clipped Raindrop page is stored under.
@@ -293,9 +295,12 @@ pub fn markdown_files(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Meta
 }
 
 /// The text of the entry listed as `path` with metadata `listed`, read only
-/// if it is a regular file in the folder, not a link, and the file opened is
-/// the one listed. Comparing the opened file's identity with the listing
-/// catches an entry swapped for a link between the scan and the read.
+/// if the entry is a regular file in the folder, not a link, both when it
+/// was listed and after it was opened, and the opened file is that same
+/// file with no other name. std cannot open without following a link, so
+/// the entry is checked again after the open: a link put in its place,
+/// even one to the listed file moved out of the folder, is refused. The
+/// bytes read are always those of the file that was listed in the folder.
 #[cfg(unix)]
 fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipError> {
     use std::io::Read;
@@ -304,7 +309,13 @@ fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipErr
     }
     let mut file = std::fs::File::open(path).map_err(|_| err("not readable"))?;
     let opened = file.metadata().map_err(|_| err("not readable"))?;
-    if !opened.is_file() || !same_file(listed, &opened) {
+    let entry = std::fs::symlink_metadata(path).map_err(|_| err("not readable"))?;
+    let unchanged = opened.is_file()
+        && entry.is_file()
+        && same_inode(listed, &opened)
+        && same_inode(listed, &entry)
+        && opened.nlink() == 1;
+    if !unchanged {
         return Err(err(
             "changed while it was read; not a regular file in the folder",
         ));
@@ -315,17 +326,15 @@ fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipErr
     Ok(text)
 }
 
-/// Whether `opened` is the file `listed` described, with no other name: a
-/// hard link would give the folder a file that also lives elsewhere.
 #[cfg(not(unix))]
 fn read_entry(_: &Path, _: &std::fs::Metadata) -> Result<String, ClipError> {
     Err(err(UNCONFINED))
 }
 
+/// Whether `a` and `b` describe the same file (device and inode).
 #[cfg(unix)]
-fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (listed.dev(), listed.ino()) == (opened.dev(), opened.ino()) && opened.nlink() == 1
+fn same_inode(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 /// Only Unix has the handle identity (device, inode, link count) that keeps
@@ -661,6 +670,23 @@ content_hash: abc\n\
         std::fs::remove_file(path).unwrap();
         std::os::unix::fs::symlink(root.join("outside.md"), path).unwrap();
         std::fs::write(root.join("outside.md"), OUTSIDE).unwrap();
+        let e = read_entry(path, meta).unwrap_err();
+        assert!(e.0.contains("changed while it was read"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_listed_file_moved_out_and_linked_back_is_refused() {
+        let root = scratch("moved");
+        let dir = root.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.md"), PAGE).unwrap();
+        let listed = markdown_files(&dir).unwrap();
+        let (path, meta) = &listed[0];
+        let moved = root.join("moved.md");
+        std::fs::rename(path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, path).unwrap();
         let e = read_entry(path, meta).unwrap_err();
         assert!(e.0.contains("changed while it was read"), "{e}");
         let _ = std::fs::remove_dir_all(&root);

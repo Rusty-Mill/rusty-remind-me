@@ -42,7 +42,8 @@ for the artifact module and the dialog store (D75), and only for those two
    reason naming the column. Move it aside and ingest again.
    Clipped-page ingest (`clip_import`, #1311) reads only regular entries
    directly in the folder and checks each opened file's device, inode and
-   link count against the listing. That identity exists only on Unix in
+   link count against the listing, then checks the entry again after the
+   open, since std cannot open without following a link. That identity exists only on Unix in
    std, so ingest refuses on other platforms before reading or creating
    anything.
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
