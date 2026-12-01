@@ -521,6 +521,10 @@ pub struct Report {
     pub measured: BTreeMap<String, Scores>,
     /// `mode/strategy/kind`, for the `+dates` lift lines; not gated.
     pub kinds: BTreeMap<String, Scores>,
+    /// Each `+dates` run's `auto` kinds searched again without inference
+    /// on the same store, keyed as its plain mode (`keyword/auto/dated`):
+    /// the lift's other arm, so both see the same calendar placement.
+    pub undated: BTreeMap<String, Scores>,
     pub violations: Vec<String>,
     /// `mode/strategy` of each search that degraded, once per search.
     pub degraded: Vec<String>,
@@ -556,7 +560,15 @@ pub fn evaluate_in(
     for (name, strategy) in STRATEGIES {
         let mut all = Vec::new();
         let mut by_kind: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
+        let mut undated: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
         for g in &golden {
+            if dates && strategy == RetrievalStrategy::Auto {
+                let plain = ranked(&store, g, strategy, embedder, false);
+                undated
+                    .entry(g.kind.as_str())
+                    .or_default()
+                    .push(score_row(&plain, &g.relevant));
+            }
             let (ranking, degraded) = ranked_outcome(&store, g, strategy, embedder, dates);
             if degraded {
                 report.degraded.push(format!("{mode}/{name}"));
@@ -566,11 +578,7 @@ pub fn evaluate_in(
                     .violations
                     .push(format!("{mode}/{name}: {:?} surfaced {leak}", g.query));
             }
-            let row = (
-                recall_at(&ranking, &g.relevant, 5),
-                recall_at(&ranking, &g.relevant, DEPTH),
-                reciprocal_rank(&ranking, &g.relevant),
-            );
+            let row = score_row(&ranking, &g.relevant);
             if g.entity.is_some() && row.1 == 0.0 {
                 report.violations.push(format!(
                     "{mode}/{name}: {:?} with its entity filter found nothing relevant",
@@ -604,6 +612,12 @@ pub fn evaluate_in(
             let _ = writeln!(out, "  {kind:30} {} (n={})", fmt(&scores), rows.len());
             report.kinds.insert(format!("{key}/{kind}"), scores);
         }
+        let plain_mode = mode.replace("+dates", "");
+        for (kind, rows) in &undated {
+            report
+                .undated
+                .insert(format!("{plain_mode}/{name}/{kind}"), Scores::mean(rows));
+        }
         if dates {
             report.measured.insert(key, total);
         } else {
@@ -612,9 +626,19 @@ pub fn evaluate_in(
     }
 }
 
+/// Recall@5, recall@10 and reciprocal rank of one ranking.
+fn score_row(ranking: &[String], relevant: &[String]) -> (f64, f64, f64) {
+    (
+        recall_at(ranking, relevant, 5),
+        recall_at(ranking, relevant, DEPTH),
+        reciprocal_rank(ranking, relevant),
+    )
+}
+
 /// Each kind's change under `auto` when date phrases are inferred, as
 /// `(plain key, recall@5 lift, MRR lift)`: the measurement behind turning
-/// `REMIND_ME_DATE_PHRASES` on by default.
+/// `REMIND_ME_DATE_PHRASES` on by default. Both arms search the `+dates`
+/// run's store, so fixture placement cannot pass for lift.
 pub fn date_lift(report: &Report) -> Vec<(String, f64, f64)> {
     report
         .kinds
@@ -622,7 +646,7 @@ pub fn date_lift(report: &Report) -> Vec<(String, f64, f64)> {
         .filter(|(k, _)| k.contains("+dates/auto/"))
         .filter_map(|(key, dated)| {
             let plain_key = key.replace("+dates", "");
-            let plain = report.kinds.get(&plain_key)?;
+            let plain = report.undated.get(&plain_key)?;
             Some((
                 plain_key,
                 dated.recall_at_5 - plain.recall_at_5,
