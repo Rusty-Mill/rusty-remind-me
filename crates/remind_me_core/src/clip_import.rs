@@ -296,6 +296,7 @@ pub fn markdown_files(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Meta
 /// if it is a regular file in the folder, not a link, and the file opened is
 /// the one listed. Comparing the opened file's identity with the listing
 /// catches an entry swapped for a link between the scan and the read.
+#[cfg(unix)]
 fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipError> {
     use std::io::Read;
     if !listed.is_file() {
@@ -303,7 +304,7 @@ fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipErr
     }
     let mut file = std::fs::File::open(path).map_err(|_| err("not readable"))?;
     let opened = file.metadata().map_err(|_| err("not readable"))?;
-    if !opened.is_file() || !same_file(listed, &opened, path) {
+    if !opened.is_file() || !same_file(listed, &opened) {
         return Err(err(
             "changed while it was read; not a regular file in the folder",
         ));
@@ -316,19 +317,33 @@ fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipErr
 
 /// Whether `opened` is the file `listed` described, with no other name: a
 /// hard link would give the folder a file that also lives elsewhere.
+#[cfg(not(unix))]
+fn read_entry(_: &Path, _: &std::fs::Metadata) -> Result<String, ClipError> {
+    Err(err(UNCONFINED))
+}
+
 #[cfg(unix)]
-fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata, _: &Path) -> bool {
+fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (listed.dev(), listed.ino()) == (opened.dev(), opened.ino()) && opened.nlink() == 1
 }
 
-/// Without inode numbers in std, the entry is checked again after the open:
-/// still a regular file, not a link, and the same size as listed.
-#[cfg(not(unix))]
-fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata, path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && now.len() == listed.len())
-        && opened.len() == listed.len()
+/// Only Unix has the handle identity (device, inode, link count) that keeps
+/// every read inside the folder; elsewhere ingest fails closed, before any
+/// entry is read, rather than read a file it cannot confine.
+#[cfg(unix)]
+fn refuse_an_unconfined_platform() -> Result<(), ClipError> {
+    Ok(())
 }
+
+#[cfg(not(unix))]
+fn refuse_an_unconfined_platform() -> Result<(), ClipError> {
+    Err(err(UNCONFINED))
+}
+
+#[cfg(not(unix))]
+const UNCONFINED: &str =
+    "artifact ingest runs only on Unix, where each file read can be confined to the folder";
 
 /// Ingest every clipped page in `dir` through `log`, at `ingested_at`.
 /// With `log` `None` it only parses (a dry run, which opens no store). A
@@ -338,6 +353,7 @@ fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata, path: &Path
 ///
 /// # Errors
 ///
+/// On a platform other than Unix, always, before anything is read.
 /// [`std::io::Error`] if `dir` cannot be listed; a store error stops the
 /// run, since every later file would fail the same way.
 pub fn ingest_dir<S: ArtifactStore>(
@@ -345,6 +361,7 @@ pub fn ingest_dir<S: ArtifactStore>(
     mut log: Option<&mut ArtifactLog<S>>,
     ingested_at: &str,
 ) -> Result<IngestReport, Box<dyn std::error::Error>> {
+    refuse_an_unconfined_platform()?;
     let files = markdown_files(dir)?;
     let mut report = IngestReport {
         files: files.len(),
@@ -377,7 +394,8 @@ pub fn ingest_dir<S: ArtifactStore>(
 }
 
 /// Ingest `dir` into the artifact store beside the database `db`, now.
-/// A dry run parses only and does not create the store.
+/// A dry run parses only and does not create the store. Off Unix it
+/// refuses before anything is opened or created.
 ///
 /// # Errors
 ///
@@ -387,6 +405,7 @@ pub fn run(
     dir: &Path,
     dry_run: bool,
 ) -> Result<IngestReport, Box<dyn std::error::Error>> {
+    refuse_an_unconfined_platform()?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     if dry_run {
         return ingest_dir::<crate::db::sqlite::SqliteArtifacts>(dir, None, &now);
@@ -401,7 +420,9 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::blobs::BlobStore;
+    #[cfg(unix)]
     use crate::db::sqlite::SqliteArtifacts;
 
     /// A file as the clip core renders it (dbs-clip frontmatter.rs).
@@ -506,6 +527,7 @@ content_hash: abc\n\
         assert!(!parse(&text).unwrap_err().0.contains(secret));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ingest_is_idempotent_and_reclips_of_the_same_body_are_duplicates() {
         let dir = scratch("idem");
@@ -549,6 +571,7 @@ content_hash: abc\n\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dry_run_parses_but_opens_no_store() {
         let dir = scratch("dry");
@@ -584,6 +607,7 @@ content_hash: abc\n\
     }
 
     /// A page outside the folder that must never be read through it.
+    #[cfg(unix)]
     const OUTSIDE: &str =
         "---\nraindrop_id: 999\nsource: \"https://outside.example/\"\n---\nsecret\n";
 
@@ -625,6 +649,7 @@ content_hash: abc\n\
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_entry_swapped_after_the_listing_is_refused() {
         let root = scratch("swap");
@@ -634,16 +659,14 @@ content_hash: abc\n\
         let listed = markdown_files(&dir).unwrap();
         let (path, meta) = &listed[0];
         std::fs::remove_file(path).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("outside.md"), path).unwrap();
         std::fs::write(root.join("outside.md"), OUTSIDE).unwrap();
-        #[cfg(not(unix))]
-        std::fs::write(path, OUTSIDE).unwrap();
         let e = read_entry(path, meta).unwrap_err();
         assert!(e.0.contains("changed while it was read"), "{e}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_store_from_before_published_at_is_refused_before_any_write() {
         let root = scratch("older");
@@ -660,6 +683,20 @@ content_hash: abc\n\
         let e = run(&db, &dir, false).unwrap_err();
         assert!(e.to_string().contains("published_at"), "{e}");
         assert!(!store_dir.join("blobs").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn off_unix_ingest_refuses_before_reading_or_creating_anything() {
+        let root = scratch("unconfined");
+        std::fs::write(root.join("1.md"), PAGE).unwrap();
+        let db = root.join("memory.engine");
+        for dry_run in [true, false] {
+            let e = run(&db, &root, dry_run).unwrap_err();
+            assert!(e.to_string().contains("only on Unix"), "{e}");
+        }
+        assert!(!crate::db::artifacts::dir_beside(&db).unwrap().exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
