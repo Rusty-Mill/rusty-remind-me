@@ -36,7 +36,10 @@ for the artifact module and the dialog store (D75), and only for those two
    9999, so the raw column sorts in time order; ties go by id. Every
    `append` refuses a row that is not in that form or lacks a source or
    source id (`check`), and ingest builds and checks the whole row before
-   it writes the blob.
+   it writes the blob. `published_at` has no migration: a file made with
+   #1190's first table (a development or test copy; none on a host) is
+   refused when opened, before any pragma, DDL or blob write, with a
+   reason naming the column. Move it aside and ingest again.
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
    text field but the two timestamps (source, source id, url, title, tags,
    highlights, fetch path, body) before deriving the id and hash (D15),

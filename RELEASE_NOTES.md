@@ -9,8 +9,14 @@ Dated entries, newest first. One entry per merged pull request.
 - `clip_import` (library): `parse` validates the frontmatter at the boundary. It refuses a file with no frontmatter, a repeated key, a line the clip core never writes, a missing or non-numeric `raindrop_id`, a non-http(s) `source`, or a `saved` or `published` that is not `YYYY-MM-DD`. Errors name the line and key, never the value.
 - `ArtifactRecord.published_at` and `NewArtifact.published_at` (optional, canonical UTC like `saved_at`, not part of the id), a column in the initial `artifacts` table. No migration: no `artifacts.sqlite3` exists on any host yet (D198). ADR-0039 item 3 names it.
 
+### Known limitation
+- An `artifacts.sqlite3` made with #1190's first table (no `published_at`) is not migrated. `SqliteArtifacts::open` refuses it with a reason naming the column, before any pragma, DDL or blob write, and leaves the file as it was. Move such a file aside and ingest again; none exists on a host.
+
+### Security
+- Ingest reads only regular files directly in the folder. A `.md` entry that is a symbolic link (to a file inside or outside the folder) or a hard link with another name is refused and never read, in both dry run and write mode. The file opened is checked against the listing (device and inode on Unix), so an entry swapped for a link between the scan and the read is refused too.
+
 ### Tests
-- The clip core's exact shape parses, including escaped quotes, nulls, CRLF and empty lists. Each kind of bad frontmatter is refused with a clear reason, and a refusal never echoes the value (sentinel). Ingesting a folder twice adds nothing. A re-clip with a new `clipped` date is a duplicate, and a changed body is a second version that keeps `published_at`. Non-page files are reported, not ingested. A dry run creates no store. Conformance now covers `published_at` round-trip and refusal. CLI argument parsing.
+- The clip core's exact shape parses, including escaped quotes, nulls, CRLF and empty lists. Each kind of bad frontmatter is refused with a clear reason, and a refusal never echoes the value (sentinel). Ingesting a folder twice adds nothing. A re-clip with a new `clipped` date is a duplicate, and a changed body is a second version that keeps `published_at`. Non-page files are reported, not ingested. A dry run creates no store. Links out of the folder (symbolic, symbolic within, hard) are refused in both modes and only the real page is stored; an entry swapped after the listing is refused; an older-schema file is refused byte-for-byte unchanged, before any blob is written. Conformance now covers `published_at` round-trip and refusal. CLI argument parsing.
 ## 2026-12-01 — Retrieval eval: gated scores no longer move with the calendar
 
 ### Fixed

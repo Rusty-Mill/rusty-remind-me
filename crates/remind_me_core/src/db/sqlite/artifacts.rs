@@ -38,16 +38,41 @@ pub struct SqliteArtifacts {
     conn: Connection,
 }
 
+/// Refuse an `artifacts` table made before `published_at` (#1190's first
+/// schema): `CREATE TABLE IF NOT EXISTS` would keep it, and every append
+/// would then fail after its blob was written. No migration: no such file
+/// exists on any host (D198). Checked before any pragma or DDL, so the
+/// file is left as it was.
+fn refuse_an_older_table(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('artifacts')")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(sqlite_error)?;
+    if columns.is_empty() || columns.iter().any(|c| c == "published_at") {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "{FILE} predates the published_at column (#1311) and is not migrated; \
+         move it aside and ingest again"
+    )))
+}
+
 impl SqliteArtifacts {
     /// Open (or create) the artifact file in `dir`.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Engine`] if the directory or file cannot be opened.
+    /// [`StoreError::Engine`] if the directory or file cannot be opened;
+    /// [`StoreError::Invalid`] if the file holds a table made before
+    /// `published_at`, which is left untouched.
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)
             .map_err(|e| StoreError::Engine(format!("artifacts: {}: {e}", dir.display())))?;
         let conn = Connection::open(dir.join(FILE)).map_err(sqlite_error)?;
+        refuse_an_older_table(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
             .map_err(sqlite_error)?;
         Self::with_schema(conn)
@@ -202,6 +227,14 @@ impl ArtifactStore for SqliteArtifacts {
     }
 }
 
+/// The #1190 table, before `published_at`, for tests of the refusal.
+#[cfg(test)]
+pub(crate) const OLDER_TABLE: &str = "CREATE TABLE artifacts (
+    id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+    url TEXT, title TEXT, saved_at TEXT, ingested_at TEXT NOT NULL,
+    tags TEXT NOT NULL, highlights TEXT NOT NULL, fetch_path TEXT,
+    head TEXT NOT NULL, body_hash TEXT NOT NULL, body_bytes INTEGER NOT NULL);";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +280,32 @@ mod tests {
         }
 
         crate::artifact_conformance!(*fresh());
+    }
+
+    #[test]
+    fn a_file_from_before_published_at_is_refused_and_left_as_it_was() {
+        let dir = scratch("older");
+        std::fs::create_dir_all(&dir).unwrap();
+        Connection::open(dir.join(FILE))
+            .unwrap()
+            .execute_batch(OLDER_TABLE)
+            .unwrap();
+        let before = std::fs::read(dir.join(FILE)).unwrap();
+        let Err(StoreError::Invalid(reason)) = SqliteArtifacts::open(&dir) else {
+            panic!("an older table was opened");
+        };
+        assert!(reason.contains("published_at"), "{reason}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before);
+        let names: Vec<String> = Connection::open(dir.join(FILE))
+            .unwrap()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(names.is_empty(), "DDL ran on the older file: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
