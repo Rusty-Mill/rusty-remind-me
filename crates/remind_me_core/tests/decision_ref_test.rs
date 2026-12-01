@@ -145,3 +145,15 @@ fn next_after_the_last_number_is_refused_with_nothing_written() {
     let decisions = Memories::new(&store).ever_of_type("decision").unwrap();
     assert_eq!(decisions.len(), 1, "the refused add wrote a row");
 }
+
+#[test]
+fn a_padded_spelling_of_a_held_number_is_refused_with_nothing_written() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let legacy = decision(&store, "a", "D012").unwrap();
+
+    assert!(refusal(decision(&store, "a", "D12")).contains(&legacy.id));
+    let decisions = Memories::new(&store).ever_of_type("decision").unwrap();
+    assert_eq!(decisions.len(), 1, "the refused add wrote a row");
+    assert_eq!(reference(&decision(&store, "a", "D12b").unwrap()), "D12b");
+}

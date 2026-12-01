@@ -105,7 +105,11 @@ pub(crate) fn settle(
             Ok(())
         }
         RefRequest::Claim(reference) => {
-            let Some(holder) = in_project().find(|m| stored_ref(m) == Some(reference.as_str()))
+            // Compared as parsed (number, suffix), so `D012` and `D12` are
+            // one number while `D12b` stays its own.
+            let identity = ref_number(reference);
+            let Some(holder) =
+                in_project().find(|m| stored_ref(m).and_then(ref_number) == identity)
             else {
                 set_ref(row, reference.clone());
                 return Ok(());
@@ -296,6 +300,23 @@ mod tests {
         let mut row = new_row(Some("p"), "D7");
         let message = refused(settle(&RefRequest::Claim("D7".into()), &held, &mut row));
         assert_eq!(message, "D7 is taken in p by mem_a; pass \"next\"");
+    }
+
+    #[test]
+    fn a_padded_or_unpadded_spelling_of_a_held_number_is_taken() {
+        for (held_ref, claimed) in [("D012", "D12"), ("D12", "D012")] {
+            let held = [decision("mem_a", Some("p"), held_ref)];
+            let mut row = new_row(Some("p"), claimed);
+            let message = refused(settle(&RefRequest::Claim(claimed.into()), &held, &mut row));
+            assert_eq!(
+                message,
+                format!("{claimed} is taken in p by mem_a; pass \"next\"")
+            );
+        }
+        let held = [decision("a", Some("p"), "D012")];
+        let mut row = new_row(Some("p"), "D12b");
+        settle(&RefRequest::Claim("D12b".into()), &held, &mut row).unwrap();
+        assert_eq!(row.metadata[REF_KEY], "D12b");
     }
 
     #[test]
