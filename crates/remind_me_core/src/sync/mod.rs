@@ -181,6 +181,42 @@ pub fn with_call_credential<R>(
     f()
 }
 
+/// Who is calling on this thread: the forwarded caller, the verified
+/// credential and the daemon session. A call that hands its work to a
+/// thread of its own (the dashboard's local-model runs) carries this along,
+/// so what the worker writes is stamped as the caller's, not the server's.
+#[derive(Debug, Clone, Default)]
+pub struct CallContext {
+    client: Option<Option<String>>,
+    credential: Option<crate::clients::Credential>,
+    session: Option<crate::daemon::session::Session>,
+}
+
+impl CallContext {
+    /// This thread's caller.
+    pub fn capture() -> Self {
+        Self {
+            client: CALL_CLIENT.with(|slot| slot.borrow().clone()),
+            credential: CALL_CREDENTIAL.with(|slot| slot.borrow().clone()),
+            session: crate::daemon::session::current(),
+        }
+    }
+
+    /// Run `f` as that caller. The session is entered for the rest of the
+    /// thread's life, so call this only on a thread made for the work.
+    pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        if let Some(session) = self.session {
+            crate::daemon::session::enter(session);
+        }
+        let credential = self.credential;
+        let as_credential = move || with_call_credential(credential, f);
+        match self.client {
+            Some(identity) => with_call_client(identity, as_credential),
+            None => as_credential(),
+        }
+    }
+}
+
 /// Who is calling, as [`crate::clients::Registry::resolve`] reads it.
 pub fn current_caller() -> crate::clients::Caller {
     crate::clients::Caller {
@@ -322,6 +358,38 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A worker thread started inside a call writes as that call's caller.
+    #[test]
+    fn a_captured_call_context_carries_the_caller_to_another_thread() {
+        let key = crate::clients::Credential::ApiKey("dashboard".into());
+        let mut session = crate::daemon::session::Session::default();
+        session
+            .vars
+            .insert(CLIENT_ENV.into(), "from-session".into());
+        let context = std::thread::spawn(move || {
+            crate::daemon::session::enter(session);
+            with_call_client(Some("bot".into()), || {
+                with_call_credential(Some(key), CallContext::capture)
+            })
+        })
+        .join()
+        .unwrap();
+        let seen = std::thread::spawn(move || context.run(current_caller))
+            .join()
+            .unwrap();
+        assert_eq!(
+            seen.credential,
+            Some(crate::clients::Credential::ApiKey("dashboard".into()))
+        );
+        assert_eq!(seen.handshake.as_deref(), Some("bot"));
+        assert_eq!(seen.env.as_deref(), Some("from-session"));
+
+        let bare = std::thread::spawn(|| CallContext::default().run(current_caller))
+            .join()
+            .unwrap();
+        assert_eq!(bare.credential, None);
+    }
 
     /// A stray literal `${user_config.KEY}` string -- what an MCP client's
     /// `env` substitution leaves behind when it fails to resolve -- reads

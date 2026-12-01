@@ -15,11 +15,15 @@ Dated entries, newest first. One entry per merged pull request.
 - The run holds the wiki compile's model slot, so the two never share the single local model.
 - A dry run lists what it would take and calls no model. With no artifact store beside the database, the command refuses and creates none.
 - Dashboard: the Import dialog has a "Distil with local model" panel (1 to 20 pages, default 5, with a Preview that only lists them). It goes through `POST /api/research/distill/auto` (`{"limit", "dry_run"}`), which starts the run on its own thread and answers 202, or 409 while one runs; `GET` reports the current or last run. The server-side runner is now shared with the wiki compile's (`background::Runs`); `/api/wiki/compile/auto` answers exactly as before.
+- The distiller opens the artifact store read-only (`SqliteArtifacts::open_read_only`). It creates nothing and runs no pragma or DDL, so a preview never initialises or changes the file, and a file without a current `artifacts` table is refused.
+- Titles, urls and retry reasons sent to the model are cut to 1,000 characters each (`MAX_LINE`), so the whole prompt stays bounded, not only the body. The stored artifact keeps them whole.
+- A dashboard run writes as the caller that started it: the worker thread carries the request's credential, forwarded client and daemon session (`sync::CallContext`), so its memories are stamped with that client and not the server's. The wiki compile's runs get the same.
 - Manual only: there is no scheduler (D16).
 - Search (card step 3): distilled memories are ordinary memories, so `remind_me_search` finds them like any other, `category: research` included. Their `metadata.source_artifact` leads back to the stored page through `ArtifactLog::resolve`. No tool or route returns the artifact; that would be a public API change for Nano (D3, QA.md).
 
 ### Tests
 - The distill endpoint, against a gated fake distiller: it starts at once and refuses a second start; an empty body takes the default limit; a dry run is passed through; a run that cannot start reports why; a panic does not leave it running; bad bodies, a missing key and other methods are refused before anything runs. The dashboard references the path, and the path answers.
+- A dashboard run sees the requesting key as its caller. A captured call context carries credential, client and session to another thread. A preview over an empty `artifacts.sqlite3` refuses and leaves it empty. The read-only opener creates nothing, refuses a file with no table, reads rows and refuses appends. Title, url and feedback are bounded.
 - Card step 3: the search `remind_me_search` runs finds a distilled fact under `category: research`, and its link resolves to the stored page's title and body.
 - Against a scripted distiller:
   - a good answer becomes linked `research` memories, and the provenance link round-trips to the stored body;

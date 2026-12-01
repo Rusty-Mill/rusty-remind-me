@@ -241,7 +241,10 @@ pub fn distill_with_configured_model(
     let dir = crate::db::artifacts::dir_beside(&path)
         .filter(|dir| dir.join(crate::db::sqlite::ARTIFACTS_FILE).is_file())
         .ok_or("no artifact store beside the database: run `artifacts ingest` first")?;
-    let store = crate::db::sqlite::SqliteArtifacts::open(&dir).map_err(|e| e.to_string())?;
+    // Read-only: distilling never appends an artifact, and a preview must
+    // not even initialise the file.
+    let store =
+        crate::db::sqlite::SqliteArtifacts::open_read_only(&dir).map_err(|e| e.to_string())?;
     let log = ArtifactLog::new(store, crate::blobs::BlobStore::new(dir.join("blobs")));
     if dry_run {
         return research_distill::run(db, &log, &NoModel, limit, true);
@@ -618,6 +621,23 @@ mod tests {
         let err = distill_with_configured_model(&db, 5, true).unwrap_err();
         assert!(err.contains("artifacts ingest"));
         assert!(!dir.join("memory.engine.artifacts").exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_preview_over_an_uninitialised_store_refuses_and_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("distill_empty_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("memory.engine")).unwrap();
+        let store = dir.join("memory.engine.artifacts");
+        std::fs::create_dir_all(&store).unwrap();
+        let file = store.join(crate::db::sqlite::ARTIFACTS_FILE);
+        std::fs::write(&file, b"").unwrap();
+        let err = distill_with_configured_model(&db, 5, true).unwrap_err();
+        assert!(err.contains("no artifacts table"), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

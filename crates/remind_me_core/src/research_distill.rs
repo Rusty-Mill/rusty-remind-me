@@ -39,6 +39,9 @@ pub const DEFAULT_LIMIT: usize = 5;
 /// its memories say so (`metadata.distill.truncated`), as #743 requires of
 /// anything built from part of a source.
 pub const BODY_BUDGET: usize = 40_000;
+/// Characters of a title, url or refusal reason sent to the model; the
+/// stored artifact keeps them whole.
+pub const MAX_LINE: usize = 1_000;
 /// Longest summary accepted, in characters.
 pub const MAX_SUMMARY: usize = 2_000;
 /// Most facts accepted for one page.
@@ -49,6 +52,7 @@ pub const MAX_FACT: usize = 500;
 /// What the distiller is asked to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DistillRequest<'a> {
+    /// Cut to [`MAX_LINE`] characters, as are `url` and `feedback`.
     pub title: Option<&'a str>,
     pub url: Option<&'a str>,
     /// The page, cut to [`BODY_BUDGET`] characters.
@@ -118,12 +122,23 @@ fn is_done(store: &Store<'_>, artifact_id: &str) -> crate::db::Result<bool> {
     Memories::new(store).exists(&memory_id(artifact_id, 0))
 }
 
+/// `text` cut to `max` characters, and whether it was cut.
+fn cut(text: &str, max: usize) -> (&str, bool) {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => (&text[..at], true),
+        None => (text, false),
+    }
+}
+
 /// `body` cut to [`BODY_BUDGET`] characters, and whether it was cut.
 fn within_budget(body: &str) -> (&str, bool) {
-    match body.char_indices().nth(BODY_BUDGET) {
-        Some((cut, _)) => (&body[..cut], true),
-        None => (body, false),
-    }
+    cut(body, BODY_BUDGET)
+}
+
+/// A title, url or refusal reason cut to [`MAX_LINE`] characters, so the
+/// whole prompt stays within [`BODY_BUDGET`] plus a few short lines.
+fn line(text: &str) -> &str {
+    cut(text, MAX_LINE).0
 }
 
 /// The length guards an answer must pass (trimmed in place).
@@ -160,7 +175,7 @@ fn ask(distiller: &dyn Distiller, request: &DistillRequest<'_>) -> Result<Distil
         Err(reason) => reason,
     };
     let retry = DistillRequest {
-        feedback: Some(&reason),
+        feedback: Some(line(&reason)),
         ..request.clone()
     };
     distiller
@@ -247,8 +262,8 @@ fn distil_one<S: ArtifactStore>(
     let body = log.body(record).map_err(|e| e.to_string())?;
     let (body, truncated) = within_budget(&body);
     let request = DistillRequest {
-        title: record.title.as_deref(),
-        url: record.url.as_deref(),
+        title: record.title.as_deref().map(line),
+        url: record.url.as_deref().map(line),
         body,
         truncated,
         feedback: None,
@@ -508,6 +523,23 @@ mod tests {
             Some("Websites Should Be Printable")
         );
         assert_eq!(f.log.body(&record).unwrap(), "# Print\n\nUse print CSS.");
+    }
+
+    #[test]
+    fn the_title_url_and_feedback_sent_are_bounded() {
+        let long = "t".repeat(MAX_LINE * 3);
+        let request = DistillRequest {
+            title: Some(line(&long)),
+            url: Some(line(&long)),
+            body: "b",
+            truncated: false,
+            feedback: Some(line(&long)),
+        };
+        for field in [request.title, request.url, request.feedback] {
+            assert_eq!(field.unwrap().chars().count(), MAX_LINE);
+        }
+        assert_eq!(line("short"), "short");
+        assert_eq!(cut("ééé", 2), ("éé", true));
     }
 
     #[test]

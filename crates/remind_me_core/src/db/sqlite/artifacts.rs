@@ -44,13 +44,7 @@ pub struct SqliteArtifacts {
 /// exists on any host (D198). Checked before any pragma or DDL, so the
 /// file is left as it was.
 fn refuse_an_older_table(conn: &Connection) -> Result<()> {
-    let columns: Vec<String> = conn
-        .prepare("SELECT name FROM pragma_table_info('artifacts')")
-        .and_then(|mut stmt| {
-            stmt.query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(sqlite_error)?;
+    let columns = table_columns(conn)?;
     if columns.is_empty() || columns.iter().any(|c| c == "published_at") {
         return Ok(());
     }
@@ -58,6 +52,16 @@ fn refuse_an_older_table(conn: &Connection) -> Result<()> {
         "{FILE} predates the published_at column (#1311) and is not migrated; \
          move it aside and ingest again"
     )))
+}
+
+/// The `artifacts` table's columns; empty when there is no such table.
+fn table_columns(conn: &Connection) -> Result<Vec<String>> {
+    conn.prepare("SELECT name FROM pragma_table_info('artifacts')")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(sqlite_error)
 }
 
 impl SqliteArtifacts {
@@ -76,6 +80,29 @@ impl SqliteArtifacts {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
             .map_err(sqlite_error)?;
         Self::with_schema(conn)
+    }
+
+    /// Open the artifact file in `dir` read-only, for a reader that never
+    /// appends (the distiller). It creates nothing and runs no pragma or
+    /// DDL: a missing file, a file without the `artifacts` table, or one
+    /// from before `published_at` is refused as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the file cannot be opened;
+    /// [`StoreError::Invalid`] if it holds no current `artifacts` table.
+    pub fn open_read_only(dir: &Path) -> Result<Self> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(sqlite_error)?;
+        if table_columns(&conn)?.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "{FILE} holds no artifacts table"
+            )));
+        }
+        refuse_an_older_table(&conn)?;
+        Ok(Self { conn })
     }
 
     /// A private in-memory store, gone when dropped.
@@ -280,6 +307,30 @@ mod tests {
         }
 
         crate::artifact_conformance!(*fresh());
+    }
+
+    #[test]
+    fn read_only_opens_reads_and_never_initialises_or_writes() {
+        let dir = scratch("read_only");
+        assert!(SqliteArtifacts::open_read_only(&dir).is_err(), "no file");
+        assert!(!dir.join(FILE).exists(), "a missing file is not created");
+
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), b"").unwrap();
+        assert!(matches!(
+            SqliteArtifacts::open_read_only(&dir),
+            Err(StoreError::Invalid(_))
+        ));
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"", "left empty");
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+
+        let r = conformance::record("p1", "2026-11-30T00:00:00Z", "hi");
+        SqliteArtifacts::open(&dir).unwrap().append(&r).unwrap();
+        let mut reader = SqliteArtifacts::open_read_only(&dir).unwrap();
+        assert_eq!(reader.get(&r.id).unwrap(), Some(r.clone()));
+        let other = conformance::record("p2", "2026-11-30T00:00:01Z", "yo");
+        assert!(reader.append(&other).is_err(), "read-only refuses appends");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

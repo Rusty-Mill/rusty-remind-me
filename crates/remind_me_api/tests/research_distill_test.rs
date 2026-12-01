@@ -122,6 +122,31 @@ fn an_empty_start_takes_the_default_and_a_dry_run_is_passed_through() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// The worker runs as the request's caller, so the memories it writes are
+/// stamped with the requester's client, not the server's.
+#[test]
+fn the_run_writes_as_the_caller_that_started_it() {
+    let seen = Arc::new(Mutex::new(None));
+    let record = Arc::clone(&seen);
+    let distiller: Arc<Distiller> = Arc::new(move |_, _, _| {
+        *record.lock().unwrap() = Some(remind_me_core::sync::current_caller().credential);
+        Ok(DistillReport::default())
+    });
+    let (server, root) = authed_server("distill-caller");
+    let server = server.with_auto_distiller(distiller);
+
+    assert_eq!(authed_json(&server, "POST", PATH, "{}").status, 202);
+    finished(&server);
+    let credential = seen.lock().unwrap().clone().expect("the run ran");
+    assert_eq!(
+        credential,
+        Some(remind_me_core::clients::Credential::ApiKey(
+            remind_me_core::api_keys::DEFAULT_KEY_NAME.into()
+        ))
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn a_panicking_run_does_not_stay_running() {
     let distiller: Arc<Distiller> = Arc::new(|_, _, _| panic!("model adapter bug"));

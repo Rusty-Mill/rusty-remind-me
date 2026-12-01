@@ -76,8 +76,10 @@ where
     }
 
     /// Run `job` on its own thread, asked `asked`, or refuse because a run
-    /// is going. A panic in `job` is reported as an error, never left
-    /// looking like a run in progress.
+    /// is going. The job runs as this thread's caller
+    /// ([`remind_me_core::sync::CallContext`]), so its writes are stamped
+    /// with the requester's client. A panic in `job` is reported as an
+    /// error, never left looking like a run in progress.
     pub fn start<F>(&self, asked: A, job: F) -> Started<Status<A, R>>
     where
         F: FnOnce() -> Result<R, String> + Send + 'static,
@@ -98,8 +100,10 @@ where
             status.clone()
         };
         let shared = Arc::clone(&self.status);
+        // The worker writes as the request's caller, not as the server.
+        let caller = remind_me_core::sync::CallContext::capture();
         std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(AssertUnwindSafe(job))
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| caller.run(job)))
                 .unwrap_or_else(|_| Err("the run panicked; see the server log".to_string()));
             let mut status = lock(&shared);
             status.running = false;
