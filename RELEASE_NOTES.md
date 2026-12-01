@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — Retrieval eval: gated scores no longer move with the calendar
+
+### Fixed
+- The gated retrieval eval (`retrieval_eval_test` and `store_bench`'s golden set) failed on 2026-12-01 with no code change: `hashed/keyword_favored` MRR 0.8148 against a baseline of 0.7915. Fixture rows with a `during` phrase were placed mid-way through that window on today's calendar, so their age moved with the date; on the 1st, "this month" is hours old instead of about two weeks, and `store_bench` refuses an engine more than two points from the baseline either way. The gated modes now read those phrases on a fixed day (2026-11-18, a mid-month, mid-quarter Wednesday) and move the row to today, so each row has the same age every run. The `+dates` modes, printed and never compared with the baseline, keep today's calendar so a date phrase still finds the row. The baseline is re-blessed on the fixed day: every gated MRR moves by at most 0.006, recall unchanged.
+
+### Tests
+- A steady `during` row has the same age at every hour across 40 days, through a month and a quarter boundary.
+
 ## 2026-11-30 — `remind_me_resolve` can link a superseded memory to its replacement (Mill Board #1564, D186, D187)
 
 ### Added

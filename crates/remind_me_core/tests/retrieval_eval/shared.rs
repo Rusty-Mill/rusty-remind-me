@@ -175,15 +175,20 @@ pub fn validate(memories: &[FixtureMemory], golden: &[GoldenQuery]) -> Result<()
     Ok(())
 }
 
-/// Insert the fixture into `store`, link its entities and, given an
-/// embedder, write its vectors.
-pub fn load(store: &Store<'_>, memories: &[FixtureMemory], embedder: Option<&dyn Embedder>) {
+/// Insert the fixture into `store` with its `during` rows placed by
+/// `placement`, link its entities and, given an embedder, write its vectors.
+pub fn load(
+    store: &Store<'_>,
+    memories: &[FixtureMemory],
+    embedder: Option<&dyn Embedder>,
+    placement: Placement,
+) {
     let now = Utc::now();
     let repo = Memories::new(store);
     for m in memories {
-        let at = created_at(m, now).to_rfc3339();
+        let at = created_at(m, now, placement).to_rfc3339();
         let metadata = match &m.occurred {
-            Some(o) => serde_json::json!({ "occurred_at": occurred_at(m, o, now) }),
+            Some(o) => serde_json::json!({ "occurred_at": occurred_at(m, o, now, placement) }),
             None => serde_json::json!({}),
         };
         repo.insert(&NewMemory {
@@ -249,16 +254,54 @@ pub fn ensure_topic_path(store: &Store<'_>, path: &str, evidence: &str) -> Topic
     last.unwrap_or_else(|| panic!("empty topic path {path:?}"))
 }
 
-/// `age_days` back, or mid-way through the window `during` names (in UTC,
-/// the zone the `+dates` modes infer in).
-pub fn created_at(m: &FixtureMemory, now: DateTime<Utc>) -> DateTime<Utc> {
-    let Some(phrase) = &m.during else {
-        return now - Duration::days(m.age_days);
-    };
-    let span = date_phrase::parse(phrase, now.with_timezone(&Tz::UTC))
-        .unwrap_or_else(|| panic!("{}: during {phrase:?} is not a date phrase", m.id));
-    let end = span.end.map_or(now, |e| e.min(now));
-    span.start + (end - span.start) / 2
+/// Where a `during` row's instants go at load time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Mid-way through the window on today's calendar, so a date phrase in
+    /// a query finds the row. Its age moves with the date: on the 1st,
+    /// "this month" is hours old. For the `+dates` modes, which are printed,
+    /// never compared with the baseline.
+    Calendar,
+    /// Where it would sit on [`STEADY_DAY`], moved to today, so the row has
+    /// the same age on every run and the gated scores cannot move with the
+    /// calendar.
+    Steady,
+}
+
+/// The day [`Placement::Steady`] reads phrases on: a Wednesday noon in mid
+/// month and mid quarter, so every window the fixture names has room.
+const STEADY_DAY: &str = "2026-11-18T12:00:00Z";
+
+impl Placement {
+    /// The instant `during` phrases are read at, for a run at `now`.
+    fn day(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Self::Calendar => now,
+            Self::Steady => DateTime::parse_from_rfc3339(STEADY_DAY)
+                .expect("STEADY_DAY is RFC 3339")
+                .with_timezone(&Utc),
+        }
+    }
+
+    /// Mid-way through the window `phrase` names, moved from that window's
+    /// day to `now` (in UTC, the zone the `+dates` modes infer in).
+    fn mid_window(self, id: &str, phrase: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+        let day = self.day(now);
+        let span = date_phrase::parse(phrase, day.with_timezone(&Tz::UTC))
+            .unwrap_or_else(|| panic!("{id}: {phrase:?} is not a date phrase"));
+        let end = span.end.map_or(day, |e| e.min(day));
+        let mid = span.start + (end - span.start) / 2;
+        now - (day - mid)
+    }
+}
+
+/// `age_days` back, or mid-way through the window `during` names, placed
+/// by `placement`.
+pub fn created_at(m: &FixtureMemory, now: DateTime<Utc>, placement: Placement) -> DateTime<Utc> {
+    match &m.during {
+        Some(phrase) => placement.mid_window(&m.id, phrase, now),
+        None => now - Duration::days(m.age_days),
+    }
 }
 
 /// `o` as the `metadata.occurred_at` value it stands for, at `now`.
@@ -266,6 +309,7 @@ pub fn occurred_at(
     m: &FixtureMemory,
     o: &FixtureOccurred,
     now: DateTime<Utc>,
+    placement: Placement,
 ) -> serde_json::Value {
     let back = |days: i64| (now - Duration::days(days)).to_rfc3339();
     if let Some(days) = o.days {
@@ -275,10 +319,7 @@ pub fn occurred_at(
         return serde_json::json!({ "from": back(from), "to": back(to) });
     }
     let phrase = o.during.as_deref().unwrap_or_default();
-    let span = date_phrase::parse(phrase, now.with_timezone(&Tz::UTC))
-        .unwrap_or_else(|| panic!("{}: occurred during {phrase:?} is not a date phrase", m.id));
-    let end = span.end.map_or(now, |e| e.min(now));
-    serde_json::json!((span.start + (end - span.start) / 2).to_rfc3339())
+    serde_json::json!(placement.mid_window(&m.id, phrase, now).to_rfc3339())
 }
 
 pub fn ranked(
@@ -502,8 +543,15 @@ pub fn evaluate_in(
 
     // Search here does not write (no access or co-retrieval bookkeeping), so
     // one store serves every strategy and query order cannot matter.
+    // The gated modes place `during` rows on a fixed day, so their scores
+    // hold every day; the `+dates` modes need today's calendar.
+    let placement = if dates {
+        Placement::Calendar
+    } else {
+        Placement::Steady
+    };
     let store = db.store();
-    load(&store, &memories, embedder);
+    load(&store, &memories, embedder, placement);
 
     for (name, strategy) in STRATEGIES {
         let mut all = Vec::new();

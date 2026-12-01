@@ -36,7 +36,10 @@
 //! every day and the fixture never expires with the calendar. A row that must
 //! sit inside a calendar window names it instead (`during: "last week"`) and is
 //! placed mid-way through that window at load time, so a calendar phrase finds
-//! the same rows whatever weekday the test runs on. A row is last
+//! the same rows whatever weekday the test runs on. That placement is for the
+//! `+dates` modes only: the gated modes read the phrase on a fixed day and
+//! move the row to today, so its age, and their scores, hold every day (on the
+//! 1st, "this month" would otherwise be hours old). A row is last
 //! read at load time unless it sets `accessed_days`; the few that do are
 //! dormant, and the `dormant` queries check that no stage surfaces them. A row
 //! may also say when its event happened (`occurred`: days back, a `during`
@@ -312,10 +315,34 @@ fn a_during_row_lands_inside_its_window_on_every_weekday() {
         for m in memories.iter().filter(|m| m.during.is_some()) {
             let phrase = m.during.as_deref().unwrap();
             let span = date_phrase::parse(phrase, now.with_timezone(&Tz::UTC)).unwrap();
-            let at = created_at(m, now);
+            let at = created_at(m, now, Placement::Calendar);
             assert!(at >= span.start && at <= now, "{} at {now}", m.id);
             assert!(span.end.is_none_or(|e| at < e), "{} at {now}", m.id);
         }
+    }
+}
+
+/// The gated modes must not move with the calendar: a steady `during` row
+/// is the same age on the 1st of a month as mid-month (the calendar
+/// placement put "this month" hours old on 2026-12-01 and moved the
+/// hashed/keyword_favored baseline by 0.023).
+#[test]
+fn a_steady_during_row_has_the_same_age_every_day() {
+    let memories: Vec<FixtureMemory> = read_jsonl("memories.jsonl");
+    let start = DateTime::parse_from_rfc3339("2026-11-26T16:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let dated = memories.iter().filter(|m| m.during.is_some());
+    let ages = |now: DateTime<Utc>| -> Vec<Duration> {
+        dated
+            .clone()
+            .map(|m| now - created_at(m, now, Placement::Steady))
+            .collect()
+    };
+    let first = ages(start);
+    assert!(first.iter().all(|age| *age > Duration::zero()));
+    for hours in (0..24 * 40).step_by(7) {
+        assert_eq!(ages(start + Duration::hours(hours)), first, "{hours}h on");
     }
 }
 
