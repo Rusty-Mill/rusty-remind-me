@@ -499,6 +499,10 @@ function elapsed(fromMs, toMs) {
 
 // A run the server keeps on its own thread at `path`: load its status, poll
 // while it runs, call onFinished when it ends, and start one with `body`.
+// A run status always carries `running`; a failed request carries only
+// `error`. A finished run that failed has both, and is still a status.
+const isRunStatus = s => !!s && typeof s.running === "boolean";
+
 function useServerRun(path, onFinished) {
   const [status, setStatus] = useState(null);
   const [error, setError] = useState(null);
@@ -508,7 +512,8 @@ function useServerRun(path, onFinished) {
   const load = useCallback(async () => {
     try {
       const s = await api(path);
-      if (s.error) { setError(s.error); return; }
+      if (!isRunStatus(s)) { setError(s.error || "Unexpected reply from " + path); return; }
+      setError(null);
       if (wasRunning.current && !s.running) onFinished();
       wasRunning.current = s.running;
       setStatus(s);
@@ -529,7 +534,7 @@ function useServerRun(path, onFinished) {
     try {
       const s = await api(path, { method: "POST", body });
       const next = s.status || s; // a 409 carries the run already going
-      if (s.error && !s.status) { setError(s.error); return; }
+      if (!isRunStatus(next)) { setError(s.error || "Unexpected reply from " + path); return; }
       wasRunning.current = !!next.running;
       setStatus(next);
     } catch (e) { setError("Request failed: " + e.message); }

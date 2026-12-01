@@ -171,6 +171,13 @@ fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
         page.contains("\"/research/distill/auto\""),
         "the dashboard no longer starts research distills"
     );
+    // A finished run that failed answers 200 with `running` and `error`; the
+    // panels must take it as a status so the run can be retried (#468 review).
+    assert!(
+        page.contains("isRunStatus")
+            && !page.contains("if (s.error) { setError(s.error); return; }"),
+        "a failed run's status is treated as a failed request"
+    );
     let distill = authed_get(&server, "/api/research/distill/auto");
     assert_eq!(distill.status, 200);
     assert_eq!(distill.json()["running"], false);
