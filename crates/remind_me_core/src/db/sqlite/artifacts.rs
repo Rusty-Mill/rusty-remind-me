@@ -15,7 +15,7 @@ pub const FILE: &str = "artifacts.sqlite3";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
-    url TEXT, title TEXT, saved_at TEXT, ingested_at TEXT NOT NULL,
+    url TEXT, title TEXT, saved_at TEXT, published_at TEXT, ingested_at TEXT NOT NULL,
     tags TEXT NOT NULL, highlights TEXT NOT NULL, fetch_path TEXT,
     head TEXT NOT NULL, body_hash TEXT NOT NULL, body_bytes INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS artifacts_item
@@ -30,8 +30,8 @@ CREATE TRIGGER IF NOT EXISTS artifacts_no_delete BEFORE DELETE ON artifacts
     BEGIN SELECT RAISE(ABORT, 'artifacts are append-only'); END;
 ";
 
-const COLUMNS: &str = "id, source, source_id, url, title, saved_at, ingested_at, \
-                       tags, highlights, fetch_path, head, body_hash, body_bytes";
+const COLUMNS: &str = "id, source, source_id, url, title, saved_at, published_at, \
+                       ingested_at, tags, highlights, fetch_path, head, body_hash, body_bytes";
 
 /// Artifacts in `<dir>/artifacts.sqlite3`, WAL with `synchronous = FULL`.
 pub struct SqliteArtifacts {
@@ -102,13 +102,14 @@ fn record(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
         url: row.get(3)?,
         title: row.get(4)?,
         saved_at: row.get(5)?,
-        ingested_at: row.get(6)?,
-        tags: list(row, 7)?,
-        highlights: list(row, 8)?,
-        fetch_path: row.get(9)?,
-        head: row.get(10)?,
-        body_hash: row.get(11)?,
-        body_bytes: row.get::<_, i64>(12)?.try_into().unwrap_or(0),
+        published_at: row.get(6)?,
+        ingested_at: row.get(7)?,
+        tags: list(row, 8)?,
+        highlights: list(row, 9)?,
+        fetch_path: row.get(10)?,
+        head: row.get(11)?,
+        body_hash: row.get(12)?,
+        body_bytes: row.get::<_, i64>(13)?.try_into().unwrap_or(0),
     })
 }
 
@@ -128,7 +129,7 @@ impl ArtifactStore for SqliteArtifacts {
             .execute(
                 &format!(
                     "INSERT INTO artifacts ({COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
                      ON CONFLICT(id) DO NOTHING"
                 ),
                 params![
@@ -138,6 +139,7 @@ impl ArtifactStore for SqliteArtifacts {
                     r.url,
                     r.title,
                     r.saved_at,
+                    r.published_at,
                     r.ingested_at,
                     json(&r.tags)?,
                     json(&r.highlights)?,

@@ -17,6 +17,7 @@ pub mod blobs;
 pub mod boundary;
 pub mod capture;
 pub mod clients;
+pub mod clip_import;
 pub mod cloud_backup;
 pub mod code_refs;
 pub mod compaction;

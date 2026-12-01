@@ -2,6 +2,16 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — Ingest clipped pages into the artifact store (Mill Board #1311 step 1, D197, D198)
+
+### Added
+- `rusty-remind-me artifacts ingest DIR [--dry-run]`: reads every `*.md` file in `DIR` written by the knowledge pipeline's clip core (rusty_dbs `dbs-clip`) and stores each one as an artifact version in `artifacts.sqlite3` beside the database. Source is `raindrop`, the source id is `raindrop_id`, the url is the `source` key, and `saved` and `published` are stored as midnight UTC. The body is the markdown after the frontmatter, so re-clipping an unchanged page is a duplicate even though its `clipped` date moved, and a changed page is a new version. It prints a JSON report (files, inserted, duplicate, rejected with reasons) and exits 1 if any file was refused. `--dry-run` only parses and creates no store. Manual only: nothing runs it on a schedule, and the first live run, which creates `artifacts.sqlite3` on the host, waits for Nano (D3, Q46).
+- `clip_import` (library): `parse` validates the frontmatter at the boundary. It refuses a file with no frontmatter, a repeated key, a line the clip core never writes, a missing or non-numeric `raindrop_id`, a non-http(s) `source`, or a `saved` or `published` that is not `YYYY-MM-DD`. Errors name the line and key, never the value.
+- `ArtifactRecord.published_at` and `NewArtifact.published_at` (optional, canonical UTC like `saved_at`, not part of the id), a column in the initial `artifacts` table. No migration: no `artifacts.sqlite3` exists on any host yet (D198). ADR-0039 item 3 names it.
+
+### Tests
+- The clip core's exact shape parses, including escaped quotes, nulls, CRLF and empty lists. Each kind of bad frontmatter is refused with a clear reason, and a refusal never echoes the value (sentinel). Ingesting a folder twice adds nothing. A re-clip with a new `clipped` date is a duplicate, and a changed body is a second version that keeps `published_at`. Non-page files are reported, not ingested. A dry run creates no store. Conformance now covers `published_at` round-trip and refusal. CLI argument parsing.
+
 ## 2026-11-30 — Artifact store: the DBS knowledge rung's own store and ingest (Mill Board #1190, ADR-0039, D190)
 
 ### Added

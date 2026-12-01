@@ -30,7 +30,8 @@ for the artifact module and the dialog store (D75), and only for those two
    the item's id there and the body hash, as netstrings (D150), so ingest is
    idempotent by content and a changed body is a new version beside the
    old one. A metadata-only change is not recorded (Q46).
-   `ingested_at` orders versions. It and any `saved_at` are stored as UTC
+   `ingested_at` orders versions. It and any `saved_at` or `published_at`
+   (added before the file existed on any host, D198) are stored as UTC
    with nine fractional digits (`canonical_instant`), within years 0000 to
    9999, so the raw column sorts in time order; ties go by id. Every
    `append` refuses a row that is not in that form or lacks a source or
