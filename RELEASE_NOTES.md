@@ -14,9 +14,11 @@ Dated entries, newest first. One entry per merged pull request.
 - Resumable with no new state: the summary's memory id is derived from the artifact version's id, so a rerun skips what is done. One page's memories are written in one transaction.
 - The run holds the wiki compile's model slot, so the two never share the single local model.
 - A dry run lists what it would take and calls no model. With no artifact store beside the database, the command refuses and creates none.
-- Manual only: there is no scheduler (D16). A dashboard button follows separately.
+- Dashboard: the Import dialog has a "Distil with local model" panel (1 to 20 pages, default 5, with a Preview that only lists them). It goes through `POST /api/research/distill/auto` (`{"limit", "dry_run"}`), which starts the run on its own thread and answers 202, or 409 while one runs; `GET` reports the current or last run. The server-side runner is now shared with the wiki compile's (`background::Runs`); `/api/wiki/compile/auto` answers exactly as before.
+- Manual only: there is no scheduler (D16).
 
 ### Tests
+- The distill endpoint, against a gated fake distiller: it starts at once and refuses a second start; an empty body takes the default limit; a dry run is passed through; a run that cannot start reports why; a panic does not leave it running; bad bodies, a missing key and other methods are refused before anything runs. The dashboard references the path, and the path answers.
 - Against a scripted distiller:
   - a good answer becomes linked `research` memories, and the provenance link round-trips to the stored body;
   - a rerun resumes and never distils a page twice;

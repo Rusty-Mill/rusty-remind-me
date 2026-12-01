@@ -673,6 +673,13 @@ The dashboard's Compile the Wiki dialog starts the same run ("Run with local
 model", 1 to 20 batches) through `POST /api/wiki/compile/auto`, and shows it
 until it ends; `GET` on that path reports the current or last run.
 
+Clipped pages ingested with `rusty-remind-me artifacts ingest DIR` are
+distilled into `research` memories by the same model:
+`rusty-remind-me research distill [--limit 1-20] [--dry-run]`, or the
+dashboard's Import dialog ("Distil with local model") through
+`POST /api/research/distill/auto`. Runs are manual and share the model slot
+with the wiki compile.
+
 Each batch is marked integrated only after all its pages are written. A model
 error, a rewrite that keeps under 95% of a page or drops one of its `[[links]]`,
 headings or `backticked` details (unless `--allow-shrink`; a refused draft is

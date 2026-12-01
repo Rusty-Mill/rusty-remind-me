@@ -166,6 +166,15 @@ fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
     assert_eq!(run.status, 200);
     assert_eq!(run.json()["running"], false);
 
+    // The research distill run, beside the import (Mill Board #1311).
+    assert!(
+        page.contains("\"/research/distill/auto\""),
+        "the dashboard no longer starts research distills"
+    );
+    let distill = authed_get(&server, "/api/research/distill/auto");
+    assert_eq!(distill.status, 200);
+    assert_eq!(distill.json()["running"], false);
+
     // The compile dialog follows the store, not the moment it opened: a batch
     // marked elsewhere (MCP, another tab) must not linger as the current
     // brief, and a mark the server declines is reported as such rather than

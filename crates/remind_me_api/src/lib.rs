@@ -57,10 +57,14 @@
 //! the kernel's accept backlog into this process.
 
 mod auto_compile;
+mod auto_distill;
+mod background;
 mod http;
 mod routes;
 
-pub use auto_compile::{AutoCompile, Compiler, RunStatus, Started};
+pub use auto_compile::{AutoCompile, CompileAsk, Compiler, RunStatus};
+pub use auto_distill::{AutoDistill, DistillAsk, DistillStatus, Distiller};
+pub use background::{Started, Status};
 
 use http::{match_pattern, Body};
 use remind_me_core::daemon::settings::digest;
@@ -83,26 +87,55 @@ const MUTATING_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 /// Where the dashboard starts and watches automatic compiles.
 const AUTO_COMPILE_PATH: &str = "/api/wiki/compile/auto";
 
-/// `max_batches` from a start request: 1 when absent, 1 to
-/// [`auto_compile::MAX_BATCHES`] otherwise.
-fn auto_batches(request: &http::Request) -> Result<usize, String> {
+/// Where the dashboard starts and watches research distills (#1311).
+const AUTO_DISTILL_PATH: &str = "/api/research/distill/auto";
+
+/// The start request's JSON object; an empty body is `{}`.
+fn start_body(request: &http::Request) -> Result<serde_json::Value, String> {
     if request.body.is_empty() {
-        return Ok(1);
+        return Ok(json!({}));
     }
-    let body: serde_json::Value =
-        serde_json::from_slice(&request.body).map_err(|e| format!("Invalid JSON body: {e}"))?;
-    match body.get("max_batches") {
-        None | Some(serde_json::Value::Null) => Ok(1),
+    serde_json::from_slice(&request.body).map_err(|e| format!("Invalid JSON body: {e}"))
+}
+
+/// `body[key]`: `default` when absent or null, else a number from 1 to `max`.
+fn bounded(
+    body: &serde_json::Value,
+    key: &str,
+    default: usize,
+    max: usize,
+) -> Result<usize, String> {
+    match body.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(default),
         Some(value) => value
             .as_u64()
-            .map(|n| n as usize)
-            .filter(|n| (1..=auto_compile::MAX_BATCHES).contains(n))
-            .ok_or_else(|| {
-                format!(
-                    "'max_batches' must be a number from 1 to {}",
-                    auto_compile::MAX_BATCHES
-                )
-            }),
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| format!("'{key}' must be a number from 1 to {max}")),
+    }
+}
+
+/// `body[key]`: false when absent or null, else a boolean.
+fn flag(body: &serde_json::Value, key: &str) -> Result<bool, String> {
+    match body.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| format!("'{key}' must be true or false")),
+    }
+}
+
+/// A start's answer: 202 with the new run, or 409 with the one going.
+fn started<S: serde::Serialize>(outcome: Started<S>, what: &str) -> (u16, Body) {
+    match outcome {
+        Started::Now(status) => (202, Body::Json(json!(status))),
+        Started::Busy(status) => (
+            409,
+            Body::Json(json!({
+                "error": format!("{what} is already running"),
+                "status": status,
+            })),
+        ),
     }
 }
 
@@ -118,6 +151,8 @@ pub struct ApiServer {
     api_key_digest: Option<String>,
     /// The dashboard's automatic compile runs (`/api/wiki/compile/auto`).
     auto: AutoCompile,
+    /// The dashboard's research distill runs (`/api/research/distill/auto`).
+    distill: AutoDistill,
 }
 
 impl ApiServer {
@@ -142,6 +177,7 @@ impl ApiServer {
             wiki,
             api_key_digest: resolve_api_key().map(|key| digest(&key)),
             auto: AutoCompile::configured(),
+            distill: AutoDistill::configured(),
         }
     }
 
@@ -149,6 +185,13 @@ impl ApiServer {
     /// model — tests have no model to call.
     pub fn with_auto_compiler(mut self, compiler: Arc<Compiler>) -> Self {
         self.auto = AutoCompile::new(compiler);
+        self
+    }
+
+    /// Run research distills with `distiller` instead of the configured
+    /// model — tests have no model to call.
+    pub fn with_auto_distiller(mut self, distiller: Arc<Distiller>) -> Self {
+        self.distill = AutoDistill::new(distiller);
         self
     }
 
@@ -262,6 +305,8 @@ impl ApiServer {
         let (status, body) = remind_me_core::sync::with_call_credential(credential, || {
             if request.path == AUTO_COMPILE_PATH {
                 self.auto_compile(&request)
+            } else if request.path == AUTO_DISTILL_PATH {
+                self.auto_distill(&request)
             } else {
                 self.dispatch(&request)
             }
@@ -277,7 +322,9 @@ impl ApiServer {
         match request.method.as_str() {
             "GET" => (200, Body::Json(json!(self.auto.status()))),
             "POST" => {
-                let max_batches = match auto_batches(request) {
+                let max_batches = match start_body(request)
+                    .and_then(|b| bounded(&b, "max_batches", 1, auto_compile::MAX_BATCHES))
+                {
                     Ok(n) => n,
                     Err(why) => return (400, Body::Json(json!({ "error": why }))),
                 };
@@ -285,19 +332,39 @@ impl ApiServer {
                     max_batches,
                     ..Default::default()
                 };
-                match self
+                let outcome = self
                     .auto
-                    .start(Arc::clone(&self.db), self.wiki.clone(), options)
-                {
-                    Started::Now(status) => (202, Body::Json(json!(status))),
-                    Started::Busy(status) => (
-                        409,
-                        Body::Json(json!({
-                            "error": "a compile is already running",
-                            "status": status,
-                        })),
-                    ),
-                }
+                    .start(Arc::clone(&self.db), self.wiki.clone(), options);
+                started(outcome, "a compile")
+            }
+            _ => (405, Body::Json(json!({ "error": "Method Not Allowed" }))),
+        }
+    }
+
+    /// `GET` reports the current or last research distill; `POST` starts one
+    /// (`{"limit": 1..=20, "dry_run": bool}`, default 5 pages, not a dry
+    /// run) and answers 202 at once, or 409 while one runs. Outside
+    /// [`ROUTES`] for the same reason as [`Self::auto_compile`].
+    fn auto_distill(&self, request: &http::Request) -> (u16, Body) {
+        match request.method.as_str() {
+            "GET" => (200, Body::Json(json!(self.distill.status()))),
+            "POST" => {
+                let asked = start_body(request).and_then(|b| {
+                    Ok(DistillAsk {
+                        limit: bounded(
+                            &b,
+                            "limit",
+                            remind_me_core::research_distill::DEFAULT_LIMIT,
+                            auto_distill::MAX_LIMIT,
+                        )?,
+                        dry_run: flag(&b, "dry_run")?,
+                    })
+                });
+                let asked = match asked {
+                    Ok(asked) => asked,
+                    Err(why) => return (400, Body::Json(json!({ "error": why }))),
+                };
+                started(self.distill.start(Arc::clone(&self.db), asked), "a distill")
             }
             _ => (405, Body::Json(json!({ "error": "Method Not Allowed" }))),
         }

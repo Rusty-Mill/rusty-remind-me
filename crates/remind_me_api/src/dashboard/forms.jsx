@@ -497,22 +497,23 @@ function elapsed(fromMs, toMs) {
   return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
 }
 
-function WikiAutoCompile({onFinished}) {
+// A run the server keeps on its own thread at `path`: load its status, poll
+// while it runs, call onFinished when it ends, and start one with `body`.
+function useServerRun(path, onFinished) {
   const [status, setStatus] = useState(null);
-  const [batches, setBatches] = useState(1);
   const [error, setError] = useState(null);
   const [, setTick] = useState(0);
   const wasRunning = useRef(false);
 
   const load = useCallback(async () => {
     try {
-      const s = await api("/wiki/compile/auto");
+      const s = await api(path);
       if (s.error) { setError(s.error); return; }
       if (wasRunning.current && !s.running) onFinished();
       wasRunning.current = s.running;
       setStatus(s);
     } catch (e) { setError("Request failed: " + e.message); }
-  }, [onFinished]);
+  }, [path, onFinished]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -523,16 +524,24 @@ function WikiAutoCompile({onFinished}) {
     return () => clearInterval(poll);
   }, [running, load]);
 
-  const start = async () => {
+  const start = async (body) => {
     setError(null);
     try {
-      const s = await api("/wiki/compile/auto", { method: "POST", body: { max_batches: batches } });
+      const s = await api(path, { method: "POST", body });
       const next = s.status || s; // a 409 carries the run already going
       if (s.error && !s.status) { setError(s.error); return; }
       wasRunning.current = !!next.running;
       setStatus(next);
     } catch (e) { setError("Request failed: " + e.message); }
   };
+
+  return {status, error, running, start};
+}
+
+function WikiAutoCompile({onFinished}) {
+  const [batches, setBatches] = useState(1);
+  const {status, error, running, start: startRun} = useServerRun("/wiki/compile/auto", onFinished);
+  const start = () => startRun({ max_batches: batches });
 
   const box = (color, subtle) => ({padding:"10px 14px",borderRadius:6,background:subtle,border:"1px solid "+color+"40",color,fontSize:13,fontFamily:mono,lineHeight:1.5});
   const report = status && !status.running && status.report;
@@ -565,6 +574,59 @@ function WikiAutoCompile({onFinished}) {
       React.createElement("button",{onClick:start,disabled:running||!status,
         style:{display:"flex",alignItems:"center",gap:6,padding:"8px 16px",borderRadius:6,border:"none",background:running?theme.surfaceActive:theme.accent,color:running?theme.textMuted:"#fff",fontSize:13,fontWeight:600,fontFamily:mono,cursor:running?"wait":"pointer"}},
         running ? React.createElement(Icons.Loader) : React.createElement(Icons.Play), " Run with local model")
+    )
+  );
+}
+
+// Research distill (Mill Board #1311): the server's local model turns stored
+// clipped pages into `research` memories, a few pages per run, started and
+// watched like the wiki compile above. "Preview" lists the pages a run would
+// take without calling the model.
+function ResearchDistill({onFinished}) {
+  const [limit, setLimit] = useState(5);
+  const [preview, setPreview] = useState(false);
+  const {status, error, running, start: startRun} = useServerRun("/research/distill/auto", onFinished);
+  const start = () => startRun({ limit, dry_run: preview });
+
+  const box = (color, subtle) => ({padding:"10px 14px",borderRadius:6,background:subtle,border:"1px solid "+color+"40",color,fontSize:13,fontFamily:mono,lineHeight:1.5});
+  const report = status && !status.running && status.report;
+  const plural = (n, word) => n+" "+word+(n===1?"":"s");
+  const titles = r => r.distilled.map(d => d.title || d.artifact_id).join(", ");
+  const summary = r => {
+    if (r.dry_run) return "Preview: would distil "+plural(r.distilled.length,"page")+" of "+r.pending+" pending"+(r.distilled.length ? ": "+titles(r) : "")+".";
+    const written = r.distilled.reduce((n, d) => n + d.memories.length, 0);
+    return (r.failed.length ? "" : "✓ ")+"Distilled "+plural(r.distilled.length,"page")+" into "+written+(written===1?" memory":" memories")+
+      " in "+elapsed(status.started_ms, status.finished_ms)+"."+
+      (r.failed.length ? " "+plural(r.failed.length,"page")+" failed and stay pending: "+r.failed.map(f => f.reason).join("; ")+"." : "")+
+      " "+(r.pending - r.distilled.length)+" still pending.";
+  };
+
+  return React.createElement("div", {style:{display:"flex",flexDirection:"column",gap:12,borderTop:"1px solid "+theme.border,paddingTop:16,marginTop:16}},
+    React.createElement("div",{style:{fontSize:13,fontFamily:sans,color:theme.textSecondary,lineHeight:1.6}},
+      React.createElement("b",{style:{color:theme.text}},"Distil clipped pages into research memories. "),
+      "The server's local model writes a summary and a few facts for each ingested page, linked back to the page. Each page takes a minute or more, and the model is shared with the wiki compile."
+    ),
+    error && React.createElement("div",{style:box(theme.danger,theme.dangerSubtle)}, error),
+    running && React.createElement("div",{style:{...box(theme.accent,theme.accentSubtle),display:"flex",alignItems:"center",gap:8}},
+      React.createElement(Icons.Loader),
+      (status.dry_run ? "Previewing " : "Distilling with the local model — ")+plural(status.limit,"page")+" asked, running "+elapsed(status.started_ms)+"."
+    ),
+    status && !status.running && status.error && React.createElement("div",{style:box(theme.danger,theme.dangerSubtle)},
+      "The last run could not distil: "+status.error
+    ),
+    report && React.createElement("div",{style:box(report.failed.length?theme.warning:theme.success, report.failed.length?theme.warningSubtle:theme.successSubtle)}, summary(report)),
+    React.createElement("div",{style:{display:"flex",gap:8,justifyContent:"flex-end",alignItems:"center",flexWrap:"wrap"}},
+      React.createElement("label",{style:{fontSize:12,fontFamily:mono,color:theme.textSecondary,display:"flex",alignItems:"center",gap:6}},
+        React.createElement("input",{type:"checkbox",checked:preview,disabled:running,onChange:e=>setPreview(e.target.checked)}),"Preview"
+      ),
+      React.createElement("label",{style:{fontSize:12,fontFamily:mono,color:theme.textSecondary,display:"flex",alignItems:"center",gap:6}},"Pages",
+        React.createElement("input",{type:"number",min:1,max:20,value:limit,disabled:running,
+          onChange:e=>setLimit(Math.min(20,Math.max(1,parseInt(e.target.value,10)||1))),
+          style:{width:56,padding:"6px 8px",borderRadius:6,border:"1px solid "+theme.border,background:theme.bg,color:theme.text,fontSize:13,fontFamily:mono}})
+      ),
+      React.createElement("button",{onClick:start,disabled:running||!status,
+        style:{display:"flex",alignItems:"center",gap:6,padding:"8px 16px",borderRadius:6,border:"none",background:running?theme.surfaceActive:theme.accent,color:running?theme.textMuted:"#fff",fontSize:13,fontWeight:600,fontFamily:mono,cursor:running?"wait":"pointer"}},
+        running ? React.createElement(Icons.Loader) : React.createElement(Icons.Play), preview ? " Preview" : " Distil with local model")
     )
   );
 }

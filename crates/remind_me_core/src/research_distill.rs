@@ -33,6 +33,8 @@ pub const CATEGORY: &str = "research";
 pub const SOURCE: &str = "distill";
 /// Most artifacts one run takes, as the dashboard's compile runs (#376).
 pub const MAX_LIMIT: usize = 20;
+/// Artifacts a run takes when it names no limit (the CLI and the dashboard).
+pub const DEFAULT_LIMIT: usize = 5;
 /// Characters of a page sent to the model. A longer page is cut here, and
 /// its memories say so (`metadata.distill.truncated`), as #743 requires of
 /// anything built from part of a source.

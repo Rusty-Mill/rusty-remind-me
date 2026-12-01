@@ -1984,12 +1984,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 const RESEARCH_USAGE: &str = "usage: rusty-remind-me research distill [--limit 1-20] [--dry-run]";
 
-/// `research distill [--limit N] [--dry-run]`; the limit defaults to 5.
+/// `research distill [--limit N] [--dry-run]`; the limit defaults to
+/// [`remind_me_core::research_distill::DEFAULT_LIMIT`].
 fn parse_research_args(args: &[String]) -> Result<Op, String> {
     let Some(("distill", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) else {
         return Err(RESEARCH_USAGE.into());
     };
-    let mut limit = 5;
+    let mut limit = remind_me_core::research_distill::DEFAULT_LIMIT;
     let mut dry_run = false;
     let mut i = 0;
     while i < rest.len() {
