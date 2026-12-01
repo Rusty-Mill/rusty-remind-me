@@ -2,6 +2,37 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — Distil clipped pages into `research` memories with the local model (Mill Board #1311 step 2, D197, D198)
+
+### Added
+- `rusty-remind-me research distill [--limit 1-20] [--dry-run]` (daemon op `ResearchDistill`). It sends up to `limit` stored artifact versions that aren't distilled yet, oldest first, to the wiki compile's local model (`REMIND_ME_WIKI_LLM_URL` / `_MODEL` / `_TIMEOUT_SECS` / `_MAX_TOKENS`). Each answer is written as ordinary memories in category `research`, source `distill`:
+  - one summary (`memory_type: reference`, content "<title>: <summary>");
+  - one memory per fact (`memory_type: fact`).
+  Each memory carries the page's tags plus `raindrop`, `metadata.source_artifact` (the link back to the version), `metadata.occurred_at` from the page's published date, and `metadata.distill` (role and whether the page was cut). Topics come from the normal write path (#1188), and search finds the memories like any other.
+- Guards: the answer's summary must be non-empty and at most 2,000 characters, with 1 to 12 facts of at most 500 characters each. A refused answer, a timeout or a reply cut at the token limit gets one retry with the reason as feedback. A second failure is reported, writes nothing, and leaves the page pending; the run goes on to the next page.
+- Pages longer than 40,000 characters are cut and their memories say so (`distill.truncated`, #743).
+- Resumable with no new state: the summary's memory id is derived from the artifact version's id, so a rerun skips what is done. One page's memories are written in one transaction.
+- The run holds the wiki compile's model slot, so the two never share the single local model.
+- A dry run lists what it would take and calls no model. With no artifact store beside the database, the command refuses and creates none.
+- Manual only: there is no scheduler (D16). A dashboard button follows separately.
+
+### Tests
+- Against a scripted distiller:
+  - a good answer becomes linked `research` memories, and the provenance link round-trips to the stored body;
+  - a rerun resumes and never distils a page twice;
+  - a refused answer is retried once with feedback;
+  - a truncated reply followed by a timeout writes nothing, and the page stays pending;
+  - a long page is cut and marked;
+  - a dry run writes nothing;
+  - the limit is bounded;
+  - the length guards hold.
+- Against a stub model server:
+  - a good answer, including one after a `<think>` block, is read back;
+  - a reply cut at the token limit names the setting to raise;
+  - a silent server times out.
+- A missing artifact store is refused and not created.
+- CLI argument parsing.
+
 ## 2026-12-01 — Ingest clipped pages into the artifact store (Mill Board #1311 step 1, D197, D198)
 
 ### Added

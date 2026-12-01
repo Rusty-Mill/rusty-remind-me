@@ -105,6 +105,13 @@ pub enum Op {
         max_batches: usize,
         allow_shrink: bool,
     },
+    /// Distil pending clipped pages into `research` memories with the
+    /// configured local model; see [`crate::research_distill`]. Takes the
+    /// database, like [`Op::WikiAutoCompile`].
+    ResearchDistill {
+        limit: usize,
+        dry_run: bool,
+    },
     /// Close a decision or action item; see [`crate::resolve`].
     Resolve {
         memory_id: String,
@@ -292,6 +299,10 @@ pub fn execute_on(db: &Database, op: &Op) -> OpReply {
             crate::wiki_llm::compile_with_configured_model(&wiki, db, &options)
                 .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string()))
         }
+        Op::ResearchDistill { limit, dry_run } => {
+            crate::wiki_llm::distill_with_configured_model(db, *limit, *dry_run)
+                .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string()))
+        }
         Op::TopicsName { run, max_nodes } => {
             crate::wiki_llm::name_topics_with_configured_model(db, run, *max_nodes)
                 .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string()))
@@ -405,6 +416,9 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         }
         Op::WikiAutoCompile { .. } => {
             Err("a wiki auto compile needs the database: run it with execute_on".to_string())
+        }
+        Op::ResearchDistill { .. } => {
+            Err("a research distill needs the database: run it with execute_on".to_string())
         }
         Op::Resolve {
             memory_id,
