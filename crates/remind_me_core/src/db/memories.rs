@@ -500,6 +500,11 @@ pub trait MemoryStore {
     /// Every live memory of `memory_type`, oldest first.
     fn live_of_type(&self, memory_type: &str) -> Result<Vec<Memory>>;
 
+    /// Every memory of `memory_type` ever kept, tombstones included, oldest
+    /// first (ties by id). A tombstone keeps its project and metadata, so a
+    /// number it held stays taken (pack D193).
+    fn ever_of_type(&self, memory_type: &str) -> Result<Vec<Memory>>;
+
     /// Undeleted memories whose predicate starts with `prefix`, ignoring
     /// case, superseded ones included, oldest first (ties by id).
     fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>>;
@@ -795,6 +800,11 @@ impl<'c> Memories<'c> {
         MemoryStore::live_of_type(&*self.backend.lock()?, memory_type)
     }
 
+    /// See [`MemoryStore::ever_of_type`].
+    pub fn ever_of_type(&self, memory_type: &str) -> Result<Vec<Memory>> {
+        MemoryStore::ever_of_type(&*self.backend.lock()?, memory_type)
+    }
+
     /// See [`MemoryStore::with_predicate_prefix`].
     pub fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>> {
         MemoryStore::with_predicate_prefix(&*self.backend.lock()?, prefix)
@@ -992,6 +1002,24 @@ pub mod conformance {
         );
     }
 
+    pub fn ever_of_type_keeps_tombstones_and_live_of_type_does_not<S: MemoryStore>(store: &mut S) {
+        let typed = |id: &str, kind: &str| NewMemory {
+            memory_type: kind.to_string(),
+            metadata: serde_json::json!({ "decision_ref": "D1" }),
+            ..NewMemory::new(id, "x", NOW)
+        };
+        store.insert(&typed("a", "decision")).unwrap();
+        store.insert(&typed("b", "decision")).unwrap();
+        store.insert(&typed("c", "fact")).unwrap();
+        assert!(store.delete_live("a", Some(NOW)).unwrap());
+
+        let ids = |found: Vec<Memory>| found.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.ever_of_type("decision").unwrap()), ["a", "b"]);
+        assert_eq!(ids(store.live_of_type("decision").unwrap()), ["b"]);
+        let tombstone = &store.ever_of_type("decision").unwrap()[0];
+        assert_eq!(tombstone.metadata["decision_ref"], "D1");
+    }
+
     /// `row` with every schema v32 column set to a value no default has.
     pub fn with_every_v32_column(row: NewMemory) -> NewMemory {
         let text = |s: &str| Some(s.to_string());
@@ -1176,6 +1204,10 @@ macro_rules! memory_conformance {
         #[test]
         fn every_v32_column_reads_back_as_written() {
             conformance::every_v32_column_reads_back_as_written(&mut $make);
+        }
+        #[test]
+        fn ever_of_type_keeps_tombstones_and_live_of_type_does_not() {
+            conformance::ever_of_type_keeps_tombstones_and_live_of_type_does_not(&mut $make);
         }
         #[test]
         fn window_hits_read_occurred_at() {

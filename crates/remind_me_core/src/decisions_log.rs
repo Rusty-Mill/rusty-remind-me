@@ -92,7 +92,7 @@ fn order_key(memory: &Memory) -> (bool, Option<(u32, String)>, String, String, S
 
 /// The number and any suffix of a `D<n>` ref (`D93b` is `(93, "b")`);
 /// `None` for any other ref.
-fn ref_number(reference: &str) -> Option<(u32, String)> {
+pub(crate) fn ref_number(reference: &str) -> Option<(u32, String)> {
     let rest = reference.strip_prefix('D')?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let number = rest[..digits].parse().ok()?;

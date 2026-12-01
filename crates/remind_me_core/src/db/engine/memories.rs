@@ -1098,6 +1098,14 @@ pub(crate) fn live_of_type(tables: &EngineTables, memory_type: &str) -> Result<V
     Ok(rows.iter().map(MemoryRow::to_memory).collect())
 }
 
+pub(crate) fn ever_of_type(tables: &EngineTables, memory_type: &str) -> Result<Vec<Memory>> {
+    let mut rows: Vec<MemoryRow> = rows(core_ref(tables)?)
+        .filter(|row| row.memory_type == memory_type)
+        .collect();
+    rows.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    Ok(rows.iter().map(MemoryRow::to_memory).collect())
+}
+
 /// Live, unsuperseded, non-sensitive memories whose metadata has a non-null
 /// `code_refs`: id, content and metadata text.
 pub(crate) fn with_code_refs(tables: &EngineTables) -> Result<Vec<(String, String, String)>> {
@@ -1531,6 +1539,10 @@ impl MemoryStore for EngineTables {
 
     fn live_of_type(&self, memory_type: &str) -> Result<Vec<Memory>> {
         live_of_type(self, memory_type)
+    }
+
+    fn ever_of_type(&self, memory_type: &str) -> Result<Vec<Memory>> {
+        ever_of_type(self, memory_type)
     }
 
     fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>> {
