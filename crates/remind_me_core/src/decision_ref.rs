@@ -114,10 +114,16 @@ pub(crate) fn settle(
                 set_ref(row, reference.clone());
                 return Ok(());
             };
+            // A sensitive or deleted holder stays reserved but unnamed: an
+            // ordinary write response never points at a hidden memory.
+            let by = if holder.sensitive || holder.deleted_at.is_some() {
+                String::new()
+            } else {
+                format!(" by {}", holder.id)
+            };
             Err(StoreError::Invalid(format!(
-                "{reference} is taken in {} by {}; pass \"next\"",
+                "{reference} is taken in {}{by}; pass \"next\"",
                 project.unwrap_or("(no project)"),
-                holder.id
             )))
         }
     }
@@ -317,6 +323,20 @@ mod tests {
         let mut row = new_row(Some("p"), "D12b");
         settle(&RefRequest::Claim("D12b".into()), &held, &mut row).unwrap();
         assert_eq!(row.metadata[REF_KEY], "D12b");
+    }
+
+    #[test]
+    fn a_hidden_holder_keeps_its_number_but_is_not_named() {
+        let mut sensitive = decision("mem_secret", Some("p"), "D7");
+        sensitive.sensitive = true;
+        let mut tombstone = decision("mem_gone", Some("p"), "D8");
+        tombstone.deleted_at = Some(NOW.to_string());
+        let held = [sensitive, tombstone];
+        for claimed in ["D7", "D8"] {
+            let mut row = new_row(Some("p"), claimed);
+            let message = refused(settle(&RefRequest::Claim(claimed.into()), &held, &mut row));
+            assert_eq!(message, format!("{claimed} is taken in p; pass \"next\""));
+        }
     }
 
     #[test]
