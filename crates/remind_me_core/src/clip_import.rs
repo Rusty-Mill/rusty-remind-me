@@ -14,8 +14,8 @@
 
 use crate::db::artifacts::{Appended, ArtifactLog, ArtifactStore, NewArtifact};
 use serde::Serialize;
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+
+mod folder;
 use std::path::{Path, PathBuf};
 
 /// The artifact `source` every clipped Raindrop page is stored under.
@@ -270,115 +270,36 @@ pub struct Rejected {
     pub reason: String,
 }
 
-/// The `*.md` entries directly in `dir`, sorted by name, each with its own
-/// metadata (`symlink_metadata`: a link is seen as a link, never followed).
-/// Directories and other names are left out; links are kept, so they can
-/// be reported and refused.
-///
-/// # Errors
-///
-/// [`std::io::Error`] if `dir` cannot be listed.
-pub fn markdown_files(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().is_none_or(|e| e != "md") {
-            continue;
-        }
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.is_file() || meta.file_type().is_symlink() {
-            files.push((path, meta));
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
-}
-
-/// The text of the entry listed as `path` with metadata `listed`, read only
-/// if the entry is a regular file in the folder, not a link, both when it
-/// was listed and after it was opened, and the opened file is that same
-/// file with no other name. std cannot open without following a link, so
-/// the entry is checked again after the open: a link put in its place,
-/// even one to the listed file moved out of the folder, is refused. The
-/// bytes read are always those of the file that was listed in the folder.
-#[cfg(unix)]
-fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipError> {
-    use std::io::Read;
-    if !listed.is_file() {
-        return Err(err("a link, not a regular file in the folder"));
-    }
-    let mut file = std::fs::File::open(path).map_err(|_| err("not readable"))?;
-    let opened = file.metadata().map_err(|_| err("not readable"))?;
-    let entry = std::fs::symlink_metadata(path).map_err(|_| err("not readable"))?;
-    let unchanged = opened.is_file()
-        && entry.is_file()
-        && same_inode(listed, &opened)
-        && same_inode(listed, &entry)
-        && opened.nlink() == 1;
-    if !unchanged {
-        return Err(err(
-            "changed while it was read; not a regular file in the folder",
-        ));
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|_| err("not readable as UTF-8 text"))?;
-    Ok(text)
-}
-
-#[cfg(not(unix))]
-fn read_entry(_: &Path, _: &std::fs::Metadata) -> Result<String, ClipError> {
-    Err(err(UNCONFINED))
-}
-
-/// Whether `a` and `b` describe the same file (device and inode).
-#[cfg(unix)]
-fn same_inode(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
-
-/// Only Unix has the handle identity (device, inode, link count) that keeps
-/// every read inside the folder; elsewhere ingest fails closed, before any
-/// entry is read, rather than read a file it cannot confine.
-#[cfg(unix)]
-fn refuse_an_unconfined_platform() -> Result<(), ClipError> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn refuse_an_unconfined_platform() -> Result<(), ClipError> {
-    Err(err(UNCONFINED))
-}
-
-#[cfg(not(unix))]
-const UNCONFINED: &str =
-    "artifact ingest runs only on Unix, where each file read can be confined to the folder";
-
 /// Ingest every clipped page in `dir` through `log`, at `ingested_at`.
 /// With `log` `None` it only parses (a dry run, which opens no store). A
-/// file that is not a clipped page, and any entry that is a link, is
-/// reported and skipped; the rest still go in. Only files directly in
-/// `dir` are read, never through a link.
+/// file that is not a clipped page, and any entry that is a link, a hard
+/// link or not a regular file, is reported and skipped; the rest still go
+/// in. Every read goes through one handle on `dir` and never follows a
+/// link (ADR-0040, D200).
 ///
 /// # Errors
 ///
-/// On a platform other than Unix, always, before anything is read.
-/// [`std::io::Error`] if `dir` cannot be listed; a store error stops the
+/// Off x86_64 and aarch64 Linux, always, before anything is read.
+/// [`std::io::Error`] if `dir` cannot be opened or listed; a store error stops the
 /// run, since every later file would fail the same way.
 pub fn ingest_dir<S: ArtifactStore>(
     dir: &Path,
     mut log: Option<&mut ArtifactLog<S>>,
     ingested_at: &str,
 ) -> Result<IngestReport, Box<dyn std::error::Error>> {
-    refuse_an_unconfined_platform()?;
-    let files = markdown_files(dir)?;
+    let folder = folder::Folder::open(dir)?;
+    let names = folder.markdown_names()?;
     let mut report = IngestReport {
-        files: files.len(),
+        files: names.len(),
         dry_run: log.is_none(),
         ..IngestReport::default()
     };
-    for (file, listed) in files {
-        let page = read_entry(&file, &listed).and_then(|text| parse(&text));
+    for name in names {
+        let file = dir.join(&name);
+        let page = folder
+            .read(&name)
+            .map_err(err)
+            .and_then(|text| parse(&text));
         let page = match page {
             Ok(page) => page,
             Err(e) => {
@@ -403,8 +324,8 @@ pub fn ingest_dir<S: ArtifactStore>(
 }
 
 /// Ingest `dir` into the artifact store beside the database `db`, now.
-/// A dry run parses only and does not create the store. Off Unix it
-/// refuses before anything is opened or created.
+/// A dry run parses only and does not create the store. Off x86_64 and
+/// aarch64 Linux it refuses before anything is opened or created.
 ///
 /// # Errors
 ///
@@ -414,7 +335,9 @@ pub fn run(
     dir: &Path,
     dry_run: bool,
 ) -> Result<IngestReport, Box<dyn std::error::Error>> {
-    refuse_an_unconfined_platform()?;
+    if !folder::SUPPORTED {
+        return Err(folder::UNSUPPORTED.into());
+    }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     if dry_run {
         return ingest_dir::<crate::db::sqlite::SqliteArtifacts>(dir, None, &now);
@@ -429,9 +352,15 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     use crate::blobs::BlobStore;
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     use crate::db::sqlite::SqliteArtifacts;
 
     /// A file as the clip core renders it (dbs-clip frontmatter.rs).
@@ -536,7 +465,10 @@ content_hash: abc\n\
         assert!(!parse(&text).unwrap_err().0.contains(secret));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn ingest_is_idempotent_and_reclips_of_the_same_body_are_duplicates() {
         let dir = scratch("idem");
@@ -580,7 +512,10 @@ content_hash: abc\n\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn a_dry_run_parses_but_opens_no_store() {
         let dir = scratch("dry");
@@ -603,7 +538,10 @@ content_hash: abc\n\
     }
 
     /// The rejected files' names and reasons, for a report.
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn refused(report: &IngestReport) -> Vec<(String, String)> {
         report
             .rejected
@@ -616,11 +554,17 @@ content_hash: abc\n\
     }
 
     /// A page outside the folder that must never be read through it.
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     const OUTSIDE: &str =
         "---\nraindrop_id: 999\nsource: \"https://outside.example/\"\n---\nsecret\n";
 
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn links_out_of_the_folder_are_refused_in_dry_run_and_write_mode() {
         use std::os::unix::fs::symlink;
@@ -658,41 +602,63 @@ content_hash: abc\n\
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
+    /// The open itself refuses: an entry swapped for a link after the
+    /// listing, even one to the listed file moved out of the folder, is
+    /// never followed.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
-    fn an_entry_swapped_after_the_listing_is_refused() {
-        let root = scratch("swap");
-        let dir = root.join("in");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("1.md"), PAGE).unwrap();
-        let listed = markdown_files(&dir).unwrap();
-        let (path, meta) = &listed[0];
-        std::fs::remove_file(path).unwrap();
-        std::os::unix::fs::symlink(root.join("outside.md"), path).unwrap();
-        std::fs::write(root.join("outside.md"), OUTSIDE).unwrap();
-        let e = read_entry(path, meta).unwrap_err();
-        assert!(e.0.contains("changed while it was read"), "{e}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_listed_file_moved_out_and_linked_back_is_refused() {
+    fn the_listed_file_moved_out_and_linked_back_is_refused_at_open() {
         let root = scratch("moved");
         let dir = root.join("in");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("1.md"), PAGE).unwrap();
-        let listed = markdown_files(&dir).unwrap();
-        let (path, meta) = &listed[0];
+        let folder = folder::Folder::open(&dir).unwrap();
+        let names = folder.markdown_names().unwrap();
         let moved = root.join("moved.md");
-        std::fs::rename(path, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, path).unwrap();
-        let e = read_entry(path, meta).unwrap_err();
-        assert!(e.0.contains("changed while it was read"), "{e}");
+        std::fs::rename(dir.join(&names[0]), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, dir.join(&names[0])).unwrap();
+        assert_eq!(
+            folder.read(&names[0]),
+            Err("a link, not a regular file in the folder")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
+    /// A FIFO named like a page is refused without blocking the run.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let root = scratch("fifo");
+        let dir = root.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.md"), PAGE).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("2.md"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let report = run(&root.join("memory.engine"), &dir, true).unwrap();
+        assert_eq!(report.inserted, 1);
+        assert_eq!(
+            refused(&report),
+            [(
+                "2.md".to_string(),
+                "not a regular file in the folder".to_string()
+            )]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn a_store_from_before_published_at_is_refused_before_any_write() {
         let root = scratch("older");
@@ -712,15 +678,21 @@ content_hash: abc\n\
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     #[test]
-    fn off_unix_ingest_refuses_before_reading_or_creating_anything() {
+    fn off_linux_ingest_refuses_before_reading_or_creating_anything() {
         let root = scratch("unconfined");
         std::fs::write(root.join("1.md"), PAGE).unwrap();
         let db = root.join("memory.engine");
         for dry_run in [true, false] {
             let e = run(&db, &root, dry_run).unwrap_err();
-            assert!(e.to_string().contains("only on Unix"), "{e}");
+            assert!(
+                e.to_string().contains("only on x86_64 or aarch64 Linux"),
+                "{e}"
+            );
         }
         assert!(!crate::db::artifacts::dir_beside(&db).unwrap().exists());
         let _ = std::fs::remove_dir_all(&root);

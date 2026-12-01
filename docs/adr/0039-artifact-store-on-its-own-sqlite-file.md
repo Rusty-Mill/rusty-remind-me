@@ -41,11 +41,10 @@ for the artifact module and the dialog store (D75), and only for those two
    refused when opened, before any pragma, DDL or blob write, with a
    reason naming the column. Move it aside and ingest again.
    Clipped-page ingest (`clip_import`, #1311) reads only regular entries
-   directly in the folder and checks each opened file's device, inode and
-   link count against the listing, then checks the entry again after the
-   open, since std cannot open without following a link. That identity exists only on Unix in
-   std, so ingest refuses on other platforms before reading or creating
-   anything.
+   directly in the folder, each opened through one folder handle without
+   following a link or blocking (ADR-0040, D200). That needs `rusty_libc`,
+   so ingest refuses off x86_64 and aarch64 Linux before reading or
+   creating anything.
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
    text field but the two timestamps (source, source id, url, title, tags,
    highlights, fetch path, body) before deriving the id and hash (D15),
