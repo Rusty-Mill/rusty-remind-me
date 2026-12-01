@@ -2,6 +2,16 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — Writer trust tiers, library slice (Mill Board #1442, D201)
+
+### Added
+- `remind_me_core::trust`: `Tier::of(written_by, client)` ranks a memory's writing channel `Human > Model > Hook > Importer > Untrusted`. The D67 capture-only credential (`remind-me-capture-token`, exact name part as D68) is `Untrusted` whatever the writer; an unset `written_by` reads as `Model` so old rows are not demoted; an unrecognised value is `Untrusted`.
+- `TrustWeights` (defaults 1.00 / 0.95 / 0.90 / 0.85 / 0.85), parsed from JSON with per-key defaults; refuses factors outside `(0, 1]`, unknown keys, and a lower tier weighted above a higher one.
+- Nothing reads it yet: search, update, ranking and the quarantine flag wait on Nano's approval of the design (D3, D17; Q50).
+
+### Tests
+- Tier ordering, prefix mapping, unset and unrecognised writers, the capture-token pin and its look-alike, default weights, partial JSON overrides, and refused weights.
+
 ## 2026-12-01 — Distil clipped pages into `research` memories with the local model (Mill Board #1311 step 2, D197, D198)
 
 ### Added
