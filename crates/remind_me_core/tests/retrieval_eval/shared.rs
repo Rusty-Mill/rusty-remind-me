@@ -175,15 +175,30 @@ pub fn validate(memories: &[FixtureMemory], golden: &[GoldenQuery]) -> Result<()
     Ok(())
 }
 
-/// Insert the fixture into `store`, link its entities and, given an
-/// embedder, write its vectors.
-pub fn load(store: &Store<'_>, memories: &[FixtureMemory], embedder: Option<&dyn Embedder>) {
-    let now = Utc::now();
+/// Insert the fixture into `store` with its `during` rows placed by
+/// `placement`, link its entities and, given an embedder, write its vectors.
+pub fn load(
+    store: &Store<'_>,
+    memories: &[FixtureMemory],
+    embedder: Option<&dyn Embedder>,
+    placement: Placement,
+) {
+    load_at(store, memories, embedder, placement, Utc::now());
+}
+
+/// [`load`] with the fixture's ages and windows read at `now`.
+pub fn load_at(
+    store: &Store<'_>,
+    memories: &[FixtureMemory],
+    embedder: Option<&dyn Embedder>,
+    placement: Placement,
+    now: DateTime<Utc>,
+) {
     let repo = Memories::new(store);
     for m in memories {
-        let at = created_at(m, now).to_rfc3339();
+        let at = created_at(m, now, placement).to_rfc3339();
         let metadata = match &m.occurred {
-            Some(o) => serde_json::json!({ "occurred_at": occurred_at(m, o, now) }),
+            Some(o) => serde_json::json!({ "occurred_at": occurred_at(m, o, now, placement) }),
             None => serde_json::json!({}),
         };
         repo.insert(&NewMemory {
@@ -249,16 +264,54 @@ pub fn ensure_topic_path(store: &Store<'_>, path: &str, evidence: &str) -> Topic
     last.unwrap_or_else(|| panic!("empty topic path {path:?}"))
 }
 
-/// `age_days` back, or mid-way through the window `during` names (in UTC,
-/// the zone the `+dates` modes infer in).
-pub fn created_at(m: &FixtureMemory, now: DateTime<Utc>) -> DateTime<Utc> {
-    let Some(phrase) = &m.during else {
-        return now - Duration::days(m.age_days);
-    };
-    let span = date_phrase::parse(phrase, now.with_timezone(&Tz::UTC))
-        .unwrap_or_else(|| panic!("{}: during {phrase:?} is not a date phrase", m.id));
-    let end = span.end.map_or(now, |e| e.min(now));
-    span.start + (end - span.start) / 2
+/// Where a `during` row's instants go at load time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Mid-way through the window on today's calendar, so a date phrase in
+    /// a query finds the row. Its age moves with the date: on the 1st,
+    /// "this month" is hours old. For the `+dates` modes, which are printed,
+    /// never compared with the baseline.
+    Calendar,
+    /// Where it would sit on [`STEADY_DAY`], moved to today, so the row has
+    /// the same age on every run and the gated scores cannot move with the
+    /// calendar.
+    Steady,
+}
+
+/// The day [`Placement::Steady`] reads phrases on: a Wednesday noon in mid
+/// month and mid quarter, so every window the fixture names has room.
+const STEADY_DAY: &str = "2026-11-18T12:00:00Z";
+
+impl Placement {
+    /// The instant `during` phrases are read at, for a run at `now`.
+    fn day(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Self::Calendar => now,
+            Self::Steady => DateTime::parse_from_rfc3339(STEADY_DAY)
+                .expect("STEADY_DAY is RFC 3339")
+                .with_timezone(&Utc),
+        }
+    }
+
+    /// Mid-way through the window `phrase` names, moved from that window's
+    /// day to `now` (in UTC, the zone the `+dates` modes infer in).
+    fn mid_window(self, id: &str, phrase: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+        let day = self.day(now);
+        let span = date_phrase::parse(phrase, day.with_timezone(&Tz::UTC))
+            .unwrap_or_else(|| panic!("{id}: {phrase:?} is not a date phrase"));
+        let end = span.end.map_or(day, |e| e.min(day));
+        let mid = span.start + (end - span.start) / 2;
+        now - (day - mid)
+    }
+}
+
+/// `age_days` back, or mid-way through the window `during` names, placed
+/// by `placement`.
+pub fn created_at(m: &FixtureMemory, now: DateTime<Utc>, placement: Placement) -> DateTime<Utc> {
+    match &m.during {
+        Some(phrase) => placement.mid_window(&m.id, phrase, now),
+        None => now - Duration::days(m.age_days),
+    }
 }
 
 /// `o` as the `metadata.occurred_at` value it stands for, at `now`.
@@ -266,6 +319,7 @@ pub fn occurred_at(
     m: &FixtureMemory,
     o: &FixtureOccurred,
     now: DateTime<Utc>,
+    placement: Placement,
 ) -> serde_json::Value {
     let back = |days: i64| (now - Duration::days(days)).to_rfc3339();
     if let Some(days) = o.days {
@@ -275,10 +329,7 @@ pub fn occurred_at(
         return serde_json::json!({ "from": back(from), "to": back(to) });
     }
     let phrase = o.during.as_deref().unwrap_or_default();
-    let span = date_phrase::parse(phrase, now.with_timezone(&Tz::UTC))
-        .unwrap_or_else(|| panic!("{}: occurred during {phrase:?} is not a date phrase", m.id));
-    let end = span.end.map_or(now, |e| e.min(now));
-    serde_json::json!((span.start + (end - span.start) / 2).to_rfc3339())
+    serde_json::json!(placement.mid_window(&m.id, phrase, now).to_rfc3339())
 }
 
 pub fn ranked(
@@ -312,6 +363,26 @@ pub fn ranked_outcome_with(
     dates: bool,
     time_buckets: Mode,
 ) -> (Vec<String>, bool) {
+    ranked_outcome_at(
+        store,
+        g,
+        strategy,
+        embedder,
+        dates.then(Utc::now),
+        time_buckets,
+    )
+}
+
+/// [`ranked_outcome_with`], with date phrases inferred at `inferred_at`
+/// when set, so a run can read its fixture and its queries on one clock.
+pub fn ranked_outcome_at(
+    store: &Store<'_>,
+    g: &GoldenQuery,
+    strategy: RetrievalStrategy,
+    embedder: Option<&dyn Embedder>,
+    inferred_at: Option<DateTime<Utc>>,
+    time_buckets: Mode,
+) -> (Vec<String>, bool) {
     let input = MemorySearchInput {
         query: g.query.clone(),
         limit: DEPTH,
@@ -328,12 +399,11 @@ pub fn ranked_outcome_with(
         },
         ..Default::default()
     };
-    let input = if dates {
-        date_inference::infer(&input, Utc::now(), || Ok(Tz::UTC))
+    let input = match inferred_at {
+        Some(at) => date_inference::infer(&input, at, || Ok(Tz::UTC))
             .unwrap()
-            .map_or(input, |(narrowed, _)| narrowed)
-    } else {
-        input
+            .map_or(input, |(narrowed, _)| narrowed),
+        None => input,
     };
     let outcome = queries::search_memories_deadlined_with(
         store,
@@ -480,6 +550,10 @@ pub struct Report {
     pub measured: BTreeMap<String, Scores>,
     /// `mode/strategy/kind`, for the `+dates` lift lines; not gated.
     pub kinds: BTreeMap<String, Scores>,
+    /// Each `+dates` run's `auto` kinds searched again without inference
+    /// on the same store, keyed as its plain mode (`keyword/auto/dated`):
+    /// the lift's other arm, so both see the same calendar placement.
+    pub undated: BTreeMap<String, Scores>,
     pub violations: Vec<String>,
     /// `mode/strategy` of each search that degraded, once per search.
     pub degraded: Vec<String>,
@@ -502,14 +576,38 @@ pub fn evaluate_in(
 
     // Search here does not write (no access or co-retrieval bookkeeping), so
     // one store serves every strategy and query order cannot matter.
+    // The gated modes place `during` rows on a fixed day, so their scores
+    // hold every day; the `+dates` modes need today's calendar.
+    let placement = if dates {
+        Placement::Calendar
+    } else {
+        Placement::Steady
+    };
+    // One clock for the run: a run that crosses midnight at a month's end
+    // must not place "this month" in one month and search the next.
+    let now = Utc::now();
+    let inferred_at = dates.then_some(now);
     let store = db.store();
-    load(&store, &memories, embedder);
+    load_at(&store, &memories, embedder, placement, now);
 
     for (name, strategy) in STRATEGIES {
         let mut all = Vec::new();
         let mut by_kind: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
+        let mut undated: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
         for g in &golden {
-            let (ranking, degraded) = ranked_outcome(&store, g, strategy, embedder, dates);
+            if dates && strategy == RetrievalStrategy::Auto {
+                let (plain, degraded) =
+                    ranked_outcome_at(&store, g, strategy, embedder, None, Mode::Off);
+                if degraded {
+                    report.degraded.push(format!("{mode}/{name}/undated"));
+                }
+                undated
+                    .entry(g.kind.as_str())
+                    .or_default()
+                    .push(score_row(&plain, &g.relevant));
+            }
+            let (ranking, degraded) =
+                ranked_outcome_at(&store, g, strategy, embedder, inferred_at, Mode::Off);
             if degraded {
                 report.degraded.push(format!("{mode}/{name}"));
             }
@@ -518,11 +616,7 @@ pub fn evaluate_in(
                     .violations
                     .push(format!("{mode}/{name}: {:?} surfaced {leak}", g.query));
             }
-            let row = (
-                recall_at(&ranking, &g.relevant, 5),
-                recall_at(&ranking, &g.relevant, DEPTH),
-                reciprocal_rank(&ranking, &g.relevant),
-            );
+            let row = score_row(&ranking, &g.relevant);
             if g.entity.is_some() && row.1 == 0.0 {
                 report.violations.push(format!(
                     "{mode}/{name}: {:?} with its entity filter found nothing relevant",
@@ -556,6 +650,12 @@ pub fn evaluate_in(
             let _ = writeln!(out, "  {kind:30} {} (n={})", fmt(&scores), rows.len());
             report.kinds.insert(format!("{key}/{kind}"), scores);
         }
+        let plain_mode = mode.replace("+dates", "");
+        for (kind, rows) in &undated {
+            report
+                .undated
+                .insert(format!("{plain_mode}/{name}/{kind}"), Scores::mean(rows));
+        }
         if dates {
             report.measured.insert(key, total);
         } else {
@@ -564,9 +664,19 @@ pub fn evaluate_in(
     }
 }
 
+/// Recall@5, recall@10 and reciprocal rank of one ranking.
+fn score_row(ranking: &[String], relevant: &[String]) -> (f64, f64, f64) {
+    (
+        recall_at(ranking, relevant, 5),
+        recall_at(ranking, relevant, DEPTH),
+        reciprocal_rank(ranking, relevant),
+    )
+}
+
 /// Each kind's change under `auto` when date phrases are inferred, as
 /// `(plain key, recall@5 lift, MRR lift)`: the measurement behind turning
-/// `REMIND_ME_DATE_PHRASES` on by default.
+/// `REMIND_ME_DATE_PHRASES` on by default. Both arms search the `+dates`
+/// run's store, so fixture placement cannot pass for lift.
 pub fn date_lift(report: &Report) -> Vec<(String, f64, f64)> {
     report
         .kinds
@@ -574,7 +684,7 @@ pub fn date_lift(report: &Report) -> Vec<(String, f64, f64)> {
         .filter(|(k, _)| k.contains("+dates/auto/"))
         .filter_map(|(key, dated)| {
             let plain_key = key.replace("+dates", "");
-            let plain = report.kinds.get(&plain_key)?;
+            let plain = report.undated.get(&plain_key)?;
             Some((
                 plain_key,
                 dated.recall_at_5 - plain.recall_at_5,

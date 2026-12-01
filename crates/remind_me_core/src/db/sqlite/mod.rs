@@ -34,6 +34,8 @@ use super::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 use std::path::Path;
 
+#[cfg(test)]
+pub(crate) use artifacts::OLDER_TABLE as OLDER_ARTIFACTS_TABLE;
 pub use artifacts::{SqliteArtifacts, FILE as ARTIFACTS_FILE};
 pub use dialogs::{SqliteDialogs, FILE as DIALOGS_FILE};
 

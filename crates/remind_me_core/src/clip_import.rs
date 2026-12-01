@@ -268,27 +268,73 @@ pub struct Rejected {
     pub reason: String,
 }
 
-/// The `*.md` files directly in `dir`, sorted by name.
+/// The `*.md` entries directly in `dir`, sorted by name, each with its own
+/// metadata (`symlink_metadata`: a link is seen as a link, never followed).
+/// Directories and other names are left out; links are kept, so they can
+/// be reported and refused.
 ///
 /// # Errors
 ///
 /// [`std::io::Error`] if `dir` cannot be listed.
-pub fn markdown_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub fn markdown_files(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_file() && path.extension().is_some_and(|e| e == "md") {
-            files.push(path);
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_file() || meta.file_type().is_symlink() {
+            files.push((path, meta));
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+/// The text of the entry listed as `path` with metadata `listed`, read only
+/// if it is a regular file in the folder, not a link, and the file opened is
+/// the one listed. Comparing the opened file's identity with the listing
+/// catches an entry swapped for a link between the scan and the read.
+fn read_entry(path: &Path, listed: &std::fs::Metadata) -> Result<String, ClipError> {
+    use std::io::Read;
+    if !listed.is_file() {
+        return Err(err("a link, not a regular file in the folder"));
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| err("not readable"))?;
+    let opened = file.metadata().map_err(|_| err("not readable"))?;
+    if !opened.is_file() || !same_file(listed, &opened, path) {
+        return Err(err(
+            "changed while it was read; not a regular file in the folder",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|_| err("not readable as UTF-8 text"))?;
+    Ok(text)
+}
+
+/// Whether `opened` is the file `listed` described, with no other name: a
+/// hard link would give the folder a file that also lives elsewhere.
+#[cfg(unix)]
+fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata, _: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (listed.dev(), listed.ino()) == (opened.dev(), opened.ino()) && opened.nlink() == 1
+}
+
+/// Without inode numbers in std, the entry is checked again after the open:
+/// still a regular file, not a link, and the same size as listed.
+#[cfg(not(unix))]
+fn same_file(listed: &std::fs::Metadata, opened: &std::fs::Metadata, path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && now.len() == listed.len())
+        && opened.len() == listed.len()
 }
 
 /// Ingest every clipped page in `dir` through `log`, at `ingested_at`.
 /// With `log` `None` it only parses (a dry run, which opens no store). A
-/// file that is not a clipped page is reported and skipped; the rest still
-/// go in.
+/// file that is not a clipped page, and any entry that is a link, is
+/// reported and skipped; the rest still go in. Only files directly in
+/// `dir` are read, never through a link.
 ///
 /// # Errors
 ///
@@ -305,10 +351,8 @@ pub fn ingest_dir<S: ArtifactStore>(
         dry_run: log.is_none(),
         ..IngestReport::default()
     };
-    for file in files {
-        let page = std::fs::read_to_string(&file)
-            .map_err(|_| err("not readable as UTF-8 text"))
-            .and_then(|text| parse(&text));
+    for (file, listed) in files {
+        let page = read_entry(&file, &listed).and_then(|text| parse(&text));
         let page = match page {
             Ok(page) => page,
             Err(e) => {
@@ -524,5 +568,97 @@ content_hash: abc\n\
         let store_dir = crate::db::artifacts::dir_beside(&db).unwrap();
         assert!(store_dir.join("artifacts.sqlite3").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rejected files' names and reasons, for a report.
+    fn refused(report: &IngestReport) -> Vec<(String, String)> {
+        report
+            .rejected
+            .iter()
+            .map(|r| {
+                let name = r.file.file_name().unwrap().to_string_lossy().into_owned();
+                (name, r.reason.clone())
+            })
+            .collect()
+    }
+
+    /// A page outside the folder that must never be read through it.
+    const OUTSIDE: &str =
+        "---\nraindrop_id: 999\nsource: \"https://outside.example/\"\n---\nsecret\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn links_out_of_the_folder_are_refused_in_dry_run_and_write_mode() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("links");
+        let dir = root.join("in");
+        let outside = root.join("outside.md");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&outside, OUTSIDE).unwrap();
+        std::fs::write(dir.join("1.md"), PAGE).unwrap();
+        symlink(&outside, dir.join("2.md")).unwrap();
+        symlink(dir.join("1.md"), dir.join("3.md")).unwrap();
+        std::fs::hard_link(&outside, dir.join("4.md")).unwrap();
+        let db = root.join("memory.engine");
+        for dry_run in [true, false] {
+            let report = run(&db, &dir, dry_run).unwrap();
+            assert_eq!((report.files, report.inserted), (4, 1), "dry_run={dry_run}");
+            let reasons = refused(&report);
+            assert_eq!(
+                reasons.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+                ["2.md", "3.md", "4.md"],
+                "dry_run={dry_run}"
+            );
+            assert!(reasons.iter().all(|r| !r.1.contains("outside")));
+        }
+        let store_dir = crate::db::artifacts::dir_beside(&db).unwrap();
+        let mut ids = Vec::new();
+        SqliteArtifacts::open(&store_dir)
+            .unwrap()
+            .scan(&mut |r| {
+                ids.push(r.source_id);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ids, ["1903167596"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_entry_swapped_after_the_listing_is_refused() {
+        let root = scratch("swap");
+        let dir = root.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.md"), PAGE).unwrap();
+        let listed = markdown_files(&dir).unwrap();
+        let (path, meta) = &listed[0];
+        std::fs::remove_file(path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("outside.md"), path).unwrap();
+        std::fs::write(root.join("outside.md"), OUTSIDE).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(path, OUTSIDE).unwrap();
+        let e = read_entry(path, meta).unwrap_err();
+        assert!(e.0.contains("changed while it was read"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_store_from_before_published_at_is_refused_before_any_write() {
+        let root = scratch("older");
+        let dir = root.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.md"), PAGE).unwrap();
+        let db = root.join("memory.engine");
+        let store_dir = crate::db::artifacts::dir_beside(&db).unwrap();
+        std::fs::create_dir_all(&store_dir).unwrap();
+        rusqlite::Connection::open(store_dir.join(crate::db::sqlite::ARTIFACTS_FILE))
+            .unwrap()
+            .execute_batch(crate::db::sqlite::OLDER_ARTIFACTS_TABLE)
+            .unwrap();
+        let e = run(&db, &dir, false).unwrap_err();
+        assert!(e.to_string().contains("published_at"), "{e}");
+        assert!(!store_dir.join("blobs").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
