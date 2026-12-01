@@ -64,15 +64,24 @@ pub(crate) fn add_memory_reviewing(
         fields.memory_type.as_deref(),
         &input.metadata,
     )?;
-    let add = PreparedAdd::new(input, fields, review)?;
-    // With `supersedes`, one transaction: the insert, its index and every
-    // retirement land together or not at all, and each target is checked
-    // inside it, so no other writer can change it between check and write.
-    // Without, the add stays the plain write it always was.
-    if supersedes.is_empty() {
+    let mut input = input;
+    let kind = fields.memory_type.as_deref().unwrap_or_default();
+    crate::decision_ref::normalise(kind, &mut input.metadata);
+    let mut add = PreparedAdd::new(input, fields, review)?;
+    let numbering =
+        crate::decision_ref::request(kind, add.row.project.as_deref(), &add.row.metadata)?;
+    // With `supersedes` or a decision number, one transaction: the number
+    // is read and taken, the insert, its index and every retirement land
+    // together or not at all, and each target is checked inside it, so no
+    // other writer can change it between check and write (D193). Without,
+    // the add stays the plain write it always was.
+    if supersedes.is_empty() && !numbering.needs_store() {
         add.write(store, &[])?;
     } else {
-        store.transaction(|tx| add.write(tx, &supersedes))?;
+        store.transaction(|tx| {
+            crate::decision_ref::settle_in(tx, &numbering, &mut add.row)?;
+            add.write(tx, &supersedes)
+        })?;
     }
     add.finish(store)
 }

@@ -723,6 +723,14 @@ impl MemoryStore for SqliteTables {
         )?))
     }
 
+    fn ever_of_type(&self, memory_type: &str) -> Result<Vec<Memory>> {
+        Ok(memories(self.rows(
+            "memory_type = ?1",
+            "created_at, id",
+            &[text(memory_type)],
+        )?))
+    }
+
     fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>> {
         let prefix = prefix.to_lowercase();
         let rows = self.rows(

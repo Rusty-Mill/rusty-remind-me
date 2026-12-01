@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — `remind_me_add` numbers decisions: `decision_ref: "next"` (D192, D193)
+
+### Added
+- A decision saved with `metadata.decision_ref: "next"` gets its project's next `D<n>` (one past the highest `D<n>` any decision in the project holds, `D1` in an empty project), assigned in the add's transaction so two writers never take the same number. The saved memory returns the assigned ref. Nano approved this one additive behaviour on `remind_me_add` (D192); REST and daemon adds share the path. `remind_me_update` and the decisions import are unchanged (Q48).
+- An explicit `D<n>` (including suffixed refs such as `D93b`) that another decision in the same project holds, in any zero-padding (`D012` and `D12` are one number; `D12b` is its own), is refused with nothing written: "D7 is taken in p by mem_…; pass \"next\"". A sensitive or deleted holder keeps its number but is not named. Superseded, resolved and tombstoned decisions keep their numbers taken; a store that doesn't sync removes a deleted row outright, so that number can be given out again. Refs of any other form (Millwright slugs, mux dated refs) are stored as written.
+- `"next"` on a memory that isn't a decision, or with no project, is refused with nothing written, as is `"next"` when the project already holds `D4294967295` (no number is left).
+- New store port method `MemoryStore::ever_of_type` (every memory of a type, tombstones included), on the engine and SQLite, with a conformance check.
+
+### Changed
+- On add, a decision's `metadata.tag` loses brackets, surrounding space and case (`[Stated]` becomes `stated`), and a string `metadata.source_message` folds into `metadata.source` (appended after ` · ` unless `source` already contains it). Other keys and other memory types are untouched; stored rows are not rewritten (D193, D194).
+
+### Tests
+- Allocation per project, after an explicit ref, past a superseded decision and after a hard delete; refusal of a taken ref naming its holder, of `"next"` off a decision and without a project; other ref forms kept; tag and source normalised on add; `ever_of_type` keeps tombstones on both backends.
+
 ## 2026-12-01 — Retrieval eval: gated scores no longer move with the calendar
 
 ### Fixed
