@@ -7,6 +7,8 @@
 //! (`db::legacy_sqlite`, `db::engine::copy`), then never opened again.
 
 pub mod archives;
+#[doc(hidden)]
+pub mod artifacts;
 pub mod backend;
 pub mod curation;
 pub mod derived;
