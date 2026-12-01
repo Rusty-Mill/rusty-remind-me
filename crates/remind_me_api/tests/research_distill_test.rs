@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 const PATH: &str = "/api/research/distill/auto";
 
+/// Each run's `(limit, dry_run)`, in order.
+type Asked = Arc<Mutex<Vec<(usize, bool)>>>;
+
 /// A distiller that answers `result` once `release` sends it a go; it
 /// records each run's `(limit, dry_run)`.
-fn gated(
-    result: Result<DistillReport, String>,
-) -> (Arc<Distiller>, Sender<()>, Arc<Mutex<Vec<(usize, bool)>>>) {
+fn gated(result: Result<DistillReport, String>) -> (Arc<Distiller>, Sender<()>, Asked) {
     let (release, gate): (Sender<()>, Receiver<()>) = channel();
     let gate = Mutex::new(gate);
     let asked = Arc::new(Mutex::new(Vec::new()));
