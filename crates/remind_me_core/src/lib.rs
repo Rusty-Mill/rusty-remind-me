@@ -88,6 +88,7 @@ pub mod refine;
 pub mod reminders;
 pub mod remote;
 pub mod reranker;
+pub mod research_distill;
 pub mod resolve;
 pub mod retrieval;
 pub mod review;

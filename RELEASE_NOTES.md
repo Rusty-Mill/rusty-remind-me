@@ -2,6 +2,45 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-01 — Distil clipped pages into `research` memories with the local model (Mill Board #1311 step 2, D197, D198)
+
+### Added
+- `rusty-remind-me research distill [--limit 1-20] [--dry-run]` (daemon op `ResearchDistill`). It sends up to `limit` stored artifact versions that aren't distilled yet, oldest first, to the wiki compile's local model (`REMIND_ME_WIKI_LLM_URL` / `_MODEL` / `_TIMEOUT_SECS` / `_MAX_TOKENS`). Each answer is written as ordinary memories in category `research`, source `distill`:
+  - one summary (`memory_type: reference`, content "<title>: <summary>");
+  - one memory per fact (`memory_type: fact`).
+  Each memory carries the page's tags plus `raindrop`, `metadata.source_artifact` (the link back to the version), `metadata.occurred_at` from the page's published date, and `metadata.distill` (role and whether the page was cut). Topics come from the normal write path (#1188), and search finds the memories like any other.
+- Guards: the answer's summary must be non-empty and at most 2,000 characters, with 1 to 12 facts of at most 500 characters each. A refused answer, a timeout or a reply cut at the token limit gets one retry with the reason as feedback. A second failure is reported, writes nothing, and leaves the page pending; the run goes on to the next page.
+- Pages longer than 40,000 characters are cut and their memories say so (`distill.truncated`, #743).
+- Resumable with no new state: the summary's memory id is derived from the artifact version's id, so a rerun skips what is done. One page's memories are written in one transaction.
+- The run holds the wiki compile's model slot, so the two never share the single local model.
+- A dry run lists what it would take and calls no model. With no artifact store beside the database, the command refuses and creates none.
+- Dashboard: the Import dialog has a "Distil with local model" panel (1 to 20 pages, default 5, with a Preview that only lists them). It goes through `POST /api/research/distill/auto` (`{"limit", "dry_run"}`), which starts the run on its own thread and answers 202, or 409 while one runs; `GET` reports the current or last run. The server-side runner is now shared with the wiki compile's (`background::Runs`); `/api/wiki/compile/auto` answers exactly as before.
+- The distiller opens the artifact store read-only (`SqliteArtifacts::open_read_only`). It creates nothing and runs no pragma or DDL, so a preview never initialises or changes the file, and a file without a current `artifacts` table is refused.
+- Titles, urls and retry reasons sent to the model are cut to 1,000 characters each (`MAX_LINE`), so the whole prompt stays bounded, not only the body. The stored artifact keeps them whole.
+- A dashboard run writes as the caller that started it: the worker thread carries the request's credential, forwarded client and daemon session (`sync::CallContext`), so its memories are stamped with that client and not the server's. The wiki compile's runs get the same.
+- Manual only: there is no scheduler (D16).
+- Search (card step 3): distilled memories are ordinary memories, so `remind_me_search` finds them like any other, `category: research` included. Their `metadata.source_artifact` leads back to the stored page through `ArtifactLog::resolve`. No tool or route returns the artifact; that would be a public API change for Nano (D3, QA.md).
+
+### Tests
+- The distill endpoint, against a gated fake distiller: it starts at once and refuses a second start; an empty body takes the default limit; a dry run is passed through; a run that cannot start reports why; a panic does not leave it running; bad bodies, a missing key and other methods are refused before anything runs. The dashboard references the path, and the path answers.
+- A dashboard run sees the requesting key as its caller. A captured call context carries credential, client and session to another thread. A preview over an empty `artifacts.sqlite3` refuses and leaves it empty. The read-only opener creates nothing, refuses a file with no table, reads rows and refuses appends. Title, url and feedback are bounded.
+- Card step 3: the search `remind_me_search` runs finds a distilled fact under `category: research`, and its link resolves to the stored page's title and body.
+- Against a scripted distiller:
+  - a good answer becomes linked `research` memories, and the provenance link round-trips to the stored body;
+  - a rerun resumes and never distils a page twice;
+  - a refused answer is retried once with feedback;
+  - a truncated reply followed by a timeout writes nothing, and the page stays pending;
+  - a long page is cut and marked;
+  - a dry run writes nothing;
+  - the limit is bounded;
+  - the length guards hold.
+- Against a stub model server:
+  - a good answer, including one after a `<think>` block, is read back;
+  - a reply cut at the token limit names the setting to raise;
+  - a silent server times out.
+- A missing artifact store is refused and not created.
+- CLI argument parsing.
+
 ## 2026-12-01 — Ingest clipped pages into the artifact store (Mill Board #1311 step 1, D197, D198)
 
 ### Added

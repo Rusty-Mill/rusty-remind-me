@@ -1759,6 +1759,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 println!("{}", serde_json::to_string_pretty(&value)?);
             }
+            "research" => {
+                let op = match parse_research_args(&args[2..]) {
+                    Ok(op) => op,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        std::process::exit(1);
+                    }
+                };
+                let value: serde_json::Value = Store::open(&db_path)?.call(op)?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                if value["failed"].as_array().is_some_and(|f| !f.is_empty()) {
+                    std::process::exit(1);
+                }
+            }
             "artifacts" => {
                 let (dir, dry_run) = match parse_artifacts_args(&args[2..]) {
                     Ok(parsed) => parsed,
@@ -1959,13 +1973,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             cmd => {
-                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, context, brief, impact-export, export, decisions", cmd);
+                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, research, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, context, brief, impact-export, export, decisions", cmd);
                 std::process::exit(1);
             }
         }
     }
 
     Ok(())
+}
+
+const RESEARCH_USAGE: &str = "usage: rusty-remind-me research distill [--limit 1-20] [--dry-run]";
+
+/// `research distill [--limit N] [--dry-run]`; the limit defaults to
+/// [`remind_me_core::research_distill::DEFAULT_LIMIT`].
+fn parse_research_args(args: &[String]) -> Result<Op, String> {
+    let Some(("distill", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) else {
+        return Err(RESEARCH_USAGE.into());
+    };
+    let mut limit = remind_me_core::research_distill::DEFAULT_LIMIT;
+    let mut dry_run = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--dry-run" => dry_run = true,
+            "--limit" => {
+                limit = match rest.get(i + 1).map(|v| v.parse::<usize>()) {
+                    Some(Ok(n))
+                        if (1..=remind_me_core::research_distill::MAX_LIMIT).contains(&n) =>
+                    {
+                        n
+                    }
+                    _ => return Err(format!("--limit must be 1 to 20.\n{RESEARCH_USAGE}")),
+                };
+                i += 1;
+            }
+            _ => return Err(RESEARCH_USAGE.into()),
+        }
+        i += 1;
+    }
+    Ok(Op::ResearchDistill { limit, dry_run })
 }
 
 const ARTIFACTS_USAGE: &str = "usage: rusty-remind-me artifacts ingest DIR [--dry-run]";
@@ -2169,6 +2215,34 @@ mod tests {
 
     fn args(raw: &[&str]) -> Vec<String> {
         raw.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn research_args_take_distill_a_bounded_limit_and_a_dry_run() {
+        assert!(matches!(
+            parse_research_args(&args(&["distill"])),
+            Ok(Op::ResearchDistill {
+                limit: 5,
+                dry_run: false
+            })
+        ));
+        assert!(matches!(
+            parse_research_args(&args(&["distill", "--limit", "20", "--dry-run"])),
+            Ok(Op::ResearchDistill {
+                limit: 20,
+                dry_run: true
+            })
+        ));
+        for bad in [
+            &[][..],
+            &["ingest"],
+            &["distill", "--limit"],
+            &["distill", "--limit", "0"],
+            &["distill", "--limit", "21"],
+            &["distill", "extra"],
+        ] {
+            assert!(parse_research_args(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -92,6 +92,7 @@ function App() {
     if (outcome.outcome === "set" || outcome.outcome === "cleared") store.refresh();
     return outcome;
   };
+  const handleDistilled = useCallback(() => store.refresh(), [store.refresh]);
   const handleAutoCompiled = useCallback(() => { wikiStore.refresh(); setCompileRuns(n => n + 1); }, [wikiStore.refresh]);
   const handleWikiWrite = async (title, content, logNote) => wikiStore.write(title, content, logNote);
   const handleWikiDelete = async slug => {
@@ -611,7 +612,8 @@ function App() {
       React.createElement(MemoryForm,{onSubmit:handleAdd,onCancel:()=>setShowAddModal(false)})
     ),
     React.createElement(Modal,{open:showImportModal,onClose:()=>setShowImportModal(false),title:"Import Chat History",width:560},
-      React.createElement(ImportForm,{onComplete:()=>store.refresh(),onCancel:()=>setShowImportModal(false)})
+      React.createElement(ImportForm,{onComplete:()=>store.refresh(),onCancel:()=>setShowImportModal(false)}),
+      showImportModal && React.createElement(ResearchDistill,{onFinished:handleDistilled})
     ),
     React.createElement(Modal,{open:!!editMemory,onClose:()=>setEditMemory(null),title:"Edit Memory",width:520},
       editMemory && React.createElement(MemoryForm,{initial:editMemory,onSubmit:handleEdit,onCancel:()=>setEditMemory(null)})

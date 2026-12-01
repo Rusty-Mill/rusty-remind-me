@@ -71,6 +71,12 @@ pub fn enter(session: Session) {
     CURRENT.with(|slot| *slot.borrow_mut() = Some(session));
 }
 
+/// This thread's session, to carry to a worker thread (see
+/// [`crate::sync::CallContext`]).
+pub fn current() -> Option<Session> {
+    CURRENT.with(|slot| slot.borrow().clone())
+}
+
 /// Whether this thread is serving a daemon connection.
 pub fn is_active() -> bool {
     CURRENT.with(|slot| slot.borrow().is_some())

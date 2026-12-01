@@ -218,6 +218,14 @@ impl PreparedAdd {
         &self.id
     }
 
+    /// The same add under `id` instead of a fresh one: for a writer whose
+    /// ids are derived, so a rerun finds what it wrote (#1311 distill).
+    pub(crate) fn with_id(mut self, id: String) -> Self {
+        self.row.id = id.clone();
+        self.id = id;
+        self
+    }
+
     /// Insert the memory and its index, and retire `supersedes`, each
     /// checked to be a live memory. Joins the caller's transaction.
     pub(crate) fn write(&self, tx: &Store<'_>, supersedes: &[String]) -> Result<()> {

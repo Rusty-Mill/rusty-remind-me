@@ -6,8 +6,10 @@
 //! deployment that needs TLS puts a reverse proxy in front, as for Ollama.
 //! Off unless both [`URL_ENV`] and [`MODEL_ENV`] are set.
 
+use crate::db::artifacts::ArtifactLog;
 use crate::db::Database;
 use crate::embedder::post_json_within;
+use crate::research_distill::{self, DistillReport, DistillRequest, Distilled, Distiller};
 use crate::topic_seed::{NameReport, NameRequest, NamedTopic, TopicNamer};
 use crate::wiki_compile::{
     run, AutoOptions, AutoReport, PageDraft, PageRequest, RunGuard, WikiWriter,
@@ -162,6 +164,104 @@ fn parse_named(text: &str) -> Result<NamedTopic, String> {
         name: named.name,
         description: named.description,
     })
+}
+
+const DISTILL_INSTRUCTIONS: &str = "You distil one saved web page for a personal research \
+library. Reply with only a JSON object: {\"summary\": \"...\", \"facts\": [\"...\"]}. \
+`summary` is two to four plain sentences saying what the page is about and why it matters. \
+`facts` is a list of one to eight short, self-contained statements the page makes, each \
+understandable without the page. Use only what the page says; never invent.";
+
+impl Distiller for ChatCompletionsWriter {
+    fn distill(&self, request: &DistillRequest<'_>) -> Result<Distilled, String> {
+        let body = json!({
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": DISTILL_INSTRUCTIONS},
+                {"role": "user", "content": distill_prompt(request)},
+            ],
+        })
+        .to_string();
+        let reply = post_json_within(&self.url, LABEL, PATH, &body, self.timeout)
+            .map_err(|e| e.to_string())?;
+        parse_distilled(&message_content(&reply)?)
+    }
+}
+
+/// The user message for one page.
+fn distill_prompt(request: &DistillRequest<'_>) -> String {
+    let mut text = String::new();
+    if let Some(title) = request.title {
+        text.push_str(&format!("Title: {title}\n"));
+    }
+    if let Some(url) = request.url {
+        text.push_str(&format!("URL: {url}\n"));
+    }
+    if request.truncated {
+        text.push_str("The page is long and was cut; distil the part shown.\n");
+    }
+    if let Some(why) = request.feedback {
+        text.push_str(&format!(
+            "Your last answer was refused: {why}. Answer again.\n"
+        ));
+    }
+    text.push_str("\nPage:\n");
+    text.push_str(request.body);
+    text.push_str("\n\n/no_think");
+    text
+}
+
+/// The `{summary, facts}` in a model's answer, parsed like a page.
+fn parse_distilled(text: &str) -> Result<Distilled, String> {
+    let text = text.trim();
+    match serde_json::from_str(text) {
+        Ok(answer) => Ok(answer),
+        Err(_) => serde_json::from_str(embedded_object(text)?)
+            .map_err(|e| format!("the {LABEL}'s answer is not {{summary, facts}} JSON: {e}")),
+    }
+}
+
+/// Distil up to `limit` pending clipped pages with the configured model
+/// (Mill Board #1311). Holds the wiki compile's claim on the model slot for
+/// the whole run. A dry run needs no model. Refuses when no artifact store
+/// stands beside the database, rather than creating one.
+pub fn distill_with_configured_model(
+    db: &Database,
+    limit: usize,
+    dry_run: bool,
+) -> Result<DistillReport, String> {
+    let path = db
+        .store()
+        .path()
+        .map(std::path::Path::to_path_buf)
+        .ok_or("distilling needs a database on disk")?;
+    let dir = crate::db::artifacts::dir_beside(&path)
+        .filter(|dir| dir.join(crate::db::sqlite::ARTIFACTS_FILE).is_file())
+        .ok_or("no artifact store beside the database: run `artifacts ingest` first")?;
+    // Read-only: distilling never appends an artifact, and a preview must
+    // not even initialise the file.
+    let store =
+        crate::db::sqlite::SqliteArtifacts::open_read_only(&dir).map_err(|e| e.to_string())?;
+    let log = ArtifactLog::new(store, crate::blobs::BlobStore::new(dir.join("blobs")));
+    if dry_run {
+        return research_distill::run(db, &log, &NoModel, limit, true);
+    }
+    let model = ChatCompletionsWriter::from_env()?
+        .ok_or_else(|| format!("distilling needs a local model: set {URL_ENV} and {MODEL_ENV}"))?;
+    let _slot = RunGuard::take(Wiki::from_env().root())?;
+    research_distill::run(db, &log, &model, limit, false)
+}
+
+/// The distiller a dry run passes: it is never called.
+struct NoModel;
+
+impl Distiller for NoModel {
+    fn distill(&self, _: &DistillRequest<'_>) -> Result<Distilled, String> {
+        Err("a dry run calls no model".into())
+    }
 }
 
 /// Name up to `max_nodes` nodes of seed run `run` with the configured model.
@@ -452,6 +552,94 @@ mod tests {
             String::from_utf8(seen).unwrap()
         });
         (url, handle)
+    }
+
+    fn page() -> DistillRequest<'static> {
+        DistillRequest {
+            title: Some("Printable"),
+            url: Some("https://example.com/p"),
+            body: "Use print CSS.",
+            truncated: true,
+            feedback: Some("the summary is empty"),
+        }
+    }
+
+    #[test]
+    fn distill_posts_the_page_and_reads_back_summary_and_facts() {
+        let (url, server) = serve_once(
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"<think>x</think>{\"summary\":\"About print.\",\"facts\":[\"CSS has print queries.\"]}"}}]}"#,
+        );
+        let model = ChatCompletionsWriter::from_vars(vars(&[(URL_ENV, &url), (MODEL_ENV, "qwen")]))
+            .unwrap()
+            .unwrap();
+        let answer = model.distill(&page()).unwrap();
+        assert_eq!(answer.summary, "About print.");
+        assert_eq!(answer.facts, vec!["CSS has print queries."]);
+        let sent = server.join().unwrap();
+        assert!(sent.contains("Use print CSS."));
+        assert!(sent.contains("was cut"));
+        assert!(sent.contains("the summary is empty"));
+    }
+
+    #[test]
+    fn distill_reports_a_reply_cut_at_the_token_limit() {
+        let (url, _server) = serve_once(
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"{\"summary\":"}}]}"#,
+        );
+        let model = ChatCompletionsWriter::from_vars(vars(&[(URL_ENV, &url), (MODEL_ENV, "qwen")]))
+            .unwrap()
+            .unwrap();
+        assert!(model.distill(&page()).unwrap_err().contains(MAX_TOKENS_ENV));
+    }
+
+    #[test]
+    fn distill_times_out_on_a_silent_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let model = ChatCompletionsWriter::from_vars(vars(&[
+            (URL_ENV, &url),
+            (MODEL_ENV, "qwen"),
+            (TIMEOUT_ENV, "1"),
+        ]))
+        .unwrap()
+        .unwrap();
+        let started = std::time::Instant::now();
+        assert!(model.distill(&page()).is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn distill_without_an_artifact_store_refuses_and_creates_none() {
+        let dir = std::env::temp_dir().join(format!("distill_nostore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("memory.engine")).unwrap();
+        let err = distill_with_configured_model(&db, 5, true).unwrap_err();
+        assert!(err.contains("artifacts ingest"));
+        assert!(!dir.join("memory.engine.artifacts").exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_preview_over_an_uninitialised_store_refuses_and_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("distill_empty_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("memory.engine")).unwrap();
+        let store = dir.join("memory.engine.artifacts");
+        std::fs::create_dir_all(&store).unwrap();
+        let file = store.join(crate::db::sqlite::ARTIFACTS_FILE);
+        std::fs::write(&file, b"").unwrap();
+        let err = distill_with_configured_model(&db, 5, true).unwrap_err();
+        assert!(err.contains("no artifacts table"), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
