@@ -183,7 +183,17 @@ pub fn load(
     embedder: Option<&dyn Embedder>,
     placement: Placement,
 ) {
-    let now = Utc::now();
+    load_at(store, memories, embedder, placement, Utc::now());
+}
+
+/// [`load`] with the fixture's ages and windows read at `now`.
+pub fn load_at(
+    store: &Store<'_>,
+    memories: &[FixtureMemory],
+    embedder: Option<&dyn Embedder>,
+    placement: Placement,
+    now: DateTime<Utc>,
+) {
     let repo = Memories::new(store);
     for m in memories {
         let at = created_at(m, now, placement).to_rfc3339();
@@ -353,6 +363,26 @@ pub fn ranked_outcome_with(
     dates: bool,
     time_buckets: Mode,
 ) -> (Vec<String>, bool) {
+    ranked_outcome_at(
+        store,
+        g,
+        strategy,
+        embedder,
+        dates.then(Utc::now),
+        time_buckets,
+    )
+}
+
+/// [`ranked_outcome_with`], with date phrases inferred at `inferred_at`
+/// when set, so a run can read its fixture and its queries on one clock.
+pub fn ranked_outcome_at(
+    store: &Store<'_>,
+    g: &GoldenQuery,
+    strategy: RetrievalStrategy,
+    embedder: Option<&dyn Embedder>,
+    inferred_at: Option<DateTime<Utc>>,
+    time_buckets: Mode,
+) -> (Vec<String>, bool) {
     let input = MemorySearchInput {
         query: g.query.clone(),
         limit: DEPTH,
@@ -369,12 +399,11 @@ pub fn ranked_outcome_with(
         },
         ..Default::default()
     };
-    let input = if dates {
-        date_inference::infer(&input, Utc::now(), || Ok(Tz::UTC))
+    let input = match inferred_at {
+        Some(at) => date_inference::infer(&input, at, || Ok(Tz::UTC))
             .unwrap()
-            .map_or(input, |(narrowed, _)| narrowed)
-    } else {
-        input
+            .map_or(input, |(narrowed, _)| narrowed),
+        None => input,
     };
     let outcome = queries::search_memories_deadlined_with(
         store,
@@ -554,8 +583,12 @@ pub fn evaluate_in(
     } else {
         Placement::Steady
     };
+    // One clock for the run: a run that crosses midnight at a month's end
+    // must not place "this month" in one month and search the next.
+    let now = Utc::now();
+    let inferred_at = dates.then_some(now);
     let store = db.store();
-    load(&store, &memories, embedder, placement);
+    load_at(&store, &memories, embedder, placement, now);
 
     for (name, strategy) in STRATEGIES {
         let mut all = Vec::new();
@@ -563,7 +596,8 @@ pub fn evaluate_in(
         let mut undated: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
         for g in &golden {
             if dates && strategy == RetrievalStrategy::Auto {
-                let (plain, degraded) = ranked_outcome(&store, g, strategy, embedder, false);
+                let (plain, degraded) =
+                    ranked_outcome_at(&store, g, strategy, embedder, None, Mode::Off);
                 if degraded {
                     report.degraded.push(format!("{mode}/{name}/undated"));
                 }
@@ -572,7 +606,8 @@ pub fn evaluate_in(
                     .or_default()
                     .push(score_row(&plain, &g.relevant));
             }
-            let (ranking, degraded) = ranked_outcome(&store, g, strategy, embedder, dates);
+            let (ranking, degraded) =
+                ranked_outcome_at(&store, g, strategy, embedder, inferred_at, Mode::Off);
             if degraded {
                 report.degraded.push(format!("{mode}/{name}"));
             }

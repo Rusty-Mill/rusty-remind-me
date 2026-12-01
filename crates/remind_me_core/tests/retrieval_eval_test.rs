@@ -57,7 +57,8 @@ use remind_me_core::date_phrase;
 use remind_me_core::embedder::{available_embedder, Embedder};
 use remind_me_core::query_expansion::EXPANSION_MODE_ENV;
 use remind_me_core::reranker::BACKEND_ENV as RERANK_ENV;
-use remind_me_core::Database;
+use remind_me_core::time_buckets::Mode;
+use remind_me_core::{Database, RetrievalStrategy};
 
 #[path = "../src/test_env.rs"]
 mod test_env;
@@ -352,6 +353,31 @@ fn a_steady_during_row_has_the_same_age_every_day() {
     for hours in (0..24 * 40).step_by(7) {
         assert_eq!(ages(start + Duration::hours(hours)), first, "{hours}h on");
     }
+}
+
+/// A `+dates` run reads its fixture and its queries on one clock: placed
+/// and searched a second before a month ends, "this month" finds its row;
+/// searched two seconds later, in the next month, it cannot.
+#[test]
+fn placement_and_inference_share_one_clock_across_a_month_boundary() {
+    let memories: Vec<FixtureMemory> = read_jsonl("memories.jsonl");
+    let golden: Vec<GoldenQuery> = read_jsonl("queries.jsonl");
+    let query = golden
+        .iter()
+        .find(|g| g.query == "parking fines this month")
+        .unwrap();
+    let at = DateTime::parse_from_rfc3339("2026-11-30T23:59:59Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    load_at(&store, &memories, None, Placement::Calendar, at);
+    let found = |inferred: DateTime<Utc>| {
+        let auto = RetrievalStrategy::Auto;
+        ranked_outcome_at(&store, query, auto, None, Some(inferred), Mode::Off).0
+    };
+    assert!(found(at).contains(&query.relevant[0]));
+    assert!(!found(at + Duration::seconds(2)).contains(&query.relevant[0]));
 }
 
 /// The live arms cannot run in CI, so wire them to the hashed embedder and
