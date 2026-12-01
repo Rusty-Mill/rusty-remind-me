@@ -7,7 +7,7 @@ Dated entries, newest first. One entry per merged pull request.
 ### Added
 - A decision saved with `metadata.decision_ref: "next"` gets its project's next `D<n>` (one past the highest `D<n>` any decision in the project holds, `D1` in an empty project), assigned in the add's transaction so two writers never take the same number. The saved memory returns the assigned ref. Nano approved this one additive behaviour on `remind_me_add` (D192); REST and daemon adds share the path. `remind_me_update` and the decisions import are unchanged (Q47).
 - An explicit `D<n>` (including suffixed refs such as `D93b`) that another decision in the same project holds is refused with nothing written: "D7 is taken in p by mem_…; pass \"next\"". Superseded, resolved and tombstoned decisions keep their numbers taken; a store that doesn't sync removes a deleted row outright, so that number can be given out again. Refs of any other form (Millwright slugs, mux dated refs) are stored as written.
-- `"next"` on a memory that isn't a decision, or with no project, is refused with nothing written.
+- `"next"` on a memory that isn't a decision, or with no project, is refused with nothing written, as is `"next"` when the project already holds `D4294967295` (no number is left).
 - New store port method `MemoryStore::ever_of_type` (every memory of a type, tombstones included), on the engine and SQLite, with a conformance check.
 
 ### Changed

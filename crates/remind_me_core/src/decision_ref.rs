@@ -95,7 +95,13 @@ pub(crate) fn settle(
                 .map(|(n, _)| n)
                 .max()
                 .unwrap_or(0);
-            set_ref(row, format!("D{}", highest + 1));
+            let next = highest.checked_add(1).ok_or_else(|| {
+                StoreError::Invalid(format!(
+                    "no D-number is left after D{highest} in {}; give an explicit ref",
+                    project.unwrap_or("(no project)")
+                ))
+            })?;
+            set_ref(row, format!("D{next}"));
             Ok(())
         }
         RefRequest::Claim(reference) => {
@@ -250,6 +256,26 @@ mod tests {
         settle(&RefRequest::Next, &held, &mut row).unwrap();
         assert_eq!(row.metadata[REF_KEY], "D42");
         assert_eq!(row.metadata["rationale"], "r");
+    }
+
+    #[test]
+    fn next_at_the_last_number_is_refused_and_the_row_is_untouched() {
+        let held = [decision("a", Some("p"), &format!("D{}", u32::MAX))];
+        let mut row = new_row(Some("p"), NEXT);
+        let message = refused(settle(&RefRequest::Next, &held, &mut row));
+        assert_eq!(
+            message,
+            format!(
+                "no D-number is left after D{} in p; give an explicit ref",
+                u32::MAX
+            )
+        );
+        assert_eq!(row.metadata[REF_KEY], NEXT);
+
+        let below = [decision("a", Some("p"), &format!("D{}", u32::MAX - 1))];
+        let mut row = new_row(Some("p"), NEXT);
+        settle(&RefRequest::Next, &below, &mut row).unwrap();
+        assert_eq!(row.metadata[REF_KEY], format!("D{}", u32::MAX));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Decision numbers assigned on `remind_me_add` (pack D192, D193).
 
+use remind_me_core::db::memories::Memories;
 use remind_me_core::db::queries;
 use remind_me_core::db::{Store, StoreError};
 use remind_me_core::kinds::StructuredFields;
@@ -131,4 +132,16 @@ fn a_decision_tag_and_source_are_normalised_on_add() {
     assert_eq!(saved.metadata["tag"], "stated");
     assert_eq!(saved.metadata["source"], "cmsg_1");
     assert!(saved.metadata.get("source_message").is_none());
+}
+
+#[test]
+fn next_after_the_last_number_is_refused_with_nothing_written() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let last = format!("D{}", u32::MAX);
+    decision(&store, "a", &last).unwrap();
+
+    assert!(refusal(decision(&store, "a", "next")).contains("no D-number is left"));
+    let decisions = Memories::new(&store).ever_of_type("decision").unwrap();
+    assert_eq!(decisions.len(), 1, "the refused add wrote a row");
 }
