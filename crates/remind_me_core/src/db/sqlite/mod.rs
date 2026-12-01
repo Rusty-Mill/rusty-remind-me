@@ -9,6 +9,7 @@
 //! [`super::backend::Backend`] transaction.
 
 mod archives;
+mod artifacts;
 mod curation;
 mod dialogs;
 mod entities;
@@ -33,6 +34,7 @@ use super::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 use std::path::Path;
 
+pub use artifacts::{SqliteArtifacts, FILE as ARTIFACTS_FILE};
 pub use dialogs::{SqliteDialogs, FILE as DIALOGS_FILE};
 
 /// The DDL of every group, run on open. `IF NOT EXISTS` throughout, so a

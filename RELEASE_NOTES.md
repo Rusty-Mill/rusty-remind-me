@@ -5,7 +5,7 @@ Dated entries, newest first. One entry per merged pull request.
 ## 2026-12-01 — `remind_me_add` numbers decisions: `decision_ref: "next"` (D192, D193)
 
 ### Added
-- A decision saved with `metadata.decision_ref: "next"` gets its project's next `D<n>` (one past the highest `D<n>` any decision in the project holds, `D1` in an empty project), assigned in the add's transaction so two writers never take the same number. The saved memory returns the assigned ref. Nano approved this one additive behaviour on `remind_me_add` (D192); REST and daemon adds share the path. `remind_me_update` and the decisions import are unchanged (Q47).
+- A decision saved with `metadata.decision_ref: "next"` gets its project's next `D<n>` (one past the highest `D<n>` any decision in the project holds, `D1` in an empty project), assigned in the add's transaction so two writers never take the same number. The saved memory returns the assigned ref. Nano approved this one additive behaviour on `remind_me_add` (D192); REST and daemon adds share the path. `remind_me_update` and the decisions import are unchanged (Q48).
 - An explicit `D<n>` (including suffixed refs such as `D93b`) that another decision in the same project holds, in any zero-padding (`D012` and `D12` are one number; `D12b` is its own), is refused with nothing written: "D7 is taken in p by mem_…; pass \"next\"". A sensitive or deleted holder keeps its number but is not named. Superseded, resolved and tombstoned decisions keep their numbers taken; a store that doesn't sync removes a deleted row outright, so that number can be given out again. Refs of any other form (Millwright slugs, mux dated refs) are stored as written.
 - `"next"` on a memory that isn't a decision, or with no project, is refused with nothing written, as is `"next"` when the project already holds `D4294967295` (no number is left).
 - New store port method `MemoryStore::ever_of_type` (every memory of a type, tombstones included), on the engine and SQLite, with a conformance check.
@@ -15,6 +15,25 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Tests
 - Allocation per project, after an explicit ref, past a superseded decision and after a hard delete; refusal of a taken ref naming its holder, of `"next"` off a decision and without a project; other ref forms kept; tag and source normalised on add; `ever_of_type` keeps tombstones on both backends.
+
+## 2026-12-01 — Retrieval eval: gated scores no longer move with the calendar
+
+### Fixed
+- The gated retrieval eval (`retrieval_eval_test` and `store_bench`'s golden set) failed on 2026-12-01 with no code change: `hashed/keyword_favored` MRR 0.8148 against a baseline of 0.7915. Fixture rows with a `during` phrase were placed mid-way through that window on today's calendar, so their age moved with the date; on the 1st, "this month" is hours old instead of about two weeks, and `store_bench` refuses an engine more than two points from the baseline either way. The gated modes now read those phrases on a fixed day (2026-11-18, a mid-month, mid-quarter Wednesday) and move the row to today, so each row has the same age every run. The `+dates` modes, printed and never compared with the baseline, keep today's calendar so a date phrase still finds the row; the printed date-phrase lift now compares the `+dates` arm with the same store searched without inference, so the two placements can't pass for lift. The baseline is re-blessed on the fixed day: every gated MRR moves by at most 0.006, recall unchanged.
+
+### Tests
+- A steady `during` row has the same age at every hour across 40 days, through a month and a quarter boundary.
+- A `+dates` run places its fixture and infers its queries on one clock: loaded a second before a month ends, "this month" finds its row on that clock and not two seconds later.
+
+## 2026-11-30 — Artifact store: the DBS knowledge rung's own store and ingest (Mill Board #1190, ADR-0039, D190)
+
+### Added
+- `db::artifacts` (library only, `#[doc(hidden)]`): an append-only `ArtifactStore` port for raw artifacts (clipped pages from #763, DBS items), one row per version, with an id derived from source, source id and body hash, so ingest is idempotent by content and a changed body is a new version. `ArtifactLog::ingest` redacts every text field before hashing (D15), publishes the body to a `BlobStore` and then appends the row (metadata and a 512-byte head). `ArtifactLog::resolve` follows a memory's `metadata.source_artifact` back to its version; `SourceArtifact::artifact` builds that link. Every text field (source, source id, url, title, tags, highlights, fetch path, body) is redacted before the id and hash are derived. `ingested_at` and `saved_at` are stored as canonical UTC with nine fractional digits (years 0000 to 9999), so versions sort in time order (ties by id); ingest checks the whole row before any blob is written, and every adapter's `append` refuses a non-canonical row.
+- `db::sqlite::SqliteArtifacts`: the adapter, in `artifacts.sqlite3` inside `<db>.artifacts/` (WAL, `synchronous = FULL`); triggers refuse UPDATE and DELETE and ignore a REPLACE.
+- Nothing opens the store yet: no server wiring, no tool, no backup change, and `dbs_import` is unchanged.
+
+### Tests
+- A conformance suite (`artifact_conformance!`) run against an in-memory fake and the SQLite adapter, in memory and on disk; idempotent ingest, including a rerun with other metadata; a changed body as a second version; redaction before hashing; a failed blob publication appends no row; a missing or altered blob is an error; the provenance link round-trips through memory metadata; update, delete and replace leave a row unchanged; two connections racing on one id. Mixed-precision and offset timestamps order by instant with ties by id, and malformed or out-of-range timestamps (`ingested_at` or `saved_at`, including local times that leave years 0000 to 9999 in UTC) leave the store and the blob root unchanged. A refused time's error names the field and a fixed reason, never the supplied value (checked with a sentinel, at ingest and on direct append).
 
 ## 2026-11-30 — `remind_me_resolve` can link a superseded memory to its replacement (Mill Board #1564, D186, D187)
 

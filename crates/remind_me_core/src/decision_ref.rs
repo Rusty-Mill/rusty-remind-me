@@ -11,7 +11,7 @@
 //! written. The decision's `tag` and `source` are put in one shape.
 //!
 //! Only `remind_me_add` and the adds that share its path do this; updates
-//! and the decisions import are unchanged (D192, Q47).
+//! and the decisions import are unchanged (D192, Q48).
 
 use crate::db::memories::{Memories, NewMemory};
 use crate::db::{Result, Store, StoreError};
