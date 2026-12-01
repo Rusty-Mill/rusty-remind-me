@@ -122,6 +122,14 @@ fn print_date_lift(report: &Report) {
     for (key, r5, mrr) in date_lift(report) {
         println!("  {key:40} r@5 {r5:+.3}  mrr {mrr:+.3}");
     }
+    // A degraded search ranked a fallback, so a lift beside one compares a
+    // fallback with a full search: say so rather than let it pass as lift.
+    if !report.degraded.is_empty() {
+        println!(
+            "  degraded searches (lift not comparable): {:?}",
+            report.degraded
+        );
+    }
 }
 
 /// The opt-in live run: `embedder` with and without date inference, so the

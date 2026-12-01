@@ -563,7 +563,10 @@ pub fn evaluate_in(
         let mut undated: BTreeMap<&str, Vec<(f64, f64, f64)>> = BTreeMap::new();
         for g in &golden {
             if dates && strategy == RetrievalStrategy::Auto {
-                let plain = ranked(&store, g, strategy, embedder, false);
+                let (plain, degraded) = ranked_outcome(&store, g, strategy, embedder, false);
+                if degraded {
+                    report.degraded.push(format!("{mode}/{name}/undated"));
+                }
                 undated
                     .entry(g.kind.as_str())
                     .or_default()
