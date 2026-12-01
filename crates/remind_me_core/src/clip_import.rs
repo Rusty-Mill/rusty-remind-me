@@ -571,6 +571,7 @@ content_hash: abc\n\
     }
 
     /// The rejected files' names and reasons, for a report.
+    #[cfg(unix)]
     fn refused(report: &IngestReport) -> Vec<(String, String)> {
         report
             .rejected
