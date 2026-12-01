@@ -462,6 +462,54 @@ mod tests {
         assert_eq!(fact.content, "CSS has print media queries.");
     }
 
+    /// Card step 3: a distilled memory is found by the same search
+    /// `remind_me_search` runs, filtered to `research` like any category, and
+    /// its link leads back to the stored page.
+    #[test]
+    fn search_finds_research_memories_and_their_link_reaches_the_page() {
+        let f = fixture("search", &["# Print\n\nUse print CSS."]);
+        run(&f.db, &f.log, &Scripted::new(vec![good()]), 5, false).unwrap();
+        let store = f.db.store();
+        let input = crate::models::MemorySearchInput {
+            scope: Default::default(),
+            strategy: Default::default(),
+            include_sensitive: false,
+            query: "print media queries".into(),
+            category: Some(CATEGORY.into()),
+            tags: None,
+            limit: 10,
+            token_budget: 100_000,
+            response_format: Default::default(),
+            include_dormant: true,
+            min_vitality: 0.0,
+            detail: Default::default(),
+            verbose: false,
+            expand_entities: false,
+            include_neighbors: false,
+            expand_co_retrieval: false,
+            bootstrap: false,
+            include_expired: true,
+            min_confidence: 0.0,
+            include_raw: false,
+            filters: Default::default(),
+            window: Default::default(),
+        };
+        let found = crate::db::queries::search_with_expansions(&store, &input).unwrap();
+        let hit = found
+            .memories
+            .iter()
+            .find(|r| r.memory.content == "CSS has print media queries.")
+            .expect("search finds the distilled fact");
+        assert_eq!(hit.memory.category, CATEGORY);
+        let link = SourceArtifact::from_metadata(&hit.memory.metadata).unwrap();
+        let record = f.log.resolve(&link).unwrap().unwrap();
+        assert_eq!(
+            record.title.as_deref(),
+            Some("Websites Should Be Printable")
+        );
+        assert_eq!(f.log.body(&record).unwrap(), "# Print\n\nUse print CSS.");
+    }
+
     #[test]
     fn a_rerun_resumes_and_never_distils_twice() {
         let f = fixture("resume", &["one", "two"]);

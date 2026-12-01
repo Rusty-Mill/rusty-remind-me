@@ -16,9 +16,11 @@ Dated entries, newest first. One entry per merged pull request.
 - A dry run lists what it would take and calls no model. With no artifact store beside the database, the command refuses and creates none.
 - Dashboard: the Import dialog has a "Distil with local model" panel (1 to 20 pages, default 5, with a Preview that only lists them). It goes through `POST /api/research/distill/auto` (`{"limit", "dry_run"}`), which starts the run on its own thread and answers 202, or 409 while one runs; `GET` reports the current or last run. The server-side runner is now shared with the wiki compile's (`background::Runs`); `/api/wiki/compile/auto` answers exactly as before.
 - Manual only: there is no scheduler (D16).
+- Search (card step 3): distilled memories are ordinary memories, so `remind_me_search` finds them like any other, `category: research` included. Their `metadata.source_artifact` leads back to the stored page through `ArtifactLog::resolve`. No tool or route returns the artifact; that would be a public API change for Nano (D3, QA.md).
 
 ### Tests
 - The distill endpoint, against a gated fake distiller: it starts at once and refuses a second start; an empty body takes the default limit; a dry run is passed through; a run that cannot start reports why; a panic does not leave it running; bad bodies, a missing key and other methods are refused before anything runs. The dashboard references the path, and the path answers.
+- Card step 3: the search `remind_me_search` runs finds a distilled fact under `category: research`, and its link resolves to the stored page's title and body.
 - Against a scripted distiller:
   - a good answer becomes linked `research` memories, and the provenance link round-trips to the stored body;
   - a rerun resumes and never distils a page twice;
