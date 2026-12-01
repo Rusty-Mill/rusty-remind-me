@@ -194,12 +194,17 @@ fn time_buckets_spike() {
     for (name, embedder) in embedders {
         let base_db = Database::open_in_memory().unwrap();
         let base = base_db.store();
-        load(&base, &read_jsonl("memories.jsonl"), embedder);
+        load(
+            &base,
+            &read_jsonl("memories.jsonl"),
+            embedder,
+            Placement::Calendar,
+        );
         let synth_db = Database::open_in_memory().unwrap();
         let synth = synth_db.store();
         let mut all: Vec<FixtureMemory> = read_jsonl("memories.jsonl");
         all.extend(status_rows.iter().map(clone_row));
-        load(&synth, &all, embedder);
+        load(&synth, &all, embedder, Placement::Calendar);
         heat(&synth, &hot);
         for dates in [false, true] {
             let mode = if dates {
