@@ -30,12 +30,21 @@ for the artifact module and the dialog store (D75), and only for those two
    the item's id there and the body hash, as netstrings (D150), so ingest is
    idempotent by content and a changed body is a new version beside the
    old one. A metadata-only change is not recorded (Q46).
-   `ingested_at` orders versions. It and any `saved_at` are stored as UTC
+   `ingested_at` orders versions. It and any `saved_at` or `published_at`
+   (added before the file existed on any host, D198) are stored as UTC
    with nine fractional digits (`canonical_instant`), within years 0000 to
    9999, so the raw column sorts in time order; ties go by id. Every
    `append` refuses a row that is not in that form or lacks a source or
    source id (`check`), and ingest builds and checks the whole row before
-   it writes the blob.
+   it writes the blob. `published_at` has no migration: a file made with
+   #1190's first table (a development or test copy; none on a host) is
+   refused when opened, before any pragma, DDL or blob write, with a
+   reason naming the column. Move it aside and ingest again.
+   Clipped-page ingest (`clip_import`, #1311) reads only regular entries
+   directly in the folder, each opened through one folder handle without
+   following a link or blocking (ADR-0040, D200). That needs `rusty_libc`,
+   so ingest refuses off x86_64 and aarch64 Linux before reading or
+   creating anything.
 4. `db::artifacts::ArtifactLog` is the one write path. It redacts every
    text field but the two timestamps (source, source id, url, title, tags,
    highlights, fetch path, body) before deriving the id and hash (D15),

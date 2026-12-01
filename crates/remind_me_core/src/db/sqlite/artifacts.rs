@@ -15,7 +15,7 @@ pub const FILE: &str = "artifacts.sqlite3";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
-    url TEXT, title TEXT, saved_at TEXT, ingested_at TEXT NOT NULL,
+    url TEXT, title TEXT, saved_at TEXT, published_at TEXT, ingested_at TEXT NOT NULL,
     tags TEXT NOT NULL, highlights TEXT NOT NULL, fetch_path TEXT,
     head TEXT NOT NULL, body_hash TEXT NOT NULL, body_bytes INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS artifacts_item
@@ -30,12 +30,34 @@ CREATE TRIGGER IF NOT EXISTS artifacts_no_delete BEFORE DELETE ON artifacts
     BEGIN SELECT RAISE(ABORT, 'artifacts are append-only'); END;
 ";
 
-const COLUMNS: &str = "id, source, source_id, url, title, saved_at, ingested_at, \
-                       tags, highlights, fetch_path, head, body_hash, body_bytes";
+const COLUMNS: &str = "id, source, source_id, url, title, saved_at, published_at, \
+                       ingested_at, tags, highlights, fetch_path, head, body_hash, body_bytes";
 
 /// Artifacts in `<dir>/artifacts.sqlite3`, WAL with `synchronous = FULL`.
 pub struct SqliteArtifacts {
     conn: Connection,
+}
+
+/// Refuse an `artifacts` table made before `published_at` (#1190's first
+/// schema): `CREATE TABLE IF NOT EXISTS` would keep it, and every append
+/// would then fail after its blob was written. No migration: no such file
+/// exists on any host (D198). Checked before any pragma or DDL, so the
+/// file is left as it was.
+fn refuse_an_older_table(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('artifacts')")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(sqlite_error)?;
+    if columns.is_empty() || columns.iter().any(|c| c == "published_at") {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "{FILE} predates the published_at column (#1311) and is not migrated; \
+         move it aside and ingest again"
+    )))
 }
 
 impl SqliteArtifacts {
@@ -43,11 +65,14 @@ impl SqliteArtifacts {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Engine`] if the directory or file cannot be opened.
+    /// [`StoreError::Engine`] if the directory or file cannot be opened;
+    /// [`StoreError::Invalid`] if the file holds a table made before
+    /// `published_at`, which is left untouched.
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)
             .map_err(|e| StoreError::Engine(format!("artifacts: {}: {e}", dir.display())))?;
         let conn = Connection::open(dir.join(FILE)).map_err(sqlite_error)?;
+        refuse_an_older_table(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
             .map_err(sqlite_error)?;
         Self::with_schema(conn)
@@ -102,13 +127,14 @@ fn record(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
         url: row.get(3)?,
         title: row.get(4)?,
         saved_at: row.get(5)?,
-        ingested_at: row.get(6)?,
-        tags: list(row, 7)?,
-        highlights: list(row, 8)?,
-        fetch_path: row.get(9)?,
-        head: row.get(10)?,
-        body_hash: row.get(11)?,
-        body_bytes: row.get::<_, i64>(12)?.try_into().unwrap_or(0),
+        published_at: row.get(6)?,
+        ingested_at: row.get(7)?,
+        tags: list(row, 8)?,
+        highlights: list(row, 9)?,
+        fetch_path: row.get(10)?,
+        head: row.get(11)?,
+        body_hash: row.get(12)?,
+        body_bytes: row.get::<_, i64>(13)?.try_into().unwrap_or(0),
     })
 }
 
@@ -128,7 +154,7 @@ impl ArtifactStore for SqliteArtifacts {
             .execute(
                 &format!(
                     "INSERT INTO artifacts ({COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
                      ON CONFLICT(id) DO NOTHING"
                 ),
                 params![
@@ -138,6 +164,7 @@ impl ArtifactStore for SqliteArtifacts {
                     r.url,
                     r.title,
                     r.saved_at,
+                    r.published_at,
                     r.ingested_at,
                     json(&r.tags)?,
                     json(&r.highlights)?,
@@ -200,6 +227,14 @@ impl ArtifactStore for SqliteArtifacts {
     }
 }
 
+/// The #1190 table, before `published_at`, for tests of the refusal.
+#[cfg(test)]
+pub(crate) const OLDER_TABLE: &str = "CREATE TABLE artifacts (
+    id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+    url TEXT, title TEXT, saved_at TEXT, ingested_at TEXT NOT NULL,
+    tags TEXT NOT NULL, highlights TEXT NOT NULL, fetch_path TEXT,
+    head TEXT NOT NULL, body_hash TEXT NOT NULL, body_bytes INTEGER NOT NULL);";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +280,32 @@ mod tests {
         }
 
         crate::artifact_conformance!(*fresh());
+    }
+
+    #[test]
+    fn a_file_from_before_published_at_is_refused_and_left_as_it_was() {
+        let dir = scratch("older");
+        std::fs::create_dir_all(&dir).unwrap();
+        Connection::open(dir.join(FILE))
+            .unwrap()
+            .execute_batch(OLDER_TABLE)
+            .unwrap();
+        let before = std::fs::read(dir.join(FILE)).unwrap();
+        let Err(StoreError::Invalid(reason)) = SqliteArtifacts::open(&dir) else {
+            panic!("an older table was opened");
+        };
+        assert!(reason.contains("published_at"), "{reason}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before);
+        let names: Vec<String> = Connection::open(dir.join(FILE))
+            .unwrap()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(names.is_empty(), "DDL ran on the older file: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

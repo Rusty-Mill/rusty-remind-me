@@ -46,6 +46,9 @@ pub struct ArtifactRecord {
     pub title: Option<String>,
     /// When the item was saved at its source, in [`canonical_instant`] form.
     pub saved_at: Option<String>,
+    /// When the item was published, if known, in [`canonical_instant`]
+    /// form. Not part of the id: a change to it alone is metadata (Q46).
+    pub published_at: Option<String>,
     /// When this version was ingested, in [`canonical_instant`] form, so
     /// text order is time order; orders versions.
     pub ingested_at: String,
@@ -117,7 +120,7 @@ fn require_canonical(field: &str, at: &str) -> Result<()> {
 }
 
 /// The invariants a row must hold before any store appends it: a source,
-/// a source id, and `ingested_at` and any `saved_at` already in
+/// a source id, and `ingested_at` and any `saved_at` or `published_at` already in
 /// [`canonical_instant`] form.
 /// Every [`ArtifactStore::append`] calls it first, so a direct append
 /// cannot store a row that would sort out of time order.
@@ -132,8 +135,11 @@ pub fn check(record: &ArtifactRecord) -> Result<()> {
         ));
     }
     require_canonical("ingested_at", &record.ingested_at)?;
-    match &record.saved_at {
-        Some(at) => require_canonical("saved_at", at),
+    if let Some(at) = &record.saved_at {
+        require_canonical("saved_at", at)?;
+    }
+    match &record.published_at {
+        Some(at) => require_canonical("published_at", at),
         None => Ok(()),
     }
 }
@@ -192,6 +198,7 @@ pub struct NewArtifact<'a> {
     pub url: Option<&'a str>,
     pub title: Option<&'a str>,
     pub saved_at: Option<&'a str>,
+    pub published_at: Option<&'a str>,
     pub ingested_at: &'a str,
     pub tags: &'a [String],
     pub highlights: &'a [String],
@@ -274,6 +281,10 @@ impl<S: ArtifactStore> ArtifactLog<S> {
             .saved_at
             .map(|at| instant("saved_at", at))
             .transpose()?;
+        let published_at = artifact
+            .published_at
+            .map(|at| instant("published_at", at))
+            .transpose()?;
         let body = boundary::scrub_field(artifact.body);
         let body_hash = content_key(body.as_bytes());
         let source = boundary::scrub_field(artifact.source);
@@ -286,6 +297,7 @@ impl<S: ArtifactStore> ArtifactLog<S> {
             url: artifact.url.map(boundary::scrub_field),
             title: artifact.title.map(boundary::scrub_field),
             saved_at,
+            published_at,
             ingested_at,
             tags: scrub_all(artifact.tags),
             highlights: scrub_all(artifact.highlights),
@@ -360,6 +372,7 @@ pub mod conformance {
             url: Some(format!("https://example.com/{source_id}")),
             title: Some("A page".into()),
             saved_at: Some(canonical_instant("2026-11-01T00:00:00Z").unwrap()),
+            published_at: Some(canonical_instant("2026-10-15T00:00:00Z").unwrap()),
             ingested_at: canonical_instant(at).unwrap(),
             tags: vec!["rust".into(), "db".into()],
             highlights: vec!["a highlight".into()],
@@ -376,6 +389,7 @@ pub mod conformance {
             url: None,
             title: None,
             saved_at: None,
+            published_at: None,
             tags: Vec::new(),
             highlights: Vec::new(),
             fetch_path: None,
@@ -449,6 +463,14 @@ pub mod conformance {
             assert!(
                 matches!(s.append(&bad), Err(StoreError::Invalid(_))),
                 "{at:?}"
+            );
+            let bad = ArtifactRecord {
+                published_at: Some(at.into()),
+                ..record("p2", "2026-11-30T00:00:00Z", "x")
+            };
+            assert!(
+                matches!(s.append(&bad), Err(StoreError::Invalid(_))),
+                "published {at:?}"
             );
         }
         let blank = ArtifactRecord {
@@ -636,6 +658,7 @@ mod tests {
             url: Some("https://example.com/a"),
             title: Some("A"),
             saved_at: Some("2026-11-01T00:00:00Z"),
+            published_at: Some("2026-10-15T00:00:00Z"),
             ingested_at: at,
             tags,
             highlights: &[],

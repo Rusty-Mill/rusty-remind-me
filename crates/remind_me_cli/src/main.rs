@@ -1759,6 +1759,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 println!("{}", serde_json::to_string_pretty(&value)?);
             }
+            "artifacts" => {
+                let (dir, dry_run) = match parse_artifacts_args(&args[2..]) {
+                    Ok(parsed) => parsed,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        std::process::exit(1);
+                    }
+                };
+                let report = remind_me_core::clip_import::run(&db_path, &dir, dry_run)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report.rejected.is_empty() {
+                    std::process::exit(1);
+                }
+            }
             "topics" => {
                 let op = match parse_topics_args(&args[2..]) {
                     Ok(op) => op,
@@ -1945,13 +1959,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             cmd => {
-                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, context, brief, impact-export, export, decisions", cmd);
+                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, context, brief, impact-export, export, decisions", cmd);
                 std::process::exit(1);
             }
         }
     }
 
     Ok(())
+}
+
+const ARTIFACTS_USAGE: &str = "usage: rusty-remind-me artifacts ingest DIR [--dry-run]";
+
+/// `artifacts ingest DIR [--dry-run]`: the folder of clipped pages and
+/// whether to parse only.
+fn parse_artifacts_args(args: &[String]) -> Result<(PathBuf, bool), String> {
+    let Some(("ingest", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) else {
+        return Err(ARTIFACTS_USAGE.into());
+    };
+    let mut dir = None;
+    let mut dry_run = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            flag if flag.starts_with("--") => return Err(ARTIFACTS_USAGE.into()),
+            path if dir.is_none() => dir = Some(PathBuf::from(path)),
+            _ => return Err(ARTIFACTS_USAGE.into()),
+        }
+    }
+    Ok((dir.ok_or(ARTIFACTS_USAGE)?, dry_run))
 }
 
 const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
@@ -2134,6 +2169,31 @@ mod tests {
 
     fn args(raw: &[&str]) -> Vec<String> {
         raw.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn artifacts_args_take_ingest_a_folder_and_an_optional_dry_run() {
+        assert_eq!(
+            parse_artifacts_args(&args(&["ingest", "raw"])),
+            Ok((PathBuf::from("raw"), false))
+        );
+        assert_eq!(
+            parse_artifacts_args(&args(&["ingest", "--dry-run", "raw"])),
+            Ok((PathBuf::from("raw"), true))
+        );
+        for bad in [
+            &[][..],
+            &["ingest"],
+            &["list", "raw"],
+            &["ingest", "a", "b"],
+            &["ingest", "raw", "--apply"],
+        ] {
+            assert_eq!(
+                parse_artifacts_args(&args(bad)),
+                Err(ARTIFACTS_USAGE.into()),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
