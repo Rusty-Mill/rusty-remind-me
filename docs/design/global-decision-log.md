@@ -1,6 +1,8 @@
 # One global log for decisions and questions
 
-Status: design, 2026-12-02, card #1673. Nothing built, nothing renumbered.
+Status: design, 2026-12-02, card #1673. Option A adopted by Nano and recorded
+as D205 (2026-12-02); the approval covers only what D205 lists. Nothing built,
+nothing renumbered.
 Home decided by Nano on 2026-12-02: remind-me holds the log, and Mill Board
 and every repo's DECISIONS.md are generated views of it (keeps D36).
 
@@ -35,8 +37,10 @@ lists reach Q113 (rusty_term).
   project the decision belongs to.
 - The highest legacy number today is D443 (rusty_term). Starting at D1001 puts
   every global number above every legacy one, so a reader can tell them apart
-  by size alone. Before cutover, a check confirms no legacy number has reached
-  D1001.
+  by size alone. The highest legacy question number is Q113 (rusty_term).
+  Before cutover, one check covers both logs: no legacy `D<n>` or `Q<n>`, in
+  remind-me or in any repo's decisions or questions file, has reached 1001. If
+  either has, cutover stops (see Risks).
 - Allocation is D193's transaction with the scan widened from one project to
   every decision: highest global `D<n>` held by any decision row, in any state,
   plus 1. D199 (parsed comparison, overflow refusal) and D196 (a hard-deleted
@@ -128,22 +132,34 @@ jev should read the log directly, with no hand-built extract.
 
 | Option | Verdict |
 |---|---|
-| **A. Global sequence from D1001, legacy kept and qualified** | **Recommended.** A number issued from now on is never issued twice while its row exists; no row rewritten; small change to code already merged. |
+| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205).** A number issued from now on is never issued twice while a row of its kind still holds it (Q49, Q57); no row rewritten; small change to code already merged. |
 | B. Keep per-project numbers and require the project prefix everywhere ("LEL-D44") | Unique, and no code change, but it is not one sequence, and every writer has to remember the prefix. It leaves the problem Nano asked to end. |
 | C. One global sequence from D1, renumbering every legacy decision | Clean numbers, but rewrites thousands of rows and breaks every existing citation in PRs, cards, commits and prompts. A large data migration. |
 | D. Mill Board as the log | Rejected: reverses D36 and Nano's 2026-12-02 call. |
 
 ## Risks and rollback
 
-- **A legacy project reaches D1001 before cutover.** The pre-cutover check
-  refuses to switch; raise the start (D10001) instead.
+- **A legacy project reaches D1001 or Q1001 before cutover.** The
+  pre-cutover check refuses to switch; raise that log's start (10001)
+  instead.
 - **Old and new numbers look alike.** "D44" with no project is ambiguous for
   legacy rows. Mitigation: the generated header line, and the expert cites
   legacy numbers qualified.
 - **Hard delete reissues a number** (D196, Q49). Same risk as today. So the
   guarantee is narrower than "one number, one meaning forever": a number is
-  never issued twice while its row exists. Permanent non-reuse after a hard
-  delete is a separate decision (Q49), not part of this one.
+  never issued twice while a row of its kind still holds it. Permanent
+  non-reuse after a hard delete is a separate decision (Q49), not part of this
+  one.
+- **Ordinary edits can release a number.** The allocator counts only rows of
+  type `decision` (or `question`) that hold a global ref. So a
+  `remind_me_update` that replaces `metadata` without the ref, clears it, or
+  retypes the row to another kind takes the number out of the scan, and `next`
+  could issue it again. D205 refuses only *setting* an explicit global ref on
+  update; it does not say whether update may remove one. This note therefore
+  narrows the guarantee to rows that keep their ref and kind, and leaves the
+  policy open as Q57 (likely answer: an issued ref is kept through every
+  update and retype, for both logs; that is an update behaviour change and
+  needs its own yes under D3).
 - **Refusing an unregistered project** blocks a first decision in a new
   project. The refusal names the fix; registering is one call.
 - **New `question` memory type and `answers` key** are additive API changes
@@ -159,7 +175,10 @@ jev should read the log directly, with no hand-built extract.
   allocator is not restored. Rows already written, question rows included, stay
   readable (`memory_type` is a string), so no data needs undoing.
 
-## Decision for Nano
+## Decision (D205)
+
+Recorded as D205, 2026-12-02. The text below is what Nano was asked and
+approved; it is not widened by anything added to this note afterwards.
 
 Adopt option A: one global sequence for decisions and questions, starting at
 D1001 and Q1001, assigned only by `remind_me_add` with `next`, with legacy
