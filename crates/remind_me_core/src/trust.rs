@@ -69,15 +69,64 @@ fn is_capture_client(client: &str) -> bool {
 /// The ranking factor for each tier.
 ///
 /// Every factor is finite and in `(0, 1]`, and a higher tier never weighs
-/// less than a lower one; [`TrustWeights::from_json`] refuses anything else.
+/// less than a lower one. Every way in enforces that: [`TrustWeights::from_json`]
+/// and any `Deserialize`, direct or nested, go through the same check, and
+/// the fields are private, so no invalid value can be built.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "RawWeights")]
 pub struct TrustWeights {
     human: f64,
     model: f64,
     hook: f64,
     importer: f64,
     untrusted: f64,
+}
+
+/// The unchecked shape `TrustWeights` is read through; a key left out keeps
+/// its default.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawWeights {
+    human: f64,
+    model: f64,
+    hook: f64,
+    importer: f64,
+    untrusted: f64,
+}
+
+impl Default for RawWeights {
+    fn default() -> Self {
+        let TrustWeights {
+            human,
+            model,
+            hook,
+            importer,
+            untrusted,
+        } = TrustWeights::default();
+        Self {
+            human,
+            model,
+            hook,
+            importer,
+            untrusted,
+        }
+    }
+}
+
+impl TryFrom<RawWeights> for TrustWeights {
+    type Error = String;
+
+    fn try_from(raw: RawWeights) -> Result<Self, String> {
+        let weights = Self {
+            human: raw.human,
+            model: raw.model,
+            hook: raw.hook,
+            importer: raw.importer,
+            untrusted: raw.untrusted,
+        };
+        weights.validate()?;
+        Ok(weights)
+    }
 }
 
 impl Default for TrustWeights {
@@ -99,9 +148,7 @@ impl TrustWeights {
     /// A message naming the problem: bad JSON, an unknown key, a factor
     /// outside `(0, 1]`, or a lower tier weighted above a higher one.
     pub fn from_json(raw: &str) -> Result<Self, String> {
-        let weights: Self = serde_json::from_str(raw).map_err(|e| format!("trust weights: {e}"))?;
-        weights.validate()?;
-        Ok(weights)
+        serde_json::from_str(raw).map_err(|e| format!("trust weights: {e}"))
     }
 
     /// The factor for `tier`.
@@ -206,6 +253,38 @@ mod tests {
         assert!((w.weight(Tier::Model) - 0.9).abs() < f64::EPSILON);
         assert!((w.weight(Tier::Hook) - 0.9).abs() < f64::EPSILON);
         assert_eq!(TrustWeights::from_json("{}"), Ok(TrustWeights::default()));
+    }
+
+    /// Fixtures only: the derived `Deserialize` must not be a way around
+    /// the checks, whether read directly or nested in another config.
+    #[test]
+    fn direct_and_nested_deserialization_enforce_the_same_checks() {
+        #[derive(Debug, Deserialize)]
+        struct Outer {
+            #[allow(dead_code)]
+            trust: TrustWeights,
+        }
+        for bad in [
+            r#"{"human": 0}"#,
+            r#"{"untrusted": 1}"#,
+            r#"{"model": 1.5}"#,
+            r#"{"hook": -0.5}"#,
+            r#"{"tier": 1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<TrustWeights>(bad).is_err(),
+                "direct {bad}"
+            );
+            let nested = format!(r#"{{"trust": {bad}}}"#);
+            assert!(
+                serde_json::from_str::<Outer>(&nested).is_err(),
+                "nested {bad}"
+            );
+        }
+        let ok: TrustWeights =
+            serde_json::from_str(r#"{"importer": 0.8, "untrusted": 0.8}"#).unwrap();
+        assert!((ok.weight(Tier::Importer) - 0.8).abs() < f64::EPSILON);
+        assert!(serde_json::from_str::<Outer>(r#"{"trust": {}}"#).is_ok());
     }
 
     #[test]
