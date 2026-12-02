@@ -29,6 +29,9 @@ You are refining captured Claude Code sessions in remind-me. Use only the remind
    names in `entities`, because summaries group facts by entity. Skip chit-chat, status updates and
    anything the dialog only guesses at. If a session has nothing worth keeping, record one
    fact saying so (`learning`, "Session <id>: nothing durable"), so it leaves the backlog.
+   Facts from a session captured with the capture-only token come back quarantined (D202): the
+   server holds them and they supersede nothing, so decompose them as usual and do not try to
+   release them.
 3. Call `remind_me_decompose` with that `capture_id`, the entry's `capture_revision` and the
    facts. The revision records which version of the session the facts were drawn from, so a
    session that grew while you read it stays due. A session captured again

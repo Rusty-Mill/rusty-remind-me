@@ -183,7 +183,7 @@ const FOR_LISTING: [&str; 12] = [
 /// honours: the filters its newest-first listing applies, and the shaping of
 /// its output. `source`, `offset`, the expansion flags and the ranking options
 /// do nothing there, so they are refused.
-const FOR_WINDOW: [&str; 24] = [
+const FOR_WINDOW: [&str; 25] = [
     "query",
     "since",
     "until",
@@ -196,6 +196,7 @@ const FOR_WINDOW: [&str; 24] = [
     "topic",
     "repo",
     "include_sensitive",
+    "include_quarantined",
     "project",
     "branch",
     "session_id",

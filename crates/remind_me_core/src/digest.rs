@@ -79,11 +79,16 @@ fn unmuted_recent(
         if recent.category == crate::mute::CATEGORY {
             continue;
         }
-        if !mutes.is_empty()
-            && memories
-                .get_live(&recent.id)?
-                .is_some_and(|m| mutes.covers(&m))
+        let live = memories.get_live(&recent.id)?;
+        // Quarantined memories are not news (D202); they are not counted
+        // as muted either.
+        if live
+            .as_ref()
+            .is_some_and(|m| crate::quarantine::is_quarantined(&m.metadata))
         {
+            continue;
+        }
+        if !mutes.is_empty() && live.is_some_and(|m| mutes.covers(&m)) {
             hidden += 1;
             continue;
         }

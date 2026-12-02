@@ -61,6 +61,7 @@ fn search(store: &Store<'_>, query: &str, include_dormant: bool, min_vitality: f
         scope: Default::default(),
         strategy: Default::default(),
         include_sensitive: false,
+        include_quarantined: false,
         query: query.to_string(),
         category: None,
         tags: None,

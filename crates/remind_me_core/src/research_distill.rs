@@ -489,6 +489,7 @@ mod tests {
             scope: Default::default(),
             strategy: Default::default(),
             include_sensitive: false,
+            include_quarantined: false,
             query: "print media queries".into(),
             category: Some(CATEGORY.into()),
             tags: None,

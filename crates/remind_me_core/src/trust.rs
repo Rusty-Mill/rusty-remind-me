@@ -1,4 +1,4 @@
-//! Writer trust tiers (card #1442, D201).
+//! Writer trust tiers (card #1442, D201, D202).
 //!
 //! How far to trust a memory by the *channel* that wrote it, never by its
 //! content: content-based poisoning detection is out of scope. The tier comes
@@ -18,12 +18,24 @@
 //! `confidence` is (ADR-0026 §6). The defaults are small on purpose (1.00
 //! down to 0.85) and every one is tunable.
 //!
-//! This is the library slice only: nothing in search, update or ranking reads
-//! it yet. Wiring it in, together with the quarantine flag, is a public API
-//! change waiting on Nano (D3, D17; Q50).
+//! Search multiplies each hit's score by its tier's factor, in
+//! [`crate::retrieval::apply_validity`]. The factors come from `trust.json`
+//! beside the store ([`TrustConfig`]), re-read on every search like
+//! `clients.json`; with no file, or one that does not parse, the defaults
+//! apply and `remind_me_server_status` says which.
+//!
+//! The quarantine flag that rides on top of the tiers is
+//! [`crate::quarantine`].
 
 use crate::clients::CAPTURE_CLIENT;
-use serde::Deserialize;
+use crate::models::Memory;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Overrides where `trust.json` is read from.
+pub const TRUST_FILE_ENV: &str = "REMIND_ME_TRUST_FILE";
+/// The weights file's name, beside the store.
+pub const TRUST_FILE_NAME: &str = "trust.json";
 
 /// How far a writer's channel is trusted, lowest first, so `Ord` ranks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,8 +73,16 @@ impl Tier {
     }
 }
 
+impl Tier {
+    /// The tier of a stored memory.
+    #[must_use]
+    pub fn of_memory(memory: &Memory) -> Self {
+        Self::of(Some(&memory.written_by), memory.client.as_deref())
+    }
+}
+
 /// Whether `client` is the capture-only credential's pinned name.
-fn is_capture_client(client: &str) -> bool {
+pub fn is_capture_client(client: &str) -> bool {
     client.split('/').next() == Some(CAPTURE_CLIENT)
 }
 
@@ -72,7 +92,7 @@ fn is_capture_client(client: &str) -> bool {
 /// less than a lower one. Every way in enforces that: [`TrustWeights::from_json`]
 /// and any `Deserialize`, direct or nested, go through the same check, and
 /// the fields are private, so no invalid value can be built.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "RawWeights")]
 pub struct TrustWeights {
     human: f64,
@@ -163,6 +183,12 @@ impl TrustWeights {
         }
     }
 
+    /// The factor for `memory`'s tier.
+    #[must_use]
+    pub fn weight_of(&self, memory: &Memory) -> f64 {
+        self.weight(Tier::of_memory(memory))
+    }
+
     fn validate(&self) -> Result<(), String> {
         let ladder = [
             (Tier::Untrusted, "untrusted"),
@@ -191,6 +217,102 @@ impl TrustWeights {
         }
         Ok(())
     }
+}
+
+/// `trust.json`, in one of three states, as `clients.json` is (D106): a
+/// file that feeds ranking is never silently defaulted without saying so.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrustConfig {
+    /// No file: the default weights.
+    Off { path: PathBuf },
+    /// A file that cannot be read or does not validate: the default weights,
+    /// and `remind_me_server_status` names the reason.
+    Unusable { path: PathBuf, reason: String },
+    /// The file's weights.
+    Ready {
+        path: PathBuf,
+        weights: TrustWeights,
+    },
+}
+
+impl TrustConfig {
+    /// The config at [`path`].
+    #[must_use]
+    pub fn load() -> Self {
+        Self::load_from(&path())
+    }
+
+    /// The config at `path`.
+    #[must_use]
+    pub fn load_from(path: &Path) -> Self {
+        let path = path.to_path_buf();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::Off { path },
+            Err(e) => {
+                let reason = format!("cannot read: {e}");
+                return Self::Unusable { path, reason };
+            }
+        };
+        match TrustWeights::from_json(&raw) {
+            Ok(weights) => Self::Ready { path, weights },
+            Err(reason) => Self::Unusable { path, reason },
+        }
+    }
+
+    /// The weights ranking uses: the file's when ready, else the defaults.
+    #[must_use]
+    pub fn weights(&self) -> TrustWeights {
+        match self {
+            Self::Ready { weights, .. } => *weights,
+            Self::Off { .. } | Self::Unusable { .. } => TrustWeights::default(),
+        }
+    }
+
+    /// This config as `remind_me_server_status` reports it.
+    #[must_use]
+    pub fn status(&self) -> TrustStatus {
+        let (state, path, reason) = match self {
+            Self::Off { path } => ("off", path, None),
+            Self::Unusable { path, reason } => ("unusable", path, Some(reason.clone())),
+            Self::Ready { path, .. } => ("ready", path, None),
+        };
+        TrustStatus {
+            config: state.to_string(),
+            path: path.display().to_string(),
+            reason,
+            weights: self.weights(),
+        }
+    }
+}
+
+/// Where `trust.json` is read from: [`TRUST_FILE_ENV`], else
+/// [`TRUST_FILE_NAME`] beside the store.
+#[must_use]
+pub fn path() -> PathBuf {
+    std::env::var(TRUST_FILE_ENV)
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::db::resolve_memory_dir_child(TRUST_FILE_NAME))
+}
+
+/// The trust config in `remind_me_server_status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrustStatus {
+    /// `off`, `unusable` or `ready`.
+    pub config: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The weights in force.
+    pub weights: TrustWeights,
+}
+
+/// The current config's [`TrustStatus`].
+#[must_use]
+pub fn status() -> TrustStatus {
+    TrustConfig::load().status()
 }
 
 #[cfg(test)]
@@ -285,6 +407,32 @@ mod tests {
             serde_json::from_str(r#"{"importer": 0.8, "untrusted": 0.8}"#).unwrap();
         assert!((ok.weight(Tier::Importer) - 0.8).abs() < f64::EPSILON);
         assert!(serde_json::from_str::<Outer>(r#"{"trust": {}}"#).is_ok());
+    }
+
+    #[test]
+    fn config_reports_each_state_and_falls_back_to_defaults() {
+        let dir = std::env::temp_dir().join(format!("rrm_trust_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(TRUST_FILE_NAME);
+
+        let off = TrustConfig::load_from(&file);
+        assert!(matches!(off, TrustConfig::Off { .. }));
+        assert_eq!(off.weights(), TrustWeights::default());
+        assert_eq!(off.status().config, "off");
+
+        std::fs::write(&file, r#"{"hook": 2}"#).unwrap();
+        let bad = TrustConfig::load_from(&file);
+        assert!(matches!(bad, TrustConfig::Unusable { .. }));
+        assert_eq!(bad.weights(), TrustWeights::default());
+        let status = bad.status();
+        assert_eq!(status.config, "unusable");
+        assert!(status.reason.unwrap().contains("hook"));
+
+        std::fs::write(&file, r#"{"importer": 0.5, "untrusted": 0.4}"#).unwrap();
+        let ready = TrustConfig::load_from(&file);
+        assert_eq!(ready.status().config, "ready");
+        assert!((ready.weights().weight(Tier::Untrusted) - 0.4).abs() < f64::EPSILON);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

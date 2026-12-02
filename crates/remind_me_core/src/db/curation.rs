@@ -88,6 +88,7 @@ pub fn observe_by_parts<S: CurationStore + MemoryStore + ?Sized>(
         .collect();
     let filter = ListFilter {
         include_sensitive: true,
+        include_quarantined: true,
         category: Some(run_category.to_string()),
         ..ListFilter::default()
     };
@@ -711,6 +712,7 @@ pub mod conformance {
         let seen = crate::db::backend::Backend::refine_observation(store, None, RUN).unwrap();
         let filter = crate::db::memories::ListFilter {
             include_sensitive: true,
+            include_quarantined: true,
             category: Some(RUN.to_string()),
             ..crate::db::memories::ListFilter::default()
         };

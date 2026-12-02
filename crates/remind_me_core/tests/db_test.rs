@@ -33,6 +33,7 @@ fn test_database_creation_and_add_memory() {
         scope: Default::default(),
         strategy: Default::default(),
         include_sensitive: false,
+        include_quarantined: false,
         query: "FTS5".to_string(),
         category: None,
         tags: None,

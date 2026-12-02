@@ -543,13 +543,15 @@ fn after(timestamp: &str, start: DateTime<Utc>) -> bool {
     DateTime::parse_from_rfc3339(timestamp).is_ok_and(|t| t >= start)
 }
 
-/// Not superseded, not expired, not sensitive, not a raw dialog: what is fit
+/// Not superseded, not expired, not sensitive, not quarantined, not a raw
+/// dialog: what is fit
 /// to show unasked. Expiry compares parsed instants, never text: as text,
 /// `13:00+02:00` (11:00Z) sorts after `12:00Z`. Shared with
 /// [`crate::review::due_among`].
 pub(crate) fn injectable(memory: &Memory, now: DateTime<Utc>) -> bool {
     memory.superseded_by.is_none()
         && !memory.sensitive
+        && !crate::quarantine::is_quarantined(&memory.metadata)
         && memory.category != crate::models::DIALOG_CATEGORY
         && memory.valid_until.as_deref().is_none_or(|until| {
             DateTime::parse_from_rfc3339(until).map_or(true, |until| until > now)

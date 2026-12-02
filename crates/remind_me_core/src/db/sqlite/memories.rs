@@ -778,6 +778,7 @@ impl MemoryStore for SqliteTables {
             .rows(&clause, "created_at DESC, id DESC", &bind)?
             .into_iter()
             .filter(|row| row.in_scope(&filter.scope))
+            .filter(|row| filter.include_quarantined || !row.quarantined())
             .collect();
         Ok(page(rows, limit, offset))
     }

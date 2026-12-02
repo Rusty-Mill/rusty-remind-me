@@ -94,6 +94,7 @@ impl SqliteTables {
             "vitality DESC, id",
             &[text(category), floor.into(), text(rung)],
         )
+        .map(|rows| rows.into_iter().filter(|row| !row.quarantined()).collect())
     }
 
     fn statements(&self, category: &str, by_vitality: bool) -> Result<Vec<StatementRow>> {
@@ -109,6 +110,7 @@ impl SqliteTables {
         )?;
         Ok(rows
             .into_iter()
+            .filter(|row| !by_vitality || !row.quarantined())
             .map(|row| StatementRow {
                 // Not JSON reads as no metadata, so no pin, as `json_extract` would.
                 metadata: row.metadata_value().unwrap_or(serde_json::Value::Null),

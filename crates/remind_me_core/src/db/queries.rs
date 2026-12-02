@@ -309,6 +309,7 @@ pub fn list_memories(store: &Store<'_>, input: &MemoryListInput) -> Result<Memor
     // the reference hit exactly that pagination bug as `DATA-02`.
     let filter = ListFilter {
         include_sensitive: input.include_sensitive,
+        include_quarantined: false,
         category: input.category.clone().filter(|c| !c.is_empty()),
         source: input.source.clone().filter(|s| !s.is_empty()),
         tags: input.tags.clone().unwrap_or_default(),
@@ -436,7 +437,14 @@ fn write_update(
     let client_metadata = input
         .metadata
         .clone()
-        .map(|m| crate::consolidation::keep_evidence(m, Some(&stored.metadata)));
+        .map(|m| crate::consolidation::keep_evidence(m, Some(&stored.metadata)))
+        .map(|m| {
+            let editor = crate::quarantine::Editor::current();
+            let now = Utc::now().to_rfc3339();
+            crate::quarantine::on_edit(m, &stored.metadata, &editor, &now)
+        })
+        .transpose()
+        .map_err(StoreError::Invalid)?;
     let metadata = client_metadata.as_ref().unwrap_or(&stored.metadata);
     fields.validate(metadata, stored.memory_type.as_deref())?;
     if client_metadata.is_some() || fields.memory_type.is_some() {
@@ -999,6 +1007,13 @@ fn search_ranked(
     skip: &dyn Fn(&Memory) -> bool,
     time_buckets: crate::time_buckets::Mode,
 ) -> Result<crate::retrieval::TrimOutcome> {
+    // Quarantined memories leave both lanes with whatever the caller skips,
+    // before each lane's limit, unless asked for (D202).
+    let held =
+        |m: &Memory| !input.include_quarantined && crate::quarantine::is_quarantined(&m.metadata);
+    let skip_or_held = |m: &Memory| skip(m) || held(m);
+    let skip: &dyn Fn(&Memory) -> bool = &skip_or_held;
+    let trust = crate::trust::TrustConfig::load().weights();
     let memories_repo = Memories::new(store);
     let mut timing = crate::retrieval::SearchTiming {
         deadline_ms: deadline.limit_ms(),
@@ -1077,6 +1092,7 @@ fn search_ranked(
                 Utc::now(),
                 input.include_expired,
                 input.min_confidence,
+                &trust,
             );
             listed.truncate(input.limit);
             listed
@@ -1228,6 +1244,7 @@ fn search_ranked(
         Utc::now(),
         input.include_expired,
         input.min_confidence,
+        &trust,
     );
 
     // Optional cross-encoder rerank of the head, before truncation. The pool

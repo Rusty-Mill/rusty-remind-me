@@ -1500,6 +1500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let search_input = MemorySearchInput {
                     strategy: Default::default(),
                     include_sensitive: false,
+                    include_quarantined: false,
                     query: search_args.query,
                     category: None,
                     tags: None,
@@ -1849,6 +1850,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::process::exit(1);
                 }
                 println!("{}", serde_json::to_string_pretty(&changed)?);
+            }
+            "quarantine" => {
+                let (Some("release"), Some(id), None) =
+                    (args.get(2).map(String::as_str), args.get(3), args.get(4))
+                else {
+                    eprintln!("Usage: rusty-remind-me quarantine release <id>");
+                    std::process::exit(1);
+                };
+                let released: Option<Memory> =
+                    Store::open(&db_path)?.call(Op::QuarantineRelease { id: id.clone() })?;
+                match released {
+                    Some(memory) => println!("{}", serde_json::to_string_pretty(&memory)?),
+                    None => {
+                        eprintln!("Memory not found: {id}");
+                        std::process::exit(1);
+                    }
+                }
             }
             "mutes" => {
                 let mutes: serde_json::Value = Store::open(&db_path)?.call(Op::Mutes)?;

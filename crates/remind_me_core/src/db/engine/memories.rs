@@ -116,6 +116,13 @@ pub struct MemoryRow {
 }
 
 impl MemoryRow {
+    /// Whether this row's metadata holds it in quarantine
+    /// ([`crate::quarantine`]). Unparseable metadata is not quarantined.
+    pub(crate) fn quarantined(&self) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.metadata)
+            .is_ok_and(|m| crate::quarantine::is_quarantined(&m))
+    }
+
     /// Whether this row passes a search or list's project/branch/session/
     /// writer scope.
     pub(crate) fn in_scope(&self, scope: &crate::context::ScopeFilter) -> bool {
@@ -1212,6 +1219,7 @@ pub(crate) fn list_page(
     let mut rows: Vec<MemoryRow> = rows(core)
         .filter(|row| row.deleted_at.is_none())
         .filter(|row| filter.include_sensitive || !row.sensitive)
+        .filter(|row| filter.include_quarantined || !row.quarantined())
         .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
         .filter(|row| filter.source.as_ref().is_none_or(|s| &row.source == s))
         .filter(|row| row.in_scope(&filter.scope))

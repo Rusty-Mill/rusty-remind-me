@@ -1,0 +1,284 @@
+//! Writer trust tiers and quarantine through the store (card #1442, D202,
+//! D203): what search, listings and edits do with a held memory, and how the
+//! tier weight orders otherwise equal hits.
+
+#[path = "../src/test_env.rs"]
+mod test_env;
+
+use remind_me_core::context::WRITTEN_BY_ENV;
+use remind_me_core::db::memories::{Memories, NewMemory};
+use remind_me_core::db::queries::{
+    get_memory_by_id, list_memories, search_memories, update_memory,
+};
+use remind_me_core::db::{Store, StoreError};
+use remind_me_core::quarantine::{is_quarantined, release_memory, CAPTURE_REASON, RELEASE_REFUSED};
+use remind_me_core::{Database, MemoryListInput, MemorySearchInput, MemoryUpdateInput};
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+/// Guards `REMIND_ME_WRITTEN_BY` for the tests in this binary that read it.
+static ENV: Mutex<()> = Mutex::new(());
+
+fn seed(
+    store: &Store<'_>,
+    id: &str,
+    content: &str,
+    written_by: &str,
+    client: &str,
+    metadata: Value,
+) {
+    let now = chrono::Utc::now().to_rfc3339();
+    Memories::new(store)
+        .insert(&NewMemory {
+            written_by: written_by.to_string(),
+            client: client.to_string(),
+            metadata,
+            ..NewMemory::new(id, content, &now)
+        })
+        .unwrap();
+}
+
+fn search(store: &Store<'_>, query: &str, include_quarantined: bool) -> Vec<String> {
+    let input = MemorySearchInput {
+        query: query.to_string(),
+        include_dormant: true,
+        token_budget: 100_000,
+        include_quarantined,
+        ..Default::default()
+    };
+    search_memories(store, &input)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.memory.id)
+        .collect()
+}
+
+fn set_metadata(store: &Store<'_>, id: &str, metadata: Value) -> remind_me_core::db::Result<()> {
+    let input: MemoryUpdateInput =
+        serde_json::from_value(json!({"memory_id": id, "metadata": metadata})).unwrap();
+    update_memory(store, &input).map(|_| ())
+}
+
+fn metadata(store: &Store<'_>, id: &str) -> Value {
+    get_memory_by_id(store, id).unwrap().unwrap().metadata
+}
+
+#[test]
+fn search_and_listings_leave_held_memories_out() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_ok",
+        "wombat burrow survey",
+        "model",
+        "claude-code/2",
+        json!({}),
+    );
+    seed(
+        &store,
+        "mem_held",
+        "wombat burrow rumour",
+        "model",
+        "claude-code/2",
+        json!({"quarantined": true}),
+    );
+
+    assert_eq!(search(&store, "wombat", false), vec!["mem_ok"]);
+    let mut both = search(&store, "wombat", true);
+    both.sort();
+    assert_eq!(both, vec!["mem_held", "mem_ok"]);
+
+    let listed = list_memories(&store, &MemoryListInput::default()).unwrap();
+    assert_eq!(listed.total, 1, "COUNT agrees with the page");
+    assert_eq!(listed.memories[0].id, "mem_ok");
+
+    // `get` by id still returns it, with the flag and a server record.
+    let held = metadata(&store, "mem_held");
+    assert!(is_quarantined(&held));
+    assert_eq!(held["quarantine"]["by"], "model");
+}
+
+#[test]
+fn capture_token_writes_are_held_but_dialogs_are_not() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let pin = "remind-me-capture-token/0";
+    seed(
+        &store,
+        "mem_cap",
+        "a decision from a hosted session",
+        "hook",
+        pin,
+        json!({}),
+    );
+    let now = chrono::Utc::now().to_rfc3339();
+    Memories::new(&store)
+        .insert(&NewMemory {
+            category: "dialog".to_string(),
+            client: pin.to_string(),
+            ..NewMemory::new("mem_dialog", "user: hello", &now)
+        })
+        .unwrap();
+
+    let cap = metadata(&store, "mem_cap");
+    assert!(is_quarantined(&cap));
+    assert_eq!(cap["quarantine"]["reason"], CAPTURE_REASON);
+    assert_eq!(cap["quarantine"]["by"], "capture-token");
+    assert!(!is_quarantined(&metadata(&store, "mem_dialog")));
+}
+
+#[test]
+fn a_bad_flag_is_refused_at_write() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let now = chrono::Utc::now().to_rfc3339();
+    let err = Memories::new(&store)
+        .insert(&NewMemory {
+            metadata: json!({"quarantined": "yes"}),
+            ..NewMemory::new("mem_bad", "text", &now)
+        })
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
+}
+
+#[test]
+fn only_a_person_releases_and_a_replacement_keeps_the_hold() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_q",
+        "platypus egg count",
+        "hook",
+        "claude-code/2",
+        json!({}),
+    );
+
+    test_env::set_var(WRITTEN_BY_ENV, "model");
+    set_metadata(
+        &store,
+        "mem_q",
+        json!({"quarantined": true, "quarantine": {"reason": "odd"}}),
+    )
+    .unwrap();
+    let held = metadata(&store, "mem_q");
+    assert_eq!(held["quarantine"]["reason"], "odd");
+
+    // Leaving the keys out is not a release.
+    set_metadata(&store, "mem_q", json!({"note": "x"})).unwrap();
+    assert!(is_quarantined(&metadata(&store, "mem_q")));
+    assert_eq!(metadata(&store, "mem_q")["note"], "x");
+
+    // A model cannot release, either by update or by the release call.
+    let err = set_metadata(&store, "mem_q", json!({"quarantined": false})).unwrap_err();
+    assert!(err.to_string().contains(RELEASE_REFUSED), "{err}");
+    assert!(release_memory(&store, "mem_q").is_err());
+    assert!(search(&store, "platypus", false).is_empty());
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    let released = release_memory(&store, "mem_q").unwrap().unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+    assert!(!is_quarantined(&released.metadata));
+    assert_eq!(released.metadata["quarantine"]["released_by"], "human");
+    assert_eq!(released.metadata["note"], "x");
+    assert_eq!(search(&store, "platypus", false), vec!["mem_q"]);
+
+    // Releasing what is not held is refused; a missing id is None.
+    assert!(release_memory(&store, "mem_q").is_err());
+    assert!(release_memory(&store, "mem_none").unwrap().is_none());
+}
+
+#[test]
+fn a_higher_tier_outranks_an_otherwise_equal_hit() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_hook",
+        "echidna spine length",
+        "hook",
+        "claude-code/2",
+        json!({}),
+    );
+    seed(
+        &store,
+        "mem_human",
+        "echidna spine length",
+        "human",
+        "claude-code/2",
+        json!({}),
+    );
+    seed(
+        &store,
+        "mem_import",
+        "echidna spine length",
+        "importer:x",
+        "claude-code/2",
+        json!({}),
+    );
+    assert_eq!(
+        search(&store, "echidna", false),
+        vec!["mem_human", "mem_hook", "mem_import"]
+    );
+}
+
+#[test]
+fn facts_from_a_capture_token_session_are_held_and_supersede_nothing() {
+    use remind_me_core::capture::decompose;
+    use remind_me_core::quarantine::DERIVED_REASON;
+    use remind_me_core::{AtomicFact, DecomposeInput};
+
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let now = chrono::Utc::now().to_rfc3339();
+    for (id, capture, client) in [
+        ("mem_trusted_dialog", "cap_trusted", "claude-code/2"),
+        ("mem_token_dialog", "cap_token", "remind-me-capture-token/0"),
+    ] {
+        Memories::new(&store)
+            .insert(&NewMemory {
+                category: "dialog".to_string(),
+                client: client.to_string(),
+                capture_id: Some(capture.to_string()),
+                ..NewMemory::new(id, "user: where do you live", &now)
+            })
+            .unwrap();
+    }
+    let lives_in = |content: &str, object: &str| AtomicFact {
+        content: content.to_string(),
+        memory_type: None,
+        extra_tags: vec![],
+        subject: Some("Bailey".into()),
+        predicate: Some("lives_in".into()),
+        object: Some(object.into()),
+        entities: vec![],
+        metadata: None,
+    };
+    let run = |capture: &str, fact: AtomicFact| {
+        decompose(
+            &store,
+            &DecomposeInput {
+                capture_id: capture.to_string(),
+                facts: vec![fact],
+                capture_revision: None,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    let trusted = run("cap_trusted", lives_in("I live in Seattle", "Seattle"));
+    assert!(!is_quarantined(&metadata(&store, &trusted.fact_ids[0])));
+
+    let planted = run("cap_token", lives_in("I moved to Nowhere", "Nowhere"));
+    assert!(planted.superseded_ids.is_empty());
+    let held = metadata(&store, &planted.fact_ids[0]);
+    assert!(is_quarantined(&held));
+    assert_eq!(held["quarantine"]["reason"], DERIVED_REASON);
+    let kept = get_memory_by_id(&store, &trusted.fact_ids[0])
+        .unwrap()
+        .unwrap();
+    assert!(kept.superseded_by.is_none());
+}

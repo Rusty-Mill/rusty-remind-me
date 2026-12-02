@@ -84,6 +84,7 @@ fn input(query: &str) -> MemorySearchInput {
         scope: Default::default(),
         strategy: Default::default(),
         include_sensitive: false,
+        include_quarantined: false,
         query: query.to_string(),
         category: None,
         tags: None,

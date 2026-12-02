@@ -194,6 +194,7 @@ fn scenarios(core: &CoreTables, category: &str, floor: f64, rung: &str) -> Vec<M
     let withheld = built_on_discredited(core);
     let mut rows: Vec<MemoryRow> = memories::rows(core)
         .filter(|row| live(row) && !row.sensitive && row.category == category)
+        .filter(|row| !row.quarantined())
         .filter(|row| row.vitality >= floor && !promoted.contains(&row.id))
         .filter(|row| !withheld.contains(&row.id))
         .collect();
@@ -214,7 +215,7 @@ fn statements(
 ) -> Result<Vec<StatementRow>> {
     let mut rows: Vec<MemoryRow> = memories::rows(core_ref(tables)?)
         .filter(|row| live(row) && row.category == category)
-        .filter(|row| !by_vitality || !row.sensitive)
+        .filter(|row| !by_vitality || (!row.sensitive && !row.quarantined()))
         .collect();
     if by_vitality {
         rows.sort_by(|a, b| {

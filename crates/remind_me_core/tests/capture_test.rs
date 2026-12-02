@@ -194,6 +194,7 @@ fn a_capture_is_searchable() {
             scope: Default::default(),
             strategy: Default::default(),
             include_sensitive: false,
+            include_quarantined: false,
             query: "quokka".into(),
             category: None,
             tags: None,
