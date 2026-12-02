@@ -943,6 +943,7 @@ impl MemoryStore for SqliteTables {
         let matching: Vec<MemoryRow> = candidates
             .into_iter()
             .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
+            .filter(|row| filter.include_quarantined || !row.quarantined())
             .filter(|row| tagged.as_ref().is_none_or(|t| t.contains(&row.id)))
             .filter(|row| {
                 filter

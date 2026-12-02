@@ -1380,6 +1380,7 @@ pub(crate) fn keyword_page(
     let matching: Vec<MemoryRow> = candidates
         .into_iter()
         .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
+        .filter(|row| filter.include_quarantined || !row.quarantined())
         .filter(|row| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id)))
         .filter(|row| {
             filter

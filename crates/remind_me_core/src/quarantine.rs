@@ -16,12 +16,14 @@
 //!   `quarantine release`, since every MCP write is stamped `model`), so an
 //!   untrusted writer can never clear its own quarantine;
 //! - a metadata replacement that leaves the keys out keeps them; it is not a
-//!   release. A revert and a summary refresh are edits too, by these rules.
+//!   release. Every edit passes these rules at the store's edit boundary
+//!   (`Memories::apply_edit`), and a revert follows them too.
 //!
 //! Memories written with the capture-only credential (D67) are quarantined
 //! at write, except raw rows (`dialog`, `skeleton`), which are never marked
 //! (D13, D80), and so is anything that credential later rewrites, released
-//! or not. A held fact is no evidence for a promotion. Search leaves quarantined memories out unless
+//! or not. A held fact is no evidence: it is never promoted and supersedes
+//! nothing. Search leaves quarantined memories out unless
 //! `include_quarantined` is set; listings and the other readers always do.
 //! `get` by id still returns them, with the flag visible.
 

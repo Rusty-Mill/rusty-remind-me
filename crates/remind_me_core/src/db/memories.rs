@@ -360,6 +360,8 @@ pub struct PageFilter {
     /// Only memories linked to this entity, or whose subject or object is its
     /// canonical name.
     pub entity: Option<EntityScope>,
+    /// Keep quarantined memories too; they are left out by default (D202).
+    pub include_quarantined: bool,
 }
 
 /// An entity a paged search is narrowed to.
@@ -836,9 +838,32 @@ impl<'c> Memories<'c> {
         MemoryStore::list_page(&*self.backend.lock()?, filter, limit, offset)
     }
 
-    /// See [`MemoryStore::apply_edit`].
+    /// See [`MemoryStore::apply_edit`]. Replaced metadata passes the current
+    /// writer's quarantine rules ([`crate::quarantine::on_edit`]) against the
+    /// stored row first, so no edit path clears a hold without a person's
+    /// release, and what the capture-only credential rewrites is held.
     pub fn apply_edit(&self, id: &str, edit: &MemoryEdit) -> Result<()> {
-        MemoryStore::apply_edit(&mut *self.backend.lock()?, id, edit)
+        let mut backend = self.backend.lock()?;
+        let stored = match &edit.metadata {
+            Some(_) => MemoryStore::get_live(&*backend, id)?,
+            None => None,
+        };
+        let (Some(supplied), Some(stored)) = (&edit.metadata, stored) else {
+            return MemoryStore::apply_edit(&mut *backend, id, edit);
+        };
+        let editor = crate::quarantine::Editor::current();
+        let metadata = crate::quarantine::on_edit(
+            supplied.clone(),
+            &stored.metadata,
+            &editor,
+            &edit.updated_at,
+        )
+        .map_err(StoreError::Invalid)?;
+        let edit = MemoryEdit {
+            metadata: Some(metadata),
+            ..edit.clone()
+        };
+        MemoryStore::apply_edit(&mut *backend, id, &edit)
     }
 
     /// See [`MemoryStore::empty_tombstones`].
@@ -1775,7 +1800,7 @@ mod tests {
                 PageFilter {
                     category: text("fact"),
                     tags: vec!["animal".into()],
-                    entity: None,
+                    ..PageFilter::default()
                 },
                 10,
                 0,

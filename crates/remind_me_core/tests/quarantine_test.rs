@@ -471,3 +471,134 @@ fn a_capture_token_refresh_holds_the_summary_again() {
     assert!(is_quarantined(&held), "{held}");
     assert_eq!(held["quarantine"]["reason"], CAPTURE_REASON);
 }
+
+#[test]
+fn the_paged_api_search_leaves_held_memories_out() {
+    use remind_me_core::db::queries::search_paginated;
+    use remind_me_core::SearchPageInput;
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_open",
+        "dingo howl",
+        "model",
+        "claude-code/2",
+        json!({}),
+    );
+    seed(
+        &store,
+        "mem_held",
+        "dingo howl",
+        "model",
+        "claude-code/2",
+        json!({"quarantined": true}),
+    );
+    let page = search_paginated(
+        &store,
+        &SearchPageInput {
+            query: "dingo".into(),
+            category: None,
+            tags: None,
+            entity: None,
+            limit: 10,
+            offset: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(page.total, 1, "the count agrees with the page");
+    assert_eq!(page.memories[0].id, "mem_open");
+}
+
+#[test]
+fn an_annotated_held_fact_supersedes_nothing() {
+    use remind_me_core::db::queries::annotate_memories;
+    use remind_me_core::{AnnotateInput, MemoryAnnotation};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let now = chrono::Utc::now().to_rfc3339();
+    Memories::new(&store)
+        .insert(&NewMemory {
+            category: "fact".into(),
+            subject: Some("Bailey".into()),
+            predicate: Some("lives_in".into()),
+            object: Some("Seattle".into()),
+            ..NewMemory::new("mem_true", "Bailey lives in Seattle", &now)
+        })
+        .unwrap();
+    seed(
+        &store,
+        "mem_held",
+        "Bailey moved",
+        "model",
+        "claude-code/2",
+        json!({"quarantined": true}),
+    );
+    let result = annotate_memories(
+        &store,
+        &AnnotateInput {
+            annotations: vec![MemoryAnnotation {
+                memory_id: "mem_held".into(),
+                subject: Some("Bailey".into()),
+                predicate: Some("lives_in".into()),
+                object: Some("Nowhere".into()),
+                entities: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(result.annotated, 1, "{:?}", result.errors);
+    assert!(result.results.iter().all(|a| a.superseded_ids.is_empty()));
+    let kept = get_memory_by_id(&store, "mem_true").unwrap().unwrap();
+    assert!(kept.superseded_by.is_none());
+}
+
+#[test]
+fn every_edit_path_keeps_the_hold() {
+    use remind_me_core::db::memories::MemoryEdit;
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_log",
+        "work log",
+        "hook",
+        "claude-code/2",
+        json!({"quarantined": true}),
+    );
+    let before = metadata(&store, "mem_log");
+    // As a work-log refresh does: fresh metadata straight to the store.
+    Memories::new(&store)
+        .apply_edit(
+            "mem_log",
+            &MemoryEdit {
+                metadata: Some(json!({"work_log": "x"})),
+                ..MemoryEdit::at(chrono::Utc::now().to_rfc3339())
+            },
+        )
+        .unwrap();
+    let after = metadata(&store, "mem_log");
+    assert!(is_quarantined(&after), "{after}");
+    assert_eq!(after["quarantine"], before["quarantine"]);
+    assert_eq!(after["work_log"], "x");
+
+    test_env::set_var(WRITTEN_BY_ENV, "model");
+    let refused = Memories::new(&store).apply_edit(
+        "mem_log",
+        &MemoryEdit {
+            metadata: Some(json!({"quarantined": false})),
+            ..MemoryEdit::at(chrono::Utc::now().to_rfc3339())
+        },
+    );
+    test_env::remove_var(WRITTEN_BY_ENV);
+    assert!(
+        matches!(refused, Err(StoreError::Invalid(_))),
+        "{refused:?}"
+    );
+}

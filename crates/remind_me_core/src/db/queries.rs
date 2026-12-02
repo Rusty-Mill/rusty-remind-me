@@ -431,6 +431,9 @@ fn write_update(
 ) -> Result<UpdateOutcome> {
     crate::dialog::refuse_protected_edit(stored)?;
     let project = crate::context::explicit_project(input.project.as_deref())?;
+    // One timestamp for the quarantine record and the edit, so the store's
+    // own quarantine pass (`Memories::apply_edit`) reproduces this one.
+    let now = Utc::now().to_rfc3339();
     // Replacing metadata keeps the system-owned evidence count (#354), so an
     // edit can neither clobber it nor reset it under an already boosted
     // `base_weight`.
@@ -440,7 +443,6 @@ fn write_update(
         .map(|m| crate::consolidation::keep_evidence(m, Some(&stored.metadata)))
         .map(|m| {
             let editor = crate::quarantine::Editor::current();
-            let now = Utc::now().to_rfc3339();
             crate::quarantine::on_edit(m, &stored.metadata, &editor, &now)
         })
         .transpose()
@@ -499,7 +501,7 @@ fn write_update(
         verified_at: fields.verified_at.clone(),
         outcome: fields.outcome.clone(),
         project,
-        ..MemoryEdit::at(Utc::now().to_rfc3339())
+        ..MemoryEdit::at(now)
     };
     let nothing_to_write = MemoryEdit {
         updated_at: edit.updated_at.clone(),
@@ -1510,6 +1512,8 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
         category: input.category.clone().filter(|c| !c.is_empty()),
         tags: input.tags.clone().unwrap_or_default(),
         entity: None,
+        // The paged API has no opt-in: a held memory stays out (D202).
+        include_quarantined: false,
     };
     if let Some(entity_query) = &input.entity {
         let Some(entity) = crate::entity::resolve_entity(store, entity_query)? else {
