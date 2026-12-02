@@ -76,7 +76,7 @@ What this shows:
 
 - Run the existing #1486 near-duplicate check (`duplicates::check_on_save`) on each
   new distilled summary, after its artifact's transaction commits. That's the same
-  call `capture.rs` makes for decompose (expert default, logged as Q50).
+  call `capture.rs` makes for decompose (expert default, logged as Q52).
 - **On a match, link only.** Add a metadata key on the new summary, for example
   `metadata.same_story: [{artifact_id, memory_id, score}]`, and list the matches in
   the `DistillReport`. Nothing is skipped or merged, following the #1486 rule. It
@@ -119,6 +119,6 @@ What this shows:
 ## Open items
 
 - **Q51 → D204 (decided):** a tier-1 match is skipped as `duplicate_of`.
-- **Q50 (default, expert):** tier 2 runs inside `research distill`, links only,
+- **Q52 (default, expert):** tier 2 runs inside `research distill`, links only,
   stores the link in metadata, and adds no new embedding at distill time.
   Showing matches on an MCP tool or a new route would be a D3 ask.
