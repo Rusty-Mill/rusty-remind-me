@@ -116,6 +116,9 @@ pub struct ServerStatus {
     /// The client registry (ADR-0028 §1): its state, and how many writes
     /// this process stamped `unknown`.
     pub clients: crate::clients::ClientsStatus,
+    /// The writer trust weights in force and where they came from
+    /// (`trust.json`, card #1442).
+    pub trust: crate::trust::TrustStatus,
 }
 
 /// Collect the status snapshot.
@@ -185,5 +188,6 @@ pub fn server_status(store: &Store<'_>) -> Result<ServerStatus> {
         watchdog: crate::watchdog::status(),
         refine: crate::refine::status(store, chrono::Utc::now()),
         clients: crate::clients::status(),
+        trust: crate::trust::status(),
     })
 }

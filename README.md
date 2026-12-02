@@ -607,6 +607,15 @@ rusty-remind-me mutes                       # every mute, on or off
 ```
 A muted memory leaves the session and project briefs, the prompt hook, the digest (which counts what it left out) and dead-end warnings. An explicit search still finds it and marks the hit `"muted": true`. A mute is an ordinary `preference` memory in category `mute` with `metadata.mute = {target, value, on, project?}`, so it shows in history and can be written with `remind_me_add` too; the entity or topic must exist. Unmuting turns the record off rather than deleting it. A brief about a project never mutes that project's own entity.
 
+#### Trust tiers and quarantine
+Every memory has a trust tier from the channel that wrote it, never from its content: `human` > `model` > `hook` > `importer` > untrusted (the capture-only token, or a `written_by` nothing recognises). Search multiplies each hit's score by its tier's weight (1.00, 0.95, 0.90, 0.85, 0.85 by default). Tune them in `trust.json` beside the store (or `REMIND_ME_TRUST_FILE`), for example `{"hook": 0.8, "importer": 0.7, "untrusted": 0.5}`; a key left out keeps its default, and each weight must be in (0, 1] with no lower tier above a higher one. A file that does not validate falls back to the defaults, and `remind_me_server_status` reports the state under `trust`.
+
+A memory with `metadata.quarantined: true` is held back: search leaves it out unless `include_quarantined` is set, and listings, briefs, the prompt hook, the digest, dead-end warnings, persona promotion and the decisions log always do. `get` by id still returns it. Any writer may quarantine (with `remind_me_update` or at `remind_me_add`, optionally giving `metadata.quarantine.reason`); the server records `metadata.quarantine = {at, by, reason}`. Memories written with the capture-only token are quarantined when written, except raw dialogs, and so are facts decomposed from a capture-token session; a held fact never supersedes a live one. Only a person can release one:
+```bash
+rusty-remind-me quarantine release mem_4b307c2bd6ec4deb8c891a4b28cc592a
+```
+A model or hook that sets `quarantined: false` is refused, and a metadata replacement or a revert that leaves the keys out keeps them. Whatever the capture-only token rewrites, such as a session summary, is held again, and a held fact is never promotion evidence.
+
 ### 9. Knowledge Graph Entity Management
 Upserts an entity with optional category/kind classification:
 ```bash

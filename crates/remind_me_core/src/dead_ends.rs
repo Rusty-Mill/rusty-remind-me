@@ -199,6 +199,7 @@ fn showable(memory: &Memory, request: &Request<'_>, now: DateTime<Utc>) -> bool 
         && memory.superseded_by.is_none()
         && memory.category != crate::models::DIALOG_CATEGORY
         && (request.include_sensitive || !memory.sensitive)
+        && !crate::quarantine::is_quarantined(&memory.metadata)
         && !crate::retrieval::is_expired(now, memory.valid_until.as_deref())
         && in_project(request.project, memory)
 }

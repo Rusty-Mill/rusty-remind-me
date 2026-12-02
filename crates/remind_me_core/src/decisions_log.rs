@@ -65,6 +65,7 @@ pub fn select<'m>(memories: &'m [Memory], query: &DecisionsQuery) -> Vec<&'m Mem
         .iter()
         .filter(|m| m.memory_type.as_deref() == Some("decision"))
         .filter(|m| m.deleted_at.is_none() && !m.sensitive)
+        .filter(|m| !crate::quarantine::is_quarantined(&m.metadata))
         .filter(|m| query.include_superseded || m.superseded_by.is_none())
         .filter(|m| {
             m.project

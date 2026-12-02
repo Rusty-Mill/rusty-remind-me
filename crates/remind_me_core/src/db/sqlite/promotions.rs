@@ -53,6 +53,8 @@ impl SqliteTables {
              JOIN memories m ON m.id = l.memory_id \
              WHERE m.deleted_at IS NULL AND m.superseded_by IS NULL AND m.category = ?1 \
              AND m.id NOT IN (SELECT source_id FROM promotions WHERE rung = ?2) \
+             AND (CASE WHEN json_valid(m.metadata) \
+                  THEN json_extract(m.metadata, '$.quarantined') END IS NOT 1) \
              ORDER BY l.entity_id, m.id",
             [category, rung],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -94,6 +96,7 @@ impl SqliteTables {
             "vitality DESC, id",
             &[text(category), floor.into(), text(rung)],
         )
+        .map(|rows| rows.into_iter().filter(|row| !row.quarantined()).collect())
     }
 
     fn statements(&self, category: &str, by_vitality: bool) -> Result<Vec<StatementRow>> {
@@ -109,6 +112,7 @@ impl SqliteTables {
         )?;
         Ok(rows
             .into_iter()
+            .filter(|row| !by_vitality || !row.quarantined())
             .map(|row| StatementRow {
                 // Not JSON reads as no metadata, so no pin, as `json_extract` would.
                 metadata: row.metadata_value().unwrap_or(serde_json::Value::Null),

@@ -79,6 +79,7 @@ pub mod project_backfill;
 pub mod project_proposals;
 pub mod project_tool;
 pub mod promotion;
+pub mod quarantine;
 pub mod query_expansion;
 pub mod rate_limit;
 pub mod readwise_import;

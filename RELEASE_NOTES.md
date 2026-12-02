@@ -2,6 +2,30 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-02 — Quarantine and tier-weighted search (Mill Board #1442, D202, D203)
+
+### Added
+Builds on the trust-tier module from the entry below.
+
+- Search multiplies each hit's score by its tier's weight, after validity and confidence (defaults 1.00 / 0.95 / 0.90 / 0.85 / 0.85). `trust.json` beside the store (or `REMIND_ME_TRUST_FILE`) tunes them, re-read per search; keys left out keep their default; a file that does not validate (a factor outside (0, 1], an unknown key, a lower tier above a higher one) falls back to the defaults. `remind_me_server_status` reports it under `trust` (`off`, `unusable` with the reason, or `ready`, and the weights in force).
+- Quarantine (`remind_me_core::quarantine`), in `metadata`, no schema change: `metadata.quarantined: true` and a server record `metadata.quarantine = {at, by, reason}` (plus `released_at`, `released_by`).
+  - `remind_me_search` takes `include_quarantined` (default false; also allowed on a dated blank-query search). The three expansions (`expand_entities`, `include_neighbors`, `expand_co_retrieval`) follow the same rule, before their caps. Listings, briefs and the prompt hook, the digest, dead-end warnings, persona promotion and the decisions log always leave held memories out. `get` by id returns them with the flag.
+  - Any writer may quarantine, at add or with `remind_me_update`. A metadata replacement that leaves the keys out keeps them. The record is the server's on every memory, held or released: a caller's copy is dropped and the stored one kept, and a hold after a release keeps the earlier record under `previous`. A non-boolean flag is refused.
+  - Only a human-tier writer may release: `rusty-remind-me quarantine release <id>` (daemon op `QuarantineRelease`). A model, hook, importer or capture-token writer setting `quarantined: false` is refused and nothing is written.
+  - Non-raw memories written with the capture-only token are quarantined at write (reason `capture-only credential`); dialogs and skeletons are never marked (D13, D80). Anything that token later rewrites, such as a session summary it refreshes, is held again even if it was released.
+  - The rules hold at the store's one edit boundary (`Memories::apply_edit`), so every edit path follows them, the work-log refresh included. A revert (`remind_me_revert`) follows them too: it keeps a hold and cannot release one. A held fact is not promotion evidence (scenario candidates leave it out, and promoting one is refused) and supersedes nothing, whether by decompose or by annotation.
+  - The paged HTTP search (`GET /api/memories/search`) leaves held memories out of its page and its total; it has no opt-in.
+  - `remind_me_decompose` holds facts drawn from a capture-token session (reason `derived from capture-token dialog`), and a held fact never supersedes a live one. Answers Q23.
+- `docs/routines/session-ladder.md` says so.
+
+### Not in this change
+- The wiki compile still reads every live memory as a source; holding quarantined ones out there needs its watermark and count to agree, a follow-up.
+- No dashboard release action yet (D203 names one); the CLI is the release path.
+- Whether a model or hook may quarantine a human-tier memory is open (Q53); until it is answered, any writer may (D203).
+
+### Tests
+- Unit: tier ordering and prefix mapping, unset and unrecognised writers, the capture-token pin and a look-alike, weights (defaults, partial overrides, refusals), the three config states; quarantine on write and edit (forged records, replacements, releases by each tier, bad flags).
+- `tests/quarantine_test.rs`: search excludes and `include_quarantined` restores; listing count agrees with the page; capture-token writes held, dialogs not; a bad flag refused at write; only a person releases, by update or the release call; a higher tier outranks an otherwise equal hit; decomposed facts from a capture-token session are held and supersede nothing; expansions; a revert keeps the hold; a held fact is refused as promotion evidence; a capture-token summary refresh is held again; the paged API search leaves held memories out; an annotated held fact supersedes nothing; a direct metadata edit keeps the hold and a model cannot release through it.
 ## 2026-12-01 — Writer trust tiers, library slice (Mill Board #1442, D201)
 
 ### Added

@@ -131,6 +131,11 @@ pub enum Op {
         value: String,
         project: Option<String>,
     },
+    /// Release a quarantined memory ([`crate::quarantine`]); the caller's
+    /// session must be a person's.
+    QuarantineRelease {
+        id: String,
+    },
     /// Turn a mute off, keeping its record.
     Unmute {
         target: String,
@@ -458,6 +463,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
                 .and_then(|t| crate::mute::unmute(store, t, value, project.as_deref())),
         ),
         Op::Mutes => to_value(crate::mute::list(store)),
+        Op::QuarantineRelease { id } => to_value(crate::quarantine::release_memory(store, id)),
         Op::DialogsCheck { full } => {
             let depth = if *full {
                 crate::dialog_reconcile::Depth::Full

@@ -745,7 +745,8 @@ fn inference_against_statement(
     Ok(old_basis == Some(Basis::Stated))
 }
 
-/// Supersede live facts that a new triple contradicts.
+/// Supersede live facts that a new triple contradicts. A quarantined
+/// `memory_id` supersedes nothing.
 ///
 /// A memory sharing this triple's `(subject, predicate)` but carrying a
 /// *different* `object` is a contradiction: "I moved to Boston" replaces "I
@@ -790,10 +791,17 @@ pub fn supersede_contradicting_facts(
     let want_object = normalize_entity_name(object);
 
     let memories = Memories::new(store);
+    let new = memories.get_live(memory_id)?;
+    // A quarantined fact is no evidence until a person releases it: it
+    // retires nothing (card #1442).
+    if new
+        .as_ref()
+        .is_some_and(|m| crate::quarantine::is_quarantined(&m.metadata))
+    {
+        return Ok(Vec::new());
+    }
     let candidates = memories.live_triples_except(memory_id)?;
-    let new_basis = memories
-        .get_live(memory_id)?
-        .and_then(|m| Basis::of(&m.metadata));
+    let new_basis = new.and_then(|m| Basis::of(&m.metadata));
 
     let now = Utc::now().to_rfc3339();
     let mut superseded = Vec::new();

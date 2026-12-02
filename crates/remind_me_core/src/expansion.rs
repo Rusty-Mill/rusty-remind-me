@@ -31,6 +31,7 @@ use crate::db::Store;
 use crate::models::MemorySearchResult;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Maximum items any one expansion returns.
 pub const EXPANSION_CAP: usize = 5;
@@ -193,7 +194,14 @@ pub fn record_co_retrieval(store: &Store<'_>, memory_ids: &[String]) -> Result<u
 /// Inner joins throughout, so a link whose endpoints have not arrived — sync
 /// can deliver them out of order — stays invisible rather than producing a row
 /// with holes in it.
-pub fn expand_via_entities(store: &Store<'_>, seed_ids: &[String]) -> Result<Vec<RelatedMemory>> {
+///
+/// `hidden` (quarantined memories, unless the search asked for them) never
+/// appear and never take a place under the cap.
+pub fn expand_via_entities(
+    store: &Store<'_>,
+    seed_ids: &[String],
+    hidden: &HashSet<String>,
+) -> Result<Vec<RelatedMemory>> {
     let rows = Related::new(store).via_entities(seed_ids)?;
 
     // One row per (memory, entity) pair, so the entity names are gathered onto
@@ -212,6 +220,9 @@ pub fn expand_via_entities(store: &Store<'_>, seed_ids: &[String]) -> Result<Vec
         entity_name,
     } in rows
     {
+        if hidden.contains(&id) {
+            continue;
+        }
         if !items.contains_key(&id) {
             if order.len() >= EXPANSION_CAP {
                 continue;
@@ -243,6 +254,7 @@ pub fn expand_via_entities(store: &Store<'_>, seed_ids: &[String]) -> Result<Vec
 pub fn expand_via_neighbors(
     store: &Store<'_>,
     seeds: &[MemorySearchResult],
+    hidden: &HashSet<String>,
 ) -> Result<Vec<RelatedMemory>> {
     let seed_ids: std::collections::HashSet<&str> =
         seeds.iter().map(|s| s.memory.id.as_str()).collect();
@@ -266,7 +278,10 @@ pub fn expand_via_neighbors(
 
         for row in rows {
             let memory = row.memory;
-            if seed_ids.contains(memory.id.as_str()) || !seen.insert(memory.id.clone()) {
+            if seed_ids.contains(memory.id.as_str())
+                || hidden.contains(&memory.id)
+                || !seen.insert(memory.id.clone())
+            {
                 continue;
             }
             if items.len() >= EXPANSION_CAP {
@@ -294,6 +309,7 @@ pub fn expand_via_neighbors(
 pub fn expand_via_co_retrieval(
     store: &Store<'_>,
     seed_ids: &[String],
+    hidden: &HashSet<String>,
 ) -> Result<Vec<RelatedMemory>> {
     let rows = Related::new(store).co_retrieved(seed_ids)?;
 
@@ -311,7 +327,7 @@ pub fn expand_via_co_retrieval(
         weight,
     } in rows
     {
-        if seeds.contains(id.as_str()) || !seen.insert(id.clone()) {
+        if seeds.contains(id.as_str()) || hidden.contains(&id) || !seen.insert(id.clone()) {
             continue;
         }
         if items.len() >= EXPANSION_CAP {

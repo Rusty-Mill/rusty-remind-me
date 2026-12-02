@@ -92,6 +92,9 @@ pub enum PromotionError {
     UnusableSource(String),
     /// A sensitive memory cannot become part of a persona.
     SensitiveSource(String),
+    /// A quarantined memory is not evidence until a person releases it
+    /// (card #1442).
+    HeldSource(String),
     /// The distillation itself was empty.
     EmptyContent,
     /// This exact source set already has a live promotion at this rung.
@@ -121,6 +124,11 @@ impl std::fmt::Display for PromotionError {
             Self::UnusableSource(id) => write!(
                 f,
                 "source {:?} does not exist, or has been deleted or superseded",
+                id
+            ),
+            Self::HeldSource(id) => write!(
+                f,
+                "source {:?} is quarantined: a person must release it before it can be promoted",
                 id
             ),
             Self::SensitiveSource(id) => write!(
@@ -554,6 +562,12 @@ pub fn promote_pausing(
 /// the refresh target and the duplicate-evidence check are read under the
 /// same lock as the write, so two concurrent promotions cannot both pass
 /// them and leave two live artifacts.
+/// Whether memory `id` is quarantined.
+fn quarantined(store: &Store<'_>, id: &str) -> Result<bool, PromotionError> {
+    Ok(crate::db::queries::get_memory_by_id(store, id)?
+        .is_some_and(|m| crate::quarantine::is_quarantined(&m.metadata)))
+}
+
 fn promote_in(
     store: &Store<'_>,
     input: &PromoteInput,
@@ -568,6 +582,9 @@ fn promote_in(
             .ok_or_else(|| PromotionError::UnusableSource(id.clone()))?;
         if sensitive && input.rung == Rung::ScenarioToPersona {
             return Err(PromotionError::SensitiveSource(id.clone()));
+        }
+        if quarantined(store, id)? {
+            return Err(PromotionError::HeldSource(id.clone()));
         }
     }
 

@@ -1558,11 +1558,14 @@ pub fn passes_validity(
         && memory.confidence >= min_confidence
 }
 
+/// Drop what fails validity, then scale each score by its validity,
+/// confidence and writer trust tier ([`crate::trust`]), best first.
 pub fn apply_validity(
     results: Vec<MemorySearchResult>,
     now: chrono::DateTime<chrono::Utc>,
     include_expired: bool,
     min_confidence: f64,
+    trust: &crate::trust::TrustWeights,
 ) -> Vec<MemorySearchResult> {
     let mut kept: Vec<MemorySearchResult> = results
         .into_iter()
@@ -1574,7 +1577,7 @@ pub fn apply_validity(
             r.memory.valid_from.as_deref(),
             r.memory.valid_until.as_deref(),
             r.memory.confidence,
-        );
+        ) * trust.weight_of(&r.memory);
     }
     kept.sort_by(|a, b| {
         b.score

@@ -348,6 +348,14 @@ pub fn decompose(store: &Store<'_>, input: &DecomposeInput) -> Result<Option<Dec
         context: session_context(parent),
         ..crate::context::default_provenance()
     };
+    // Facts drawn from a capture-token session are held like the session's
+    // own non-dialog rows (D202): whoever decomposes them, they rest on an
+    // untrusted transcript.
+    let untrusted_source = rows.iter().any(|row| {
+        row.client
+            .as_deref()
+            .is_some_and(crate::trust::is_capture_client)
+    });
 
     let now = Utc::now();
     let now_iso = now.to_rfc3339();
@@ -408,6 +416,11 @@ pub fn decompose(store: &Store<'_>, input: &DecomposeInput) -> Result<Option<Dec
         if let Some(scheduled) = crate::review::schedule_if_decision(Some(memory_type), &metadata) {
             metadata = scheduled;
         }
+        if untrusted_source {
+            metadata = crate::quarantine::hold_derived(metadata, &now_iso, &provenance.written_by);
+        }
+        // A held fact never retires a live one.
+        let held = crate::quarantine::is_quarantined(&metadata);
 
         Memories::new(store).insert(&NewMemory {
             category: FACT_CATEGORY.to_string(),
@@ -447,13 +460,15 @@ pub fn decompose(store: &Store<'_>, input: &DecomposeInput) -> Result<Option<Dec
         )? {
             relations_linked += 1;
         }
-        superseded_ids.extend(supersede_contradicting_facts(
-            store,
-            &fact_id,
-            fact.subject.as_deref(),
-            fact.predicate.as_deref(),
-            fact.object.as_deref(),
-        )?);
+        if !held {
+            superseded_ids.extend(supersede_contradicting_facts(
+                store,
+                &fact_id,
+                fact.subject.as_deref(),
+                fact.predicate.as_deref(),
+                fact.object.as_deref(),
+            )?);
+        }
 
         fact_ids.push(fact_id);
     }

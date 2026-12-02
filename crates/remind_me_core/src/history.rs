@@ -30,7 +30,7 @@
 
 use crate::db::history::{Revisions, Tracked};
 use crate::db::Result;
-use crate::db::Store;
+use crate::db::{Store, StoreError};
 use crate::models::{MemoryRevision, RevertOutcome};
 
 /// Snapshot a memory's current tracked columns before an update overwrites
@@ -163,15 +163,6 @@ pub fn revert(
     // revisions revertable, which is the whole point of keeping them.
     target.sensitive = Some(target.sensitive.unwrap_or(false));
 
-    let changes = TrackedChanges {
-        content: Some(target.content.clone()),
-        category: Some(target.category.clone()),
-        tags_json: Some(target.tags.clone()),
-        metadata_json: Some(target.metadata.clone()),
-        sensitive: target.sensitive,
-        // Unknown in a revision from before v33: the project is left alone.
-        project: target.project.clone(),
-    };
     let stated = reason
         .map(str::to_string)
         .unwrap_or_else(|| format!("revert to revision {}", revision_id));
@@ -183,13 +174,27 @@ pub fn revert(
         let Some(before) = revisions.current(memory_id)? else {
             return Ok(false);
         };
+        let now = chrono::Utc::now().to_rfc3339();
+        // A revert is an edit: it keeps a hold a person has not released.
+        let target = Tracked {
+            metadata: revert_metadata(&target.metadata, &before.metadata, &now)?,
+            ..target.clone()
+        };
+        let changes = TrackedChanges {
+            content: Some(target.content.clone()),
+            category: Some(target.category.clone()),
+            tags_json: Some(target.tags.clone()),
+            metadata_json: Some(target.metadata.clone()),
+            sensitive: target.sensitive,
+            // Unknown in a revision from before v33: the project is left alone.
+            project: target.project.clone(),
+        };
         if changes.is_empty() || !changes.differs_from(&before) {
             // Nothing tracked differs, so the memory already holds this
             // revision's values. Reporting that beats writing a no-op
             // revision and an outbox row that says nothing changed.
             return Ok(false);
         }
-        let now = chrono::Utc::now().to_rfc3339();
         revisions.restore(memory_id, &target, &now)?;
         revisions.insert(memory_id, &before, &now, Some(&stated))?;
         Ok(true)
@@ -207,6 +212,27 @@ pub fn revert(
     }
 
     Ok(RevertOutcome::Reverted { revision_id })
+}
+
+/// The metadata a revert to `target` stores over `before`, by the current
+/// writer's quarantine rules ([`crate::quarantine::on_edit`]): a hold stays
+/// until a person releases it, and a capture-only credential's revert is
+/// held. A revision whose metadata is not JSON is restored as it is, unless
+/// those rules would have to change it.
+fn revert_metadata(target: &str, before: &str, now: &str) -> Result<String> {
+    use crate::quarantine::{is_quarantined, on_edit, Editor};
+    let stored: serde_json::Value = serde_json::from_str(before).unwrap_or_default();
+    let editor = Editor::current();
+    let Ok(supplied) = serde_json::from_str::<serde_json::Value>(target) else {
+        if is_quarantined(&stored) || editor.capture {
+            return Err(StoreError::Invalid(
+                "the revision's metadata is not JSON, so the quarantine cannot be kept".into(),
+            ));
+        }
+        return Ok(target.to_string());
+    };
+    let metadata = on_edit(supplied, &stored, &editor, now).map_err(StoreError::Invalid)?;
+    Ok(metadata.to_string())
 }
 
 /// How much of a revision's content the markdown preview shows.

@@ -406,6 +406,10 @@ pub struct MemorySearchInput {
     /// [`MemoryAddInput::sensitive`] for why this is not access control.
     #[serde(default)]
     pub include_sensitive: bool,
+    /// Include quarantined memories ([`crate::quarantine`]). Off by default,
+    /// so a held memory never surfaces as fact in an ordinary search (D202).
+    #[serde(default)]
+    pub include_quarantined: bool,
     /// Which RRF weight profile to fuse with.
     ///
     /// Defaults to [`RetrievalStrategy::Auto`], which routes on query shape.
@@ -534,6 +538,7 @@ impl Default for MemorySearchInput {
             expand_entities: false,
             include_neighbors: false,
             include_sensitive: false,
+            include_quarantined: false,
             strategy: RetrievalStrategy::default(),
             expand_co_retrieval: false,
             bootstrap: false,

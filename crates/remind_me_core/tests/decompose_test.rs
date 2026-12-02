@@ -318,6 +318,7 @@ fn a_superseded_fact_drops_out_of_search() {
             scope: Default::default(),
             strategy: Default::default(),
             include_sensitive: false,
+            include_quarantined: false,
             query: "quokka".into(),
             category: None,
             tags: None,

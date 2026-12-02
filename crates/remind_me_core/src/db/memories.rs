@@ -12,7 +12,7 @@
 //! a [`NewMemory`] or a field value.
 
 use super::backend::BackendLock;
-use super::{Result, Store};
+use super::{Result, Store, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
 use crate::sync::TOMBSTONE_CONTENT;
 use serde_json::Value;
@@ -170,11 +170,15 @@ pub struct CreatedMemory {
 }
 
 /// Which memories a listing takes: live ones, of `category` and `source`
-/// when given, carrying every one of `tags`, and sensitive ones only when
-/// asked.
+/// when given, carrying every one of `tags`, and sensitive or quarantined
+/// ones only when asked.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListFilter {
     pub include_sensitive: bool,
+    /// Take quarantined memories too ([`crate::quarantine`]). No public
+    /// listing asks (D203); internal bookkeeping that must see every row
+    /// does.
+    pub include_quarantined: bool,
     pub category: Option<String>,
     pub source: Option<String>,
     pub tags: Vec<String>,
@@ -356,6 +360,8 @@ pub struct PageFilter {
     /// Only memories linked to this entity, or whose subject or object is its
     /// canonical name.
     pub entity: Option<EntityScope>,
+    /// Keep quarantined memories too; they are left out by default (D202).
+    pub include_quarantined: bool,
 }
 
 /// An entity a paged search is narrowed to.
@@ -584,6 +590,9 @@ pub trait MemoryStore {
     /// The ids of every memory marked sensitive.
     fn sensitive_ids(&self) -> Result<HashSet<String>>;
 
+    /// Ids of live memories held in quarantine ([`crate::quarantine`]).
+    fn quarantined_ids(&self) -> Result<HashSet<String>>;
+
     /// A page of the live, unsuperseded memories `filter` takes: matching
     /// any of `phrases`, best BM25 first, or with no phrases newest first
     /// (ties by id either way). How many there are, and the page.
@@ -637,6 +646,8 @@ impl<'c> Memories<'c> {
     /// See [`MemoryStore::insert`]. Counts the row for
     /// [`crate::clients::note_write`] once it is inserted.
     pub fn insert(&self, row: &NewMemory) -> Result<()> {
+        let row = crate::quarantine::on_write(row).map_err(StoreError::Invalid)?;
+        let row = row.as_ref();
         MemoryStore::insert(&mut *self.backend.lock()?, row)?;
         crate::clients::note_write(&row.client);
         Ok(())
@@ -645,6 +656,8 @@ impl<'c> Memories<'c> {
     /// See [`MemoryStore::insert_or_ignore`]. Counts the row for
     /// [`crate::clients::note_write`] only when it was inserted.
     pub fn insert_or_ignore(&self, row: &NewMemory) -> Result<bool> {
+        let row = crate::quarantine::on_write(row).map_err(StoreError::Invalid)?;
+        let row = row.as_ref();
         let inserted = MemoryStore::insert_or_ignore(&mut *self.backend.lock()?, row)?;
         if inserted {
             crate::clients::note_write(&row.client);
@@ -825,9 +838,32 @@ impl<'c> Memories<'c> {
         MemoryStore::list_page(&*self.backend.lock()?, filter, limit, offset)
     }
 
-    /// See [`MemoryStore::apply_edit`].
+    /// See [`MemoryStore::apply_edit`]. Replaced metadata passes the current
+    /// writer's quarantine rules ([`crate::quarantine::on_edit`]) against the
+    /// stored row first, so no edit path clears a hold without a person's
+    /// release, and what the capture-only credential rewrites is held.
     pub fn apply_edit(&self, id: &str, edit: &MemoryEdit) -> Result<()> {
-        MemoryStore::apply_edit(&mut *self.backend.lock()?, id, edit)
+        let mut backend = self.backend.lock()?;
+        let stored = match &edit.metadata {
+            Some(_) => MemoryStore::get_live(&*backend, id)?,
+            None => None,
+        };
+        let (Some(supplied), Some(stored)) = (&edit.metadata, stored) else {
+            return MemoryStore::apply_edit(&mut *backend, id, edit);
+        };
+        let editor = crate::quarantine::Editor::current();
+        let metadata = crate::quarantine::on_edit(
+            supplied.clone(),
+            &stored.metadata,
+            &editor,
+            &edit.updated_at,
+        )
+        .map_err(StoreError::Invalid)?;
+        let edit = MemoryEdit {
+            metadata: Some(metadata),
+            ..edit.clone()
+        };
+        MemoryStore::apply_edit(&mut *backend, id, &edit)
     }
 
     /// See [`MemoryStore::empty_tombstones`].
@@ -878,6 +914,11 @@ impl<'c> Memories<'c> {
     /// See [`MemoryStore::sensitive_ids`].
     pub fn sensitive_ids(&self) -> Result<HashSet<String>> {
         MemoryStore::sensitive_ids(&*self.backend.lock()?)
+    }
+
+    /// See [`MemoryStore::quarantined_ids`].
+    pub fn quarantined_ids(&self) -> Result<HashSet<String>> {
+        MemoryStore::quarantined_ids(&*self.backend.lock()?)
     }
 
     /// See [`MemoryStore::keyword_page`].
@@ -932,7 +973,7 @@ impl<'c> Memories<'c> {
 /// by [`memory_conformance`] (ADR-0035).
 #[doc(hidden)]
 pub mod conformance {
-    use super::{AccessInputs, Memory, MemoryEdit, MemoryStore, NewMemory};
+    use super::{AccessInputs, ListFilter, Memory, MemoryEdit, MemoryStore, NewMemory};
     use serde_json::Value;
 
     pub const NOW: &str = "2026-09-26T00:00:00+00:00";
@@ -954,6 +995,36 @@ pub mod conformance {
         let second = NewMemory::new("a", "second", NOW);
         assert!(!store.insert_or_ignore(&second).unwrap());
         assert_eq!(get(store, "a").content, "first");
+    }
+
+    /// Quarantine read from metadata the same way by every backend: the id
+    /// set and the listing agree, and only `true` counts.
+    pub fn quarantined_rows_are_named_and_left_out_of_listings<S: MemoryStore>(store: &mut S) {
+        let row = |id: &str, metadata: Value| NewMemory {
+            metadata,
+            ..NewMemory::new(id, id, NOW)
+        };
+        store
+            .insert(&row("held", serde_json::json!({"quarantined": true})))
+            .unwrap();
+        store.insert(&row("plain", serde_json::json!({}))).unwrap();
+        store
+            .insert(&row("released", serde_json::json!({"quarantined": false})))
+            .unwrap();
+        store
+            .insert(&row("odd", serde_json::json!({"quarantined": "true"})))
+            .unwrap();
+
+        let held: Vec<String> = store.quarantined_ids().unwrap().into_iter().collect();
+        assert_eq!(held, vec!["held".to_string()]);
+        let (total, page) = store.list_page(&ListFilter::default(), 10, 0).unwrap();
+        assert_eq!(total, 3);
+        assert!(page.iter().all(|m| m.id != "held"));
+        let all = ListFilter {
+            include_quarantined: true,
+            ..ListFilter::default()
+        };
+        assert_eq!(store.list_page(&all, 10, 0).unwrap().0, 4);
     }
 
     pub fn a_synced_overwrite_keeps_created_at_and_the_chunk_position<S: MemoryStore>(
@@ -1208,6 +1279,10 @@ macro_rules! memory_conformance {
         #[test]
         fn ever_of_type_keeps_tombstones_and_live_of_type_does_not() {
             conformance::ever_of_type_keeps_tombstones_and_live_of_type_does_not(&mut $make);
+        }
+        #[test]
+        fn quarantined_rows_are_named_and_left_out_of_listings() {
+            conformance::quarantined_rows_are_named_and_left_out_of_listings(&mut $make);
         }
         #[test]
         fn window_hits_read_occurred_at() {
@@ -1725,7 +1800,7 @@ mod tests {
                 PageFilter {
                     category: text("fact"),
                     tags: vec!["animal".into()],
-                    entity: None,
+                    ..PageFilter::default()
                 },
                 10,
                 0,

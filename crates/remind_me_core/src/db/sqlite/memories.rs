@@ -778,6 +778,7 @@ impl MemoryStore for SqliteTables {
             .rows(&clause, "created_at DESC, id DESC", &bind)?
             .into_iter()
             .filter(|row| row.in_scope(&filter.scope))
+            .filter(|row| filter.include_quarantined || !row.quarantined())
             .collect();
         Ok(page(rows, limit, offset))
     }
@@ -892,6 +893,14 @@ impl MemoryStore for SqliteTables {
         Ok(self.ids("sensitive != 0", &[])?.into_iter().collect())
     }
 
+    fn quarantined_ids(&self) -> Result<HashSet<String>> {
+        // CASE keeps `json_extract` off metadata that is not JSON, which
+        // reads as not quarantined, as `MemoryRow::quarantined` does.
+        let clause = "deleted_at IS NULL AND CASE WHEN json_valid(metadata) \
+                      THEN json_extract(metadata, '$.quarantined') END IS 1";
+        Ok(self.ids(clause, &[])?.into_iter().collect())
+    }
+
     fn keyword_page(
         &self,
         phrases: &[String],
@@ -934,6 +943,7 @@ impl MemoryStore for SqliteTables {
         let matching: Vec<MemoryRow> = candidates
             .into_iter()
             .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
+            .filter(|row| filter.include_quarantined || !row.quarantined())
             .filter(|row| tagged.as_ref().is_none_or(|t| t.contains(&row.id)))
             .filter(|row| {
                 filter
