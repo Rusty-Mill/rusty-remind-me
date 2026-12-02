@@ -131,7 +131,7 @@ fn undecomposed_dialog_rows(core: &CoreTables) -> Vec<MemoryRow> {
     rows
 }
 
-/// Live `category` memories not promoted at `rung`, grouped by an entity
+/// Live, unquarantined `category` memories not promoted at `rung`, grouped by an entity
 /// they mention, groups of at least `min_facts` drawn from at least
 /// `min_sources` origins: largest first, ties by entity id, ids sorted
 /// within a group.
@@ -150,7 +150,7 @@ fn fact_groups(
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (memory_id, entity_id) in super::graph::link_pairs(core) {
         let eligible = memories::row(core, &memory_id)
-            .is_some_and(|row| live(&row) && row.category == category)
+            .is_some_and(|row| live(&row) && row.category == category && !row.quarantined())
             && !promoted.contains(&memory_id);
         if eligible && super::graph::entity_name(core, &entity_id).is_some() {
             groups.entry(entity_id).or_default().push(memory_id);

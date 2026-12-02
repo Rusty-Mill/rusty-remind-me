@@ -292,6 +292,17 @@ pub mod conformance {
         store: &mut S,
     ) {
         seed_corpus(store);
+        // A quarantined fact is no evidence until a person releases it.
+        MemoryStore::insert(
+            store,
+            &NewMemory {
+                category: "fact".into(),
+                metadata: serde_json::json!({"quarantined": true}),
+                ..NewMemory::new("fq", "held fact", NOW)
+            },
+        )
+        .unwrap();
+        EntityStore::link(store, "fq", "e1", NOW, crate::db::derived::Origin::Local).unwrap();
         for (p, src, rung) in [
             ("sc1", "f4", "scenario"),
             ("sc1", "f2", "scenario"),
@@ -318,7 +329,7 @@ pub mod conformance {
         assert_eq!(
             groups[0].memory_ids,
             ["f1", "f3"],
-            "f2 is superseded and f4 promoted at this rung, which also leaves Tokio one fact"
+            "f2 is superseded, f4 promoted at this rung (which also leaves Tokio one fact), fq held"
         );
         assert_eq!(
             PromotionStore::entity_fact_groups(store, "fact", "other", 1, 1, 1)
@@ -380,7 +391,11 @@ pub mod conformance {
             .into_iter()
             .map(|s| s.id)
             .collect();
-        assert_eq!(newest, ["f1", "f4", "f3"]);
+        assert_eq!(
+            newest,
+            ["f1", "f4", "f3", "fq"],
+            "every live statement, held or not"
+        );
     }
 
     pub fn surviving_sources_counts_only_live_unsuperseded_sources<

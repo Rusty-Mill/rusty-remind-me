@@ -1409,8 +1409,14 @@ fn replace_text(
     metadata: &serde_json::Value,
 ) -> Result<String> {
     crate::dialog::refuse_dialog_edit(memory)?;
+    let now = Utc::now().to_rfc3339();
     let mut tags = memory.tags.clone();
-    let mut metadata = metadata.clone();
+    // The writer's quarantine rules hold here as on any edit: a summary a
+    // capture-only credential refreshes is held again, whatever was released.
+    let editor = crate::quarantine::Editor::current();
+    let mut metadata =
+        crate::quarantine::on_edit(metadata.clone(), &memory.metadata, &editor, &now)
+            .map_err(StoreError::Invalid)?;
     let content = crate::boundary::scrub(content, &mut tags, &mut metadata);
     let tracked = TrackedChanges {
         content: Some(content.clone()),
@@ -1425,7 +1431,7 @@ fn replace_text(
             content: Some(content.clone()),
             tags: Some(tags),
             metadata: Some(metadata),
-            ..MemoryEdit::at(Utc::now().to_rfc3339())
+            ..MemoryEdit::at(now)
         },
     )?;
     Ok(content)

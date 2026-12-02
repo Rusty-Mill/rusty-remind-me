@@ -16,11 +16,12 @@
 //!   `quarantine release`, since every MCP write is stamped `model`), so an
 //!   untrusted writer can never clear its own quarantine;
 //! - a metadata replacement that leaves the keys out keeps them; it is not a
-//!   release.
+//!   release. A revert and a summary refresh are edits too, by these rules.
 //!
 //! Memories written with the capture-only credential (D67) are quarantined
 //! at write, except raw rows (`dialog`, `skeleton`), which are never marked
-//! (D13, D80). Search leaves quarantined memories out unless
+//! (D13, D80), and so is anything that credential later rewrites, released
+//! or not. A held fact is no evidence for a promotion. Search leaves quarantined memories out unless
 //! `include_quarantined` is set; listings and the other readers always do.
 //! `get` by id still returns them, with the flag visible.
 
@@ -58,13 +59,17 @@ pub struct Editor {
     pub tier: Tier,
     /// Recorded as `by`: the writer's `written_by`, or `capture-token`.
     pub by: String,
+    /// Writing with the capture-only credential (D67): what it writes or
+    /// rewrites is held.
+    pub capture: bool,
 }
 
 impl Editor {
     /// The editor stamped `written_by` through `client`.
     #[must_use]
     pub fn new(written_by: &str, client: &str) -> Self {
-        let by = if is_capture_client(client) {
+        let capture = is_capture_client(client);
+        let by = if capture {
             CAPTURE_BY.to_string()
         } else {
             written_by.to_string()
@@ -72,6 +77,7 @@ impl Editor {
         Self {
             tier: Tier::of(Some(written_by), Some(client)),
             by,
+            capture,
         }
     }
 
@@ -133,14 +139,18 @@ pub fn on_edit(
         (Some(false), true) if editor.tier < Tier::Human => Err(RELEASE_REFUSED.to_string()),
         (Some(false), true) => Ok(release(supplied, stored, editor, now)),
         (Some(true), false) => {
-            let reason = caller_reason(&supplied);
-            let mut fresh = record(now, &editor.by, reason);
-            // Held again after a release: the earlier hold stays on record.
-            if let (Some(previous), Some(map)) = (stored.get(RECORD_KEY), fresh.as_object_mut()) {
-                map.insert("previous".to_string(), previous.clone());
-            }
-            Ok(hold(supplied, fresh))
+            let fresh = record(now, &editor.by, caller_reason(&supplied));
+            Ok(hold(supplied, again(fresh, stored)))
         }
+        // Content a capture-only credential rewrites is held, as its insert
+        // would be: an earlier release does not cover the new text.
+        (None | Some(false), false) if editor.capture => Ok(hold(
+            supplied,
+            again(
+                record(now, CAPTURE_BY, Some(CAPTURE_REASON.to_string())),
+                stored,
+            ),
+        )),
         (None | Some(false), false) => Ok(keep_record(supplied, stored)),
     }
 }
@@ -219,6 +229,15 @@ fn keep_record(supplied: Value, stored: &Value) -> Value {
         None => map.remove(RECORD_KEY),
     };
     Value::Object(map)
+}
+
+/// `fresh` with the earlier record in `stored`, if any, kept as `previous`:
+/// a memory held again after a release keeps its earlier hold on record.
+fn again(mut fresh: Value, stored: &Value) -> Value {
+    if let (Some(previous), Some(map)) = (stored.get(RECORD_KEY), fresh.as_object_mut()) {
+        map.insert("previous".to_string(), previous.clone());
+    }
+    fresh
 }
 
 fn stored_record(stored: &Value) -> Value {
@@ -366,6 +385,24 @@ mod tests {
         .unwrap();
         assert_eq!(again[RECORD_KEY]["by"], "hook");
         assert_eq!(again[RECORD_KEY]["previous"], released[RECORD_KEY]);
+    }
+
+    #[test]
+    fn a_capture_token_rewrite_is_held_even_after_a_release() {
+        let capture = Editor::new("hook", "remind-me-capture-token/0");
+        let fresh = on_edit(json!({"x": 1}), &json!({}), &capture, NOW).unwrap();
+        assert!(is_quarantined(&fresh));
+        assert_eq!(fresh[RECORD_KEY]["reason"], CAPTURE_REASON);
+        assert!(fresh[RECORD_KEY].get("previous").is_none());
+
+        let released = json!({
+            "quarantined": false,
+            "quarantine": {"at": "t0", "by": "capture-token", "released_by": "human", "released_at": "t1"}
+        });
+        let rewrite = on_edit(released.clone(), &released, &capture, NOW).unwrap();
+        assert!(is_quarantined(&rewrite));
+        assert_eq!(rewrite[RECORD_KEY]["at"], NOW);
+        assert_eq!(rewrite[RECORD_KEY]["previous"], released[RECORD_KEY]);
     }
 
     #[test]

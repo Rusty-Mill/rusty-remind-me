@@ -614,7 +614,7 @@ A memory with `metadata.quarantined: true` is held back: search leaves it out un
 ```bash
 rusty-remind-me quarantine release mem_4b307c2bd6ec4deb8c891a4b28cc592a
 ```
-A model or hook that sets `quarantined: false` is refused, and a metadata replacement that leaves the keys out keeps them.
+A model or hook that sets `quarantined: false` is refused, and a metadata replacement or a revert that leaves the keys out keeps them. Whatever the capture-only token rewrites, such as a session summary, is held again, and a held fact is never promotion evidence.
 
 ### 9. Knowledge Graph Entity Management
 Upserts an entity with optional category/kind classification:

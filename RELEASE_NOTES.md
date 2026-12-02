@@ -12,7 +12,8 @@ Builds on the trust-tier module from the entry below.
   - `remind_me_search` takes `include_quarantined` (default false; also allowed on a dated blank-query search). The three expansions (`expand_entities`, `include_neighbors`, `expand_co_retrieval`) follow the same rule, before their caps. Listings, briefs and the prompt hook, the digest, dead-end warnings, persona promotion and the decisions log always leave held memories out. `get` by id returns them with the flag.
   - Any writer may quarantine, at add or with `remind_me_update`. A metadata replacement that leaves the keys out keeps them. The record is the server's on every memory, held or released: a caller's copy is dropped and the stored one kept, and a hold after a release keeps the earlier record under `previous`. A non-boolean flag is refused.
   - Only a human-tier writer may release: `rusty-remind-me quarantine release <id>` (daemon op `QuarantineRelease`). A model, hook, importer or capture-token writer setting `quarantined: false` is refused and nothing is written.
-  - Non-raw memories written with the capture-only token are quarantined at write (reason `capture-only credential`); dialogs and skeletons are never marked (D13, D80).
+  - Non-raw memories written with the capture-only token are quarantined at write (reason `capture-only credential`); dialogs and skeletons are never marked (D13, D80). Anything that token later rewrites, such as a session summary it refreshes, is held again even if it was released.
+  - A revert (`remind_me_revert`) is an edit by the same rules: it keeps a hold and cannot release one. A held fact is not promotion evidence: scenario candidates leave it out, and promoting one is refused.
   - `remind_me_decompose` holds facts drawn from a capture-token session (reason `derived from capture-token dialog`), and a held fact never supersedes a live one. Answers Q23.
 - `docs/routines/session-ladder.md` says so.
 
@@ -22,7 +23,7 @@ Builds on the trust-tier module from the entry below.
 
 ### Tests
 - Unit: tier ordering and prefix mapping, unset and unrecognised writers, the capture-token pin and a look-alike, weights (defaults, partial overrides, refusals), the three config states; quarantine on write and edit (forged records, replacements, releases by each tier, bad flags).
-- `tests/quarantine_test.rs`: search excludes and `include_quarantined` restores; listing count agrees with the page; capture-token writes held, dialogs not; a bad flag refused at write; only a person releases, by update or the release call; a higher tier outranks an otherwise equal hit; decomposed facts from a capture-token session are held and supersede nothing.
+- `tests/quarantine_test.rs`: search excludes and `include_quarantined` restores; listing count agrees with the page; capture-token writes held, dialogs not; a bad flag refused at write; only a person releases, by update or the release call; a higher tier outranks an otherwise equal hit; decomposed facts from a capture-token session are held and supersede nothing; expansions; a revert keeps the hold; a held fact is refused as promotion evidence; a capture-token summary refresh is held again.
 ## 2026-12-01 — Writer trust tiers, library slice (Mill Board #1442, D201)
 
 ### Added

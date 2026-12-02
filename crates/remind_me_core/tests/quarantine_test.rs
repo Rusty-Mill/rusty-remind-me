@@ -16,7 +16,8 @@ use remind_me_core::{Database, MemoryListInput, MemorySearchInput, MemoryUpdateI
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-/// Guards `REMIND_ME_WRITTEN_BY` for the tests in this binary that read it.
+/// Guards `REMIND_ME_WRITTEN_BY` and `REMIND_ME_CLIENT`: every test here
+/// writes, and a write is stamped from them.
 static ENV: Mutex<()> = Mutex::new(());
 
 fn seed(
@@ -65,6 +66,7 @@ fn metadata(store: &Store<'_>, id: &str) -> Value {
 
 #[test]
 fn search_and_listings_leave_held_memories_out() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     seed(
@@ -101,6 +103,7 @@ fn search_and_listings_leave_held_memories_out() {
 
 #[test]
 fn capture_token_writes_are_held_but_dialogs_are_not() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let pin = "remind-me-capture-token/0";
@@ -130,6 +133,7 @@ fn capture_token_writes_are_held_but_dialogs_are_not() {
 
 #[test]
 fn a_bad_flag_is_refused_at_write() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let now = chrono::Utc::now().to_rfc3339();
@@ -192,6 +196,7 @@ fn only_a_person_releases_and_a_replacement_keeps_the_hold() {
 
 #[test]
 fn a_higher_tier_outranks_an_otherwise_equal_hit() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     seed(
@@ -229,6 +234,8 @@ fn facts_from_a_capture_token_session_are_held_and_supersede_nothing() {
     use remind_me_core::capture::decompose;
     use remind_me_core::quarantine::DERIVED_REASON;
     use remind_me_core::{AtomicFact, DecomposeInput};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
 
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
@@ -287,6 +294,8 @@ fn facts_from_a_capture_token_session_are_held_and_supersede_nothing() {
 fn expansions_leave_held_memories_out_unless_asked() {
     use remind_me_core::db::queries::{add_memory, search_with_expansions};
     use remind_me_core::{EntityInput, MemoryAddInput};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
 
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
@@ -352,4 +361,113 @@ fn expansions_leave_held_memories_out_unless_asked() {
     both.sort();
     assert_eq!(ids(expanded("quokka", true).related_via_entities), both);
     assert!(ids(expanded("bilby", false).related_via_neighbors).is_empty());
+}
+
+#[test]
+fn a_revert_keeps_the_hold() {
+    use remind_me_core::history::{history, revert};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    seed(
+        &store,
+        "mem_r",
+        "numbat diet",
+        "model",
+        "claude-code/2",
+        json!({}),
+    );
+    test_env::set_var(WRITTEN_BY_ENV, "model");
+    set_metadata(&store, "mem_r", json!({"quarantined": true})).unwrap();
+    let before_hold = history(&store, "mem_r", 10).unwrap();
+    let revision = before_hold.last().unwrap().id;
+
+    // Back to the metadata it had before the hold: the hold stays.
+    revert(&store, "mem_r", revision, None).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+    let after = metadata(&store, "mem_r");
+    assert!(is_quarantined(&after), "{after}");
+    assert_eq!(after["quarantine"]["by"], "model");
+    assert!(search(&store, "numbat", false).is_empty());
+}
+
+#[test]
+fn a_held_fact_is_no_promotion_evidence() {
+    use remind_me_core::promotion::{promote, PromotionError};
+    use remind_me_core::{PromoteInput, Rung, FACT_CATEGORY};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let now = chrono::Utc::now().to_rfc3339();
+    for (id, metadata) in [
+        ("mem_f1", json!({})),
+        ("mem_f2", json!({"quarantined": true})),
+    ] {
+        Memories::new(&store)
+            .insert(&NewMemory {
+                category: FACT_CATEGORY.to_string(),
+                metadata,
+                ..NewMemory::new(id, "kakapo nests on islands", &now)
+            })
+            .unwrap();
+    }
+    let err = promote(
+        &store,
+        &PromoteInput {
+            rung: Rung::FactToScenario,
+            source_ids: vec!["mem_f1".into(), "mem_f2".into()],
+            content: "Kakapo nest on islands".into(),
+            refreshes: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PromotionError::HeldSource(ref id) if id == "mem_f2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_capture_token_refresh_holds_the_summary_again() {
+    use remind_me_core::sync::CLIENT_ENV;
+    use remind_me_core::transcript::{capture_transcript, TranscriptRequest};
+
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let line = |text: &str| {
+        json!({
+            "type": "assistant",
+            "uuid": format!("u-{text}"),
+            "parentUuid": "00000000-0000-0000-0000-000000000000",
+            "sessionId": "sess_q",
+            "timestamp": "2026-08-10T12:00:00Z",
+            "cwd": "/home/user/project",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
+        })
+        .to_string()
+    };
+    let request = TranscriptRequest {
+        session_id: "sess_q",
+        cwd: None,
+        reason: Some("stop"),
+        context: None,
+    };
+    let first = line("first answer");
+    test_env::remove_var(CLIENT_ENV);
+    let made = capture_transcript(&store, &first, &request).unwrap();
+    assert!(!is_quarantined(&metadata(&store, &made.summary_id)));
+
+    test_env::set_var(CLIENT_ENV, "remind-me-capture-token/0");
+    let grown = format!("{first}\n{}", line("second answer"));
+    let refreshed = capture_transcript(&store, &grown, &request);
+    test_env::remove_var(CLIENT_ENV);
+    let refreshed = refreshed.unwrap();
+    assert_eq!(refreshed.summary_id, made.summary_id);
+    let held = metadata(&store, &made.summary_id);
+    assert!(is_quarantined(&held), "{held}");
+    assert_eq!(held["quarantine"]["reason"], CAPTURE_REASON);
 }

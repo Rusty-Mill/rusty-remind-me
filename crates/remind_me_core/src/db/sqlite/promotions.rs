@@ -53,6 +53,8 @@ impl SqliteTables {
              JOIN memories m ON m.id = l.memory_id \
              WHERE m.deleted_at IS NULL AND m.superseded_by IS NULL AND m.category = ?1 \
              AND m.id NOT IN (SELECT source_id FROM promotions WHERE rung = ?2) \
+             AND (CASE WHEN json_valid(m.metadata) \
+                  THEN json_extract(m.metadata, '$.quarantined') END IS NOT 1) \
              ORDER BY l.entity_id, m.id",
             [category, rung],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
