@@ -1,6 +1,6 @@
 # Near-duplicate clip detection (Mill Board #1661): design note
 
-Status: **proposed, not built.** One decision is open for Nano (Q51, below).
+Status: **proposed, not built.** Tier-1 action decided by Nano 2026-12-02: skip as `duplicate_of` (D204).
 Date: 2026-12-01. Measured on rusty_dbs main (dbs-clip `clip_file`).
 
 ## Recommendation in one paragraph
@@ -63,7 +63,7 @@ What this shows:
   estimated tens of seconds at 52k, which is small next to the rate-limited
   fetch. The ledger format doesn't change. Persist the sketches only if startup
   time is measured as a problem.
-- **On a match (Q51, Nano's call).** Recommended: settle the item as `Skipped`,
+- **On a match (D204, Nano 2026-12-02).** Settle the item as `Skipped`,
   with `duplicate_of` set to the first id and reason `duplicate: similar content
   (J=0.62)`, the same path `hash_owner` takes today. The Raindrop id and the
   score stay in the ledger, so the skip is visible and can be reversed.
@@ -113,10 +113,7 @@ What this shows:
 
 ## Open items
 
-- **Q51 (escalated): what tier 1 does on a match.**
-  - a) skip as `duplicate_of` (recommended)
-  - b) clip, distill and link only
-  - c) clip to the artifact store but don't distill
+- **Q51 → D204 (decided):** a tier-1 match is skipped as `duplicate_of`.
 - **Q50 (default, expert):** tier 2 runs inside `research distill`, links only,
   stores the link in metadata, and adds no new embedding at distill time.
   Showing matches on an MCP tool or a new route would be a D3 ask.
