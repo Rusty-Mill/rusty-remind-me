@@ -2,8 +2,8 @@
 
 Status: design, 2026-12-02, card #1673. Option A adopted by Nano and recorded
 as D205 (2026-12-02); the approval covers only what D205 lists. D207 answers
-Q57; D208 records the build defaults from the EGM review. Q58 and Q59 are
-open. Nothing built, nothing renumbered.
+Q57; D208 records the build defaults from the EGM review. D209 answers Q58
+and D210 answers Q59. Nothing built, nothing renumbered.
 Home decided by Nano on 2026-12-02: remind-me holds the log, and Mill Board
 and every repo's DECISIONS.md are generated views of it (keeps D36).
 
@@ -150,8 +150,10 @@ lists reach Q113 (rusty_term).
   superseded_by, answers.
 - Which rows a `--project` export selects is unchanged: the stored project,
   ASCII case ignored. Numbered rows carry the canonical name, so a pack whose
-  legacy rows sit under another spelling would show only one set until they
-  are folded (Q59).
+  legacy rows sit under another spelling would show only one set. So such a
+  pack takes global numbers only after its spelling is folded with the
+  dry-run-first D83 `--fold`, which Nano runs (D30); the export does not
+  resolve aliases (D210, Nano answering Q59).
 - Mill Board shows a card's governing decisions by D195's `card-<n>` tag
   search. That view is rusty_mill work.
 - The order in which other packs switch is a Millwright sequencing question,
@@ -198,9 +200,14 @@ supersession stays refused (D187 (2), Q54). In the import, a link to a D≥1001
 target resolves globally; a target in another project is reported as
 `ambiguous`, not applied.
 
-Whether these checks run again when a numbered row is updated, and whether the
-reclassify tools refuse a retype as update does (D207), is open (Q58). The
-scan in §1 already keeps the number reserved either way.
+These checks run again when a row holding a global ref is updated, on the
+resulting row and in the same order (questions get the registry check only).
+The reclassify tools (`remind_me_reclassify`, `remind_me_reclassify_batch`,
+REST `/api/memories/bulk/reclassify`) refuse to retype a row holding a global
+ref, as update does (D207). Legacy-ref and ref-less rows keep today's
+behaviour. Both are new refusals on public tools, approved under D3 and D17 by
+D209 (Nano, answering Q58). The scan in §1 keeps the number reserved
+regardless.
 
 ## What rusty_jev gets
 
@@ -217,7 +224,7 @@ jev should read the log directly, with no hand-built extract.
 
 | Option | Verdict |
 |---|---|
-| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205, D207; build defaults D208).** A number issued from now on is never issued twice while its row exists: update keeps an issued ref and kind (D207), the scan counts every row holding one, and only a hard delete releases one (Q49); no row rewritten; small change to code already merged. |
+| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205, D207, D209, D210; build defaults D208).** A number issued from now on is never issued twice while its row exists: update keeps an issued ref and kind (D207), the scan counts every row holding one, and only a hard delete releases one (Q49); no row rewritten; small change to code already merged. |
 | B. Keep per-project numbers and require the project prefix everywhere ("LEL-D44") | Unique, and no code change, but it is not one sequence, and every writer has to remember the prefix. It leaves the problem Nano asked to end. |
 | C. One global sequence from D1, renumbering every legacy decision | Clean numbers, but rewrites thousands of rows and breaks every existing citation in PRs, cards, commits and prompts. A large data migration. |
 | D. Mill Board as the log | Rejected: reverses D36 and Nano's 2026-12-02 call. |
@@ -280,11 +287,11 @@ Three PRs, each with its tests; the first writes the ADR D205 asks for.
 | `remind_me_core/src/decision_ref.rs` | global scan over every type, `START` floor per log, `Q` refs, the guard, pause switch |
 | `remind_me_core/src/decisions_log.rs` | `ref_number` takes a prefix; header line; `questions` and `decisions_jsonl` renderers |
 | `remind_me_core/src/kinds.rs`, `vitality.rs` | `Question` kind in `ALL`, `validate_metadata`, `tracks_outcome`, decay and weight |
-| `remind_me_core/src/db/queries.rs` | guard in `PreparedAdd::new`, `write_update`, `reclassify_memories`; registry resolve in the add transaction |
+| `remind_me_core/src/db/queries.rs` | guard in `PreparedAdd::new`, `write_update`, `reclassify_memories`; registry resolve in the add transaction; `write_update` keeps an issued ref and kind (D207) and re-runs the §6 checks on a row holding a global ref; `reclassify_memories` refuses to retype such a row (D209) |
 | `remind_me_core/src/decisions_backfill.rs` | `is_d_ref` any width; D≥1001 to `conflicts`; parsed ref match; normalise skips global refs; global link targets |
 | `remind_me_core/src/export.rs`, MCP export schema, CLI export usage | `questions` and `decisions_jsonl` template values |
 | `remind_me_mcp/src/lib.rs` | `question` in the add and search `memory_type` enums |
-| tests | legacy D443 only gives D1001; legacy D999 plus D1001 gives D1002; empty store gives D1001; overflow refusal; each write path refused (add, import, update, reclassify, normalise, `--rename-duplicates`); a retyped global row still blocks reuse; D10001 round trip; pause message |
+| tests | legacy D443 only gives D1001; legacy D999 plus D1001 gives D1002; empty store gives D1001; overflow refusal; each write path refused (add, import, update, reclassify, normalise, `--rename-duplicates`); a retyped global row still blocks reuse; reclassify (MCP single, batch and REST bulk) refuses to retype a global-ref row and leaves legacy rows alone; an update of a global-ref row to an unregistered project, a tag outside stated/default/agreed or an empty source is refused; D10001 round trip; pause message |
 | `docs/adr/` | the ADR |
 
 Replaces the test `next_in_an_empty_project_is_d1`.
