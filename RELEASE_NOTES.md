@@ -20,6 +20,7 @@ Builds on the trust-tier module from the entry below.
 ### Not in this change
 - The wiki compile still reads every live memory as a source; holding quarantined ones out there needs its watermark and count to agree, a follow-up.
 - No dashboard release action yet (D203 names one); the CLI is the release path.
+- Whether a model or hook may quarantine a human-tier memory is open (Q53); until it is answered, any writer may (D203).
 
 ### Tests
 - Unit: tier ordering and prefix mapping, unset and unrecognised writers, the capture-token pin and a look-alike, weights (defaults, partial overrides, refusals), the three config states; quarantine on write and edit (forged records, replacements, releases by each tier, bad flags).
