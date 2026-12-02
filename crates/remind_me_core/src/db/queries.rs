@@ -1627,6 +1627,13 @@ pub fn search_with_expansions(
     let ids: Vec<String> = memories.iter().map(|r| r.memory.id.clone()).collect();
 
     expansion::record_co_retrieval(store, &ids)?;
+    // Expansions follow the same quarantine rule as the hits (D202).
+    let expands = input.expand_entities || input.include_neighbors || input.expand_co_retrieval;
+    let held = if expands && !input.include_quarantined {
+        Memories::new(store).quarantined_ids()?
+    } else {
+        std::collections::HashSet::new()
+    };
 
     // Direct hits only. Expansion results are a discovery aid surfaced by
     // adjacency, not answers to the query, and recording them would inflate
@@ -1637,17 +1644,17 @@ pub fn search_with_expansions(
     // describe the store as the caller found it.
     let response = MemorySearchResponse {
         related_via_entities: if input.expand_entities {
-            Some(expansion::expand_via_entities(store, &ids)?)
+            Some(expansion::expand_via_entities(store, &ids, &held)?)
         } else {
             None
         },
         related_via_neighbors: if input.include_neighbors {
-            Some(expansion::expand_via_neighbors(store, &memories)?)
+            Some(expansion::expand_via_neighbors(store, &memories, &held)?)
         } else {
             None
         },
         related_via_co_retrieval: if input.expand_co_retrieval {
-            Some(expansion::expand_via_co_retrieval(store, &ids)?)
+            Some(expansion::expand_via_co_retrieval(store, &ids, &held)?)
         } else {
             None
         },

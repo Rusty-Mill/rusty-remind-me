@@ -1341,6 +1341,13 @@ pub(crate) fn sensitive_ids(tables: &EngineTables) -> Result<HashSet<String>> {
         .collect())
 }
 
+pub(crate) fn quarantined_ids(tables: &EngineTables) -> Result<HashSet<String>> {
+    Ok(rows(core_ref(tables)?)
+        .filter(|row| row.deleted_at.is_none() && row.quarantined())
+        .map(|row| row.id)
+        .collect())
+}
+
 /// What `Memories::keyword_page` selects. `linked` holds the ids of the
 /// memories linked to the filter's entity, read from SQLite.
 pub(crate) fn keyword_page(
@@ -1618,6 +1625,10 @@ impl MemoryStore for EngineTables {
 
     fn sensitive_ids(&self) -> Result<HashSet<String>> {
         sensitive_ids(self)
+    }
+
+    fn quarantined_ids(&self) -> Result<HashSet<String>> {
+        quarantined_ids(self)
     }
 
     fn keyword_page(

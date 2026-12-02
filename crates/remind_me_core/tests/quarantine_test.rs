@@ -282,3 +282,74 @@ fn facts_from_a_capture_token_session_are_held_and_supersede_nothing() {
         .unwrap();
     assert!(kept.superseded_by.is_none());
 }
+
+#[test]
+fn expansions_leave_held_memories_out_unless_asked() {
+    use remind_me_core::db::queries::{add_memory, search_with_expansions};
+    use remind_me_core::{EntityInput, MemoryAddInput};
+
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let add = |content: &str, metadata: Value| {
+        add_memory(
+            &store,
+            MemoryAddInput {
+                content: content.to_string(),
+                category: "fact".into(),
+                source: "manual".into(),
+                metadata,
+                entities: vec![EntityInput {
+                    name: "Tasmania".into(),
+                    kind: None,
+                    aliases: vec![],
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+    };
+    add("quokka sighting", json!({}));
+    let held = add("unrelated wording entirely", json!({"quarantined": true}));
+    let open = add("other plain words", json!({}));
+    for (id, index, metadata) in [
+        ("mem_c0", 0, json!({})),
+        ("mem_c1", 1, json!({"quarantined": true})),
+    ] {
+        Memories::new(&store)
+            .insert(&NewMemory {
+                doc_id: Some("doc".into()),
+                chunk_index: Some(index),
+                metadata,
+                ..NewMemory::new(id, format!("bilby chunk {index}"), "2026-01-01T00:00:00Z")
+            })
+            .unwrap();
+    }
+
+    let expanded = |query: &str, include_quarantined: bool| {
+        let input = MemorySearchInput {
+            query: query.to_string(),
+            include_dormant: true,
+            token_budget: 100_000,
+            expand_entities: true,
+            include_neighbors: true,
+            include_quarantined,
+            ..Default::default()
+        };
+        search_with_expansions(&store, &input).unwrap()
+    };
+    let ids = |items: Option<Vec<remind_me_core::expansion::RelatedMemory>>| -> Vec<String> {
+        let mut ids: Vec<String> = items.unwrap().into_iter().map(|m| m.id).collect();
+        ids.sort();
+        ids
+    };
+
+    assert_eq!(
+        ids(expanded("quokka", false).related_via_entities),
+        vec![open.clone()]
+    );
+    let mut both = vec![held, open];
+    both.sort();
+    assert_eq!(ids(expanded("quokka", true).related_via_entities), both);
+    assert!(ids(expanded("bilby", false).related_via_neighbors).is_empty());
+}

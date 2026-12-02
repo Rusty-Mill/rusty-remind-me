@@ -92,7 +92,13 @@ pub fn on_write(row: &NewMemory) -> Result<Cow<'_, NewMemory>, String> {
     let asked = flag(&row.metadata)?;
     let capture = is_capture_client(&row.client) && !is_raw_category(&row.category);
     if !capture && asked != Some(true) {
-        return Ok(Cow::Borrowed(row));
+        // A record nobody earned is the caller's invention: drop it.
+        if row.metadata.get(RECORD_KEY).is_none() {
+            return Ok(Cow::Borrowed(row));
+        }
+        let mut row = row.clone();
+        row.metadata = keep_record(std::mem::take(&mut row.metadata), &Value::Null);
+        return Ok(Cow::Owned(row));
     }
     let editor = Editor::new(&row.written_by, &row.client);
     let reason = if capture {
@@ -128,9 +134,14 @@ pub fn on_edit(
         (Some(false), true) => Ok(release(supplied, stored, editor, now)),
         (Some(true), false) => {
             let reason = caller_reason(&supplied);
-            Ok(hold(supplied, record(now, &editor.by, reason)))
+            let mut fresh = record(now, &editor.by, reason);
+            // Held again after a release: the earlier hold stays on record.
+            if let (Some(previous), Some(map)) = (stored.get(RECORD_KEY), fresh.as_object_mut()) {
+                map.insert("previous".to_string(), previous.clone());
+            }
+            Ok(hold(supplied, fresh))
         }
-        (None | Some(false), false) => Ok(supplied),
+        (None | Some(false), false) => Ok(keep_record(supplied, stored)),
     }
 }
 
@@ -196,6 +207,17 @@ fn record(at: &str, by: &str, reason: Option<String>) -> Value {
     if let Some(reason) = reason {
         map.insert("reason".to_string(), Value::String(reason));
     }
+    Value::Object(map)
+}
+
+/// `supplied` with the server's record exactly as `stored` has it: kept
+/// when there is one, dropped when there is none, never the caller's.
+fn keep_record(supplied: Value, stored: &Value) -> Value {
+    let mut map = into_map(supplied);
+    match stored.get(RECORD_KEY) {
+        Some(record) => map.insert(RECORD_KEY.to_string(), record.clone()),
+        None => map.remove(RECORD_KEY),
+    };
     Value::Object(map)
 }
 
@@ -322,6 +344,38 @@ mod tests {
         assert_eq!(got[RECORD_KEY]["by"], "capture-token");
         assert_eq!(got[RECORD_KEY]["released_by"], "human");
         assert_eq!(got[RECORD_KEY]["released_at"], NOW);
+    }
+
+    #[test]
+    fn a_released_record_survives_later_edits_and_cannot_be_forged() {
+        let released = json!({
+            "quarantined": false,
+            "quarantine": {"at": "t0", "by": "capture-token", "released_by": "human", "released_at": "t1"}
+        });
+        let dropped = on_edit(json!({"x": 1}), &released, &editor("model"), NOW).unwrap();
+        assert_eq!(dropped[RECORD_KEY], released[RECORD_KEY]);
+        let forged = json!({"quarantine": {"by": "human", "released_by": "nobody"}});
+        let kept = on_edit(forged, &released, &editor("model"), NOW).unwrap();
+        assert_eq!(kept[RECORD_KEY], released[RECORD_KEY]);
+        let again = on_edit(
+            json!({"quarantined": true}),
+            &released,
+            &editor("hook"),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(again[RECORD_KEY]["by"], "hook");
+        assert_eq!(again[RECORD_KEY]["previous"], released[RECORD_KEY]);
+    }
+
+    #[test]
+    fn a_record_on_an_unheld_memory_is_never_the_callers() {
+        let forged = json!({"x": 1, "quarantine": {"by": "human"}});
+        let edited = on_edit(forged.clone(), &json!({}), &editor("model"), NOW).unwrap();
+        assert_eq!(edited, json!({"x": 1}));
+        let added_row = row("fact", "claude-code/2", forged);
+        let added = on_write(&added_row).unwrap();
+        assert_eq!(added.metadata, json!({"x": 1}));
     }
 
     #[test]

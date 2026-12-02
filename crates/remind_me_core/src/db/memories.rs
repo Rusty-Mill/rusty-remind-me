@@ -588,6 +588,9 @@ pub trait MemoryStore {
     /// The ids of every memory marked sensitive.
     fn sensitive_ids(&self) -> Result<HashSet<String>>;
 
+    /// Ids of live memories held in quarantine ([`crate::quarantine`]).
+    fn quarantined_ids(&self) -> Result<HashSet<String>>;
+
     /// A page of the live, unsuperseded memories `filter` takes: matching
     /// any of `phrases`, best BM25 first, or with no phrases newest first
     /// (ties by id either way). How many there are, and the page.
@@ -888,6 +891,11 @@ impl<'c> Memories<'c> {
         MemoryStore::sensitive_ids(&*self.backend.lock()?)
     }
 
+    /// See [`MemoryStore::quarantined_ids`].
+    pub fn quarantined_ids(&self) -> Result<HashSet<String>> {
+        MemoryStore::quarantined_ids(&*self.backend.lock()?)
+    }
+
     /// See [`MemoryStore::keyword_page`].
     pub fn keyword_page(
         &self,
@@ -940,7 +948,7 @@ impl<'c> Memories<'c> {
 /// by [`memory_conformance`] (ADR-0035).
 #[doc(hidden)]
 pub mod conformance {
-    use super::{AccessInputs, Memory, MemoryEdit, MemoryStore, NewMemory};
+    use super::{AccessInputs, ListFilter, Memory, MemoryEdit, MemoryStore, NewMemory};
     use serde_json::Value;
 
     pub const NOW: &str = "2026-09-26T00:00:00+00:00";
@@ -962,6 +970,36 @@ pub mod conformance {
         let second = NewMemory::new("a", "second", NOW);
         assert!(!store.insert_or_ignore(&second).unwrap());
         assert_eq!(get(store, "a").content, "first");
+    }
+
+    /// Quarantine read from metadata the same way by every backend: the id
+    /// set and the listing agree, and only `true` counts.
+    pub fn quarantined_rows_are_named_and_left_out_of_listings<S: MemoryStore>(store: &mut S) {
+        let row = |id: &str, metadata: Value| NewMemory {
+            metadata,
+            ..NewMemory::new(id, id, NOW)
+        };
+        store
+            .insert(&row("held", serde_json::json!({"quarantined": true})))
+            .unwrap();
+        store.insert(&row("plain", serde_json::json!({}))).unwrap();
+        store
+            .insert(&row("released", serde_json::json!({"quarantined": false})))
+            .unwrap();
+        store
+            .insert(&row("odd", serde_json::json!({"quarantined": "true"})))
+            .unwrap();
+
+        let held: Vec<String> = store.quarantined_ids().unwrap().into_iter().collect();
+        assert_eq!(held, vec!["held".to_string()]);
+        let (total, page) = store.list_page(&ListFilter::default(), 10, 0).unwrap();
+        assert_eq!(total, 3);
+        assert!(page.iter().all(|m| m.id != "held"));
+        let all = ListFilter {
+            include_quarantined: true,
+            ..ListFilter::default()
+        };
+        assert_eq!(store.list_page(&all, 10, 0).unwrap().0, 4);
     }
 
     pub fn a_synced_overwrite_keeps_created_at_and_the_chunk_position<S: MemoryStore>(
@@ -1216,6 +1254,10 @@ macro_rules! memory_conformance {
         #[test]
         fn ever_of_type_keeps_tombstones_and_live_of_type_does_not() {
             conformance::ever_of_type_keeps_tombstones_and_live_of_type_does_not(&mut $make);
+        }
+        #[test]
+        fn quarantined_rows_are_named_and_left_out_of_listings() {
+            conformance::quarantined_rows_are_named_and_left_out_of_listings(&mut $make);
         }
         #[test]
         fn window_hits_read_occurred_at() {
