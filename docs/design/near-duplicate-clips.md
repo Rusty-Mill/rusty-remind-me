@@ -7,7 +7,8 @@ Date: 2026-12-01. Measured on rusty_dbs main (dbs-clip `clip_file`).
 
 Use two tiers, because the "same news" problem is really two problems. Pages
 that copy another page (hermes-ai.net copying alphasignal.ai) are caught
-cheaply and with no doubt by **MinHash over word 5-shingles** in dbs-pipeline,
+cheaply by **MinHash over word 5-shingles** in dbs-pipeline (a wide margin on a
+small sample: one copy pair among 15 pages, so batch 2 validates the threshold),
 and skipped as `duplicate_of`, just like the existing content-hash dedupe.
 Pages that retell the same story in their own words (the x.com post against
 either article) can't be told apart from merely related pages by any word-overlap
@@ -104,10 +105,14 @@ What this shows:
   - After a restart, a third near-copy is still caught, which proves sketches are
     rebuilt from the notes.
 - **Batch check:**
-  - Batch 2 (100 notes, reviewed by hand) runs with tier 1 in report-only mode
-    (log the would-be matches).
+  - Batch 2 (100 notes, reviewed by hand) runs with tier 1 on. Each item it skips
+    stays in the ledger with `duplicate_of` and its score, so the review checks
+    every skip against the page it was matched to.
   - Nano's review is ground truth.
   - Batches of 500 begin only if it has no false skips.
+- **Scope of D204:** it settles what a tier-1 match does. Merging the build
+  (rusty_dbs #304) and running batch 2 or batches of 500 each follow their own
+  review and Nano's go; the batch checks above are prerequisites, not permission.
 - **Tier 2:** measure keyword-side recall on batch 2's summaries for the Kanzo and
   Cursor pairs before building it.
 
