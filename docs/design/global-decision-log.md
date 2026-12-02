@@ -1,8 +1,9 @@
 # One global log for decisions and questions
 
 Status: design, 2026-12-02, card #1673. Option A adopted by Nano and recorded
-as D205 (2026-12-02); the approval covers only what D205 lists. Nothing built,
-nothing renumbered.
+as D205 (2026-12-02); the approval covers only what D205 lists. D207 answers
+Q57; D208 records the build defaults from the EGM review. Q58 and Q59 are
+open. Nothing built, nothing renumbered.
 Home decided by Nano on 2026-12-02: remind-me holds the log, and Mill Board
 and every repo's DECISIONS.md are generated views of it (keeps D36).
 
@@ -37,29 +38,45 @@ lists reach Q113 (rusty_term).
   project the decision belongs to.
 - The highest legacy number today is D443 (rusty_term). Starting at D1001 puts
   every global number above every legacy one, so a reader can tell them apart
-  by size alone. The highest legacy question number is Q113 (rusty_term).
-  Before cutover, one check covers both logs: no legacy `D<n>` or `Q<n>`, in
-  remind-me or in any repo's decisions or questions file, has reached 1001. If
-  either has, cutover stops (see Risks).
+  by size alone.
+  Before cutover, one read-only check covers both logs: no legacy `D<n>` or
+  `Q<n>` has reached 1001. It reads remind-me (`decision_ref`, `question_ref`,
+  the legacy `decision_id` and `decision` keys, and refs defined in content as
+  `defined_ref` reads them) and a listed set of pack files (this repo's
+  `docs/handoff/`, rusty_mill `docs/projects/*/handoff/`, and any other repo
+  the check is given). If either log has reached 1001, cutover stops (see
+  Risks).
 - Allocation is D193's transaction with the scan widened from one project to
-  every decision: highest global `D<n>` held by any decision row, in any state,
-  plus 1. D199 (parsed comparison, overflow refusal) and D196 (a hard-deleted
-  number can be reissued) carry over unchanged. Q49 stays open: a high-water
-  mark is new stored state, a separate D3 ask. Until then D196 applies across
-  the whole global sequence.
-- `next` is the only path that issues a number. On an ordinary write (MCP or
-  REST `remind_me_add`, `remind_me_update`), an explicit `D<n>` or `Q<n>` with
-  n ≥ 1001 is always refused, free or not.
-- One trusted path may write a number that was already issued: `decisions
-  import`, run by Nano's own CLI process (D21), when it re-imports a generated
-  file. Issuance is proven by the store, not the file: the row must name a
-  memory id that exists and already holds that same ref in the same project.
-  The import then updates that row and never creates a new number; any other
-  D≥1001 in the file is refused. Every write that carries a D≥1001, on either
-  path, passes the same shape checks as `next`.
-- Until a pack switches to a generated DECISIONS.md, its writers stay below
-  D1001. The `--check` of a generated pack, and the import, refuse a
-  hand-written D≥1001 that the server did not issue.
+  every project (D208 (1)): `next = max(START - 1, highest n held by any row in
+  any project, in any state) + 1`, with `START = 1001` as one named constant per
+  log (`D` and `Q`). So a store holding only legacy D443 issues D1001, and an
+  empty store issues D1001. The scan counts every row holding a global ref,
+  whatever its `memory_type`, so a retype by any path cannot release a number.
+  D199 (parsed comparison, overflow refusal) and D196 (a hard-deleted number
+  can be reissued) carry over unchanged. Q49 stays open: a high-water mark is
+  new stored state, a separate D3 ask. Until then D196 applies across the whole
+  global sequence.
+- `next` is the only path that issues a number. Any write that would give a
+  row a `decision_ref` or `question_ref` ≥ 1001 it did not hold before is
+  refused, on any `memory_type`, free or not, compared by parsed number with
+  any suffix (`D1001b` too). One store-free guard does this and every write
+  path calls it: `PreparedAdd::new` (add, import, distill), `write_update`,
+  `reclassify_memories` and each `decisions normalize` step (D208 (2)).
+  `decisions normalize` never proposes `add_ref` or `retype` for a ref ≥ 1001,
+  and `--rename-duplicates` never mints a suffixed global ref.
+- One path may write a number that was already issued: `decisions import`,
+  when it re-imports a generated file. Issuance is proven by the store, not the
+  file: `plan_import` must match the row, by parsed ref (D199), to exactly one
+  stored decision in the same project that already holds that ref. Such a row
+  can only be `unchanged`, `fill` or `changed`; apply only fills missing
+  metadata keys (D183) and never creates a number. Any other D≥1001 in the file
+  goes to `conflicts` as "global number not issued by the server". Who runs the
+  import is not restricted further: the store match is the proof (D208 (3);
+  D205 (3)'s "Nano's CLI, D21" is logged as Q60).
+- After cutover any writer may use `next` and gets a global number, which a
+  hand-written pack may cite. A number a writer picks by hand stays below 1001
+  and is checked per project as today. The `--check` of a generated pack fails
+  on any difference, so it catches a hand-added row.
 - Slug refs (Millwright `entry-rule`) and dated refs (mux) stay legacy-style
   and outside the sequence, as D193 (1) already leaves them. New Millwright and
   mux decisions take a global number when their packs switch.
@@ -67,7 +84,9 @@ lists reach Q113 (rusty_term).
 ### 2. A question log on the same pattern
 
 - A question is a memory with `memory_type: question`, numbered `Q1001` up by
-  `metadata.question_ref: "next"`, with the same allocator and the same rules.
+  `metadata.question_ref: "next"`, with the same allocator (its own `START`) and
+  the same guard. `question_ref: "next"` on any other type is refused, as
+  `decision_ref: "next"` on a non-decision is.
 - It is open until a decision answers it. The decision names it in
   `metadata.answers` (`["Q1004"]`), so the link lives on the decision's side, as
   card links do (D195). An unanswered question can also be resolved
@@ -75,13 +94,34 @@ lists reach Q113 (rusty_term).
 - Required on write: content (the question itself), project, and `blocking`
   (`y` or `n`). That closes the Apprentice AI Q14 gap: a numbered question
   without text can't be stored. Tag and source are not required on a question.
+- The highest legacy question number is Q113 (rusty_term).
+
+**Question record** (D208 (4)):
+
+- Metadata: `question_ref` (string), `blocking` (`"y"` or `"n"`; a bool is
+  normalised to it), and optional `options`, `interim`, `recommend` and
+  `asked_by` (strings), which the questions template renders.
+- Outcomes: only `abandoned` (`tracks_outcome` includes `question`). Its state
+  is derived, never stored: *answered* while a live decision (§6) lists it in
+  `answers`, *abandoned* when resolved so, otherwise *open*. If the answering
+  decision stops being live, the question reads as open again; nothing is
+  written.
+- `answers`: an entry ≥ 1001 must name an existing question row, or the write
+  is refused. Any other entry is a legacy question, stored as written: a bare
+  `Q49` means Q49 of the decision's own project, and `"<project> Q<n>"` names
+  another project's. Legacy questions are closed in their hand-written files,
+  as today.
+- Of D205 (5)'s checks, a numbered question gets the registry resolution of
+  its project; tag and source are decision checks and do not apply (QA.md §
+  Surface).
+- Questions have no import. A generated OPEN_QUESTIONS.md is one-way.
 
 ### 3. Legacy numbers bridge, never renumber
 
 - Every existing decision and question keeps its number as written. A legacy
   number is cited with its project: "rusty_term D44", "Apprentice AI Q14". A
   bare `D<n>` or `Q<n>` with n ≥ 1001 is global.
-- No row is rewritten. The legacy number stays in `decision_ref`; the project
+- No row is rewritten by this change. The legacy number stays in `decision_ref`; the project
   field already qualifies it.
 - A later, optional backfill could give live legacy decisions a global number
   and keep the old one in `metadata.legacy_ref`. That is a data migration (D3,
@@ -97,7 +137,21 @@ lists reach Q113 (rusty_term).
   numbers are this project's legacy numbers."
 - OPEN_QUESTIONS.md becomes a second template, `--template questions`, on the
   same export. Hand-written question files keep working until each pack
-  switches, one pack at a time, as D179 does for decisions.
+  switches, one pack at a time, as D179 does for decisions. It lists open
+  questions as `- [ ] Q1004 (2026-12-03, y): <content> — options: … interim: …
+  recommend: …` (empty parts left out), then answered ones as
+  `- [x] Q1004 → D1010` and abandoned ones as `- [x] Q1004 → abandoned`.
+- The JSONL form of `decisions` is a third template value, `decisions_jsonl`,
+  so `format` keeps its meaning (D208 (5)). Like every template it takes one
+  `--project`; jev loops over registry projects. One object per non-sensitive,
+  non-quarantined decision row, non-live rows included with `live: false`:
+  number, project, date (the `event_day` rule the markdown view uses), title
+  (`metadata.title` or null), content, rationale, tag, live, outcome,
+  superseded_by, answers.
+- Which rows a `--project` export selects is unchanged: the stored project,
+  ASCII case ignored. Numbered rows carry the canonical name, so a pack whose
+  legacy rows sit under another spelling would show only one set until they
+  are folded (Q59).
 - Mill Board shows a card's governing decisions by D195's `card-<n>` tag
   search. That view is rusty_mill work.
 - The order in which other packs switch is a Millwright sequencing question,
@@ -117,6 +171,37 @@ lists reach Q113 (rusty_term).
   `next` when it is made, and the `D~key` placeholder and the merge-time stamp
   retire. Until then LEL numbers are legacy numbers like any other.
 
+### 6. Write checks
+
+On a numbered write (`next`, or the import of an already-issued number), in
+this order (D205 (5), D208 (6)):
+
+1. Normalise `tag` and `source` as D193 does, so `[Stated]` passes as
+   `stated`.
+2. Resolve `project` through the registry (ADR-0027, name or alias) to its
+   canonical name; an unregistered project is refused with "register <p>
+   first: `remind_me_project` needs a claim with cited evidence, confirmed by
+   a person". This supersedes D193 (5)'s "project is not respelled", for
+   numbered writes only. Questions get this check too.
+3. Decisions only: `rationale` is required (already), `tag` must be stated,
+   default or agreed, and `source` must be a non-empty string. This supersedes
+   D193 (5)'s "any value is kept, none refused" for numbered writes. A decision
+   with a legacy ref, or no ref, is not validated.
+
+**Live** predicate: a decision is live when it is not deleted, has no
+`superseded_by`, and its outcome is not `superseded`, `reverted` or
+`abandoned`. `done` and `carded` mean it was carried out and stay live. An
+unlinked `superseded` row is therefore not live, so jev drops it even before it
+is linked; a dry-run pass lists those rows for Nano to link or leave (Q56).
+Linking across a project spelling needs the D83 fold first, and cross-project
+supersession stays refused (D187 (2), Q54). In the import, a link to a D≥1001
+target resolves globally; a target in another project is reported as
+`ambiguous`, not applied.
+
+Whether these checks run again when a numbered row is updated, and whether the
+reclassify tools refuse a retype as update does (D207), is open (Q58). The
+scan in §1 already keeps the number reserved either way.
+
 ## What rusty_jev gets
 
 jev should read the log directly, with no hand-built extract.
@@ -124,15 +209,15 @@ jev should read the log directly, with no hand-built extract.
 | jev gap | How the log closes it |
 |---|---|
 | Supersession not marked: 1 of 1,789 builder records flagged; resolve set only an outcome | `remind_me_resolve` now takes `superseded_by` (D186–D189, PR #462 on main). The log adds one **live** predicate: a decision is live when it is not deleted, has no `superseded_by`, and its outcome is not `superseded`, `reverted` or `abandoned`. `done` and `carded` mean it was carried out and stay live. An unlinked `superseded` row is therefore not live, so jev drops it even before it is linked; a dry-run pass lists those rows for Nano to link or leave. Linking across a project spelling needs the D83 fold first, and cross-project supersession stays refused (D187 (2)); widening that is a separate open question. |
-| Project spelling varies (`rusty-remind-me`, `rusty_remind_me`) | On a decision or question write with `next`, `project` is resolved through the project registry (ADR-0027, name or alias) to its canonical name. An unregistered project is refused with "register <p> first". Existing rows become canonical only after Nano runs D83 `--fold` (D30); until then jev resolves project names through the registry when reading. This supersedes D193 (5)'s "project is not respelled", for numbered writes only. |
-| No machine-readable view | The export already writes JSONL (`format: jsonl`) and has a `decisions` template. Add a JSONL form of that template: number, project, date, title, content, rationale, tag, live, outcome, superseded_by, answers. jev reads that file. |
-| Recalls, status updates and button labels saved as decisions | A number does not fix this. The log validates shape on write, not meaning: `next` requires rationale (already required), a canonical project, `tag` (stated, default or agreed) and a non-empty `source`. This supersedes D193 (5)'s "any value is kept, none refused" for writes that carry a global number (`next`, or an import of an already-issued one). A decision with a legacy ref, or no ref, is not validated. Content that is only a tap label or a status line still passes, so the existing retype pass (D32) stays the cleanup, and the expert stays the one writer of pack decisions. |
+| Project spelling varies (`rusty-remind-me`, `rusty_remind_me`) | Numbered writes store the canonical project (§6). Existing rows become canonical only after Nano runs D83 `--fold` (D30); until then jev resolves project names through the registry when reading. |
+| No machine-readable view | The `decisions_jsonl` template (§4). jev reads it per project. |
+| Recalls, status updates and button labels saved as decisions | A number does not fix this. The log validates shape on write, not meaning (§6). Content that is only a tap label or a status line still passes, so the existing retype pass (D32) stays the cleanup, and the expert stays the one writer of pack decisions. |
 
 ## Alternatives
 
 | Option | Verdict |
 |---|---|
-| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205, D207).** A number issued from now on is never issued twice while its row exists: update keeps an issued ref and kind (D207), and only a hard delete releases one (Q49); no row rewritten; small change to code already merged. |
+| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205, D207; build defaults D208).** A number issued from now on is never issued twice while its row exists: update keeps an issued ref and kind (D207), the scan counts every row holding one, and only a hard delete releases one (Q49); no row rewritten; small change to code already merged. |
 | B. Keep per-project numbers and require the project prefix everywhere ("LEL-D44") | Unique, and no code change, but it is not one sequence, and every writer has to remember the prefix. It leaves the problem Nano asked to end. |
 | C. One global sequence from D1, renumbering every legacy decision | Clean numbers, but rewrites thousands of rows and breaks every existing citation in PRs, cards, commits and prompts. A large data migration. |
 | D. Mill Board as the log | Rejected: reverses D36 and Nano's 2026-12-02 call. |
@@ -140,8 +225,9 @@ jev should read the log directly, with no hand-built extract.
 ## Risks and rollback
 
 - **A legacy project reaches D1001 or Q1001 before cutover.** The
-  pre-cutover check refuses to switch; raise that log's start (10001)
-  instead.
+  pre-cutover check refuses to switch; raise that log's `START` (10001)
+  instead. The import and normalise grammar (`is_d_ref`) is widened to any
+  digit run first, so D10000 and up round-trip (D208 (7)).
 - **Old and new numbers look alike.** "D44" with no project is ambiguous for
   legacy rows. Mitigation: the generated header line, and the expert cites
   legacy numbers qualified.
@@ -150,10 +236,11 @@ jev should read the log directly, with no hand-built extract.
   never issued twice while its row exists. Permanent
   non-reuse after a hard delete is a separate decision (Q49), not part of this
   one.
-- **Ordinary edits could release a number** (closed by D207). The allocator
-  counts only rows of type `decision` (or `question`) that hold a global ref,
+- **Ordinary edits could release a number** (closed by D207 and D208). The
+  allocator as merged counts only rows of type `decision` (or `question`) that hold a global ref,
   so an update that dropped the ref or retyped the row would take the number
-  out of the scan and let `next` issue it again. D207 (Nano, answering Q57)
+  out of the scan and let `next` issue it again. The scan now counts every
+  row holding a global ref, whatever its type (§1), and D207 (Nano, answering Q57)
   keeps an issued global ref and its row's kind through every
   `remind_me_update`, for both logs: an update that replaces `metadata`
   without the ref keeps the stored ref, and an update that clears it or
@@ -161,19 +248,46 @@ jev should read the log directly, with no hand-built extract.
   rows keep today's update behaviour. This is an update behaviour change,
   approved under D3 by D207.
 - **Refusing an unregistered project** blocks a first decision in a new
-  project. The refusal names the fix; registering is one call.
+  project. The refusal names the fix: a `remind_me_project` claim with cited
+  evidence, which a person confirms (ADR-0027).
+- **Two stores issuing numbers.** Allocation is per store. Today no sync
+  transport exists (ADR-0032 phase 1), so only the host store issues numbers.
+  Sync phase 2 needs a node-safe allocator before two stores both take `next`.
 - **New `question` memory type and `answers` key** are additive API changes
   under D3 and D17.
 - **Rollback is a pause, not a revert.** A plain revert would bring back the
   per-project allocator, which would issue D1001 and up in every project and
   break the ceiling. The supported path is a forward change that pauses global
-  allocation: `next` is refused with "global numbering is paused; save without
+  allocation: with `REMIND_ME_GLOBAL_REFS=paused`, read where `next` is
+  settled, `next` is refused with "global numbering is paused; save without
   a ref", while the refusal of explicit D≥1001 and Q≥1001 on ordinary writes
   stays in force. Decisions and questions can still be saved without a number;
   numbering them after allocation resumes needs `next` on update, which is
   open as Q48. The per-project
   allocator is not restored. Rows already written, question rows included, stay
   readable (`memory_type` is a string), so no data needs undoing.
+
+## Build notes for #1674
+
+Three PRs, each with its tests; the first writes the ADR D205 asks for.
+
+1. Allocator, floor and guard (§1, §6).
+2. Question kind and `answers` (§2).
+3. Templates (§4).
+
+| File | Change |
+|---|---|
+| `remind_me_core/src/decision_ref.rs` | global scan over every type, `START` floor per log, `Q` refs, the guard, pause switch |
+| `remind_me_core/src/decisions_log.rs` | `ref_number` takes a prefix; header line; `questions` and `decisions_jsonl` renderers |
+| `remind_me_core/src/kinds.rs`, `vitality.rs` | `Question` kind in `ALL`, `validate_metadata`, `tracks_outcome`, decay and weight |
+| `remind_me_core/src/db/queries.rs` | guard in `PreparedAdd::new`, `write_update`, `reclassify_memories`; registry resolve in the add transaction |
+| `remind_me_core/src/decisions_backfill.rs` | `is_d_ref` any width; D≥1001 to `conflicts`; parsed ref match; normalise skips global refs; global link targets |
+| `remind_me_core/src/export.rs`, MCP export schema, CLI export usage | `questions` and `decisions_jsonl` template values |
+| `remind_me_mcp/src/lib.rs` | `question` in the add and search `memory_type` enums |
+| tests | legacy D443 only gives D1001; legacy D999 plus D1001 gives D1002; empty store gives D1001; overflow refusal; each write path refused (add, import, update, reclassify, normalise, `--rename-duplicates`); a retyped global row still blocks reuse; D10001 round trip; pause message |
+| `docs/adr/` | the ADR |
+
+Replaces the test `next_in_an_empty_project_is_d1`.
 
 ## Decision (D205)
 
