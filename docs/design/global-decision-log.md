@@ -18,7 +18,7 @@ D180 here. Two per-project fixes exist:
   numbered at merge.
 
 Both stop collisions inside a project. Neither makes a number mean one thing
-everywhere, which was Nano's intent: one sequence, like Mill Board card numbers.
+across projects, which was Nano's intent: one sequence, like Mill Board card numbers.
 
 Questions have the same problem. "Q14" is open in Apprentice AI (no question
 text was findable in remind-me; Apprentice AI keeps its questions in its own
@@ -43,8 +43,16 @@ lists reach Q113 (rusty_term).
   number can be reissued) carry over unchanged. Q49 stays open: a high-water
   mark is new stored state, a separate D3 ask. Until then D196 applies across
   the whole global sequence.
-- An explicit `D<n>` with n ≥ 1001 is refused unless it is free globally.
-  Writers never pick numbers; `next` is the only way to get one.
+- `next` is the only path that issues a number. On an ordinary write (MCP or
+  REST `remind_me_add`, `remind_me_update`), an explicit `D<n>` or `Q<n>` with
+  n ≥ 1001 is always refused, free or not.
+- One trusted path may write a number that was already issued: `decisions
+  import`, run by Nano's own CLI process (D21), when it re-imports a generated
+  file. Issuance is proven by the store, not the file: the row must name a
+  memory id that exists and already holds that same ref in the same project.
+  The import then updates that row and never creates a new number; any other
+  D≥1001 in the file is refused. Every write that carries a D≥1001, on either
+  path, passes the same shape checks as `next`.
 - Until a pack switches to a generated DECISIONS.md, its writers stay below
   D1001. The `--check` of a generated pack, and the import, refuse a
   hand-written D≥1001 that the server did not issue.
@@ -114,13 +122,13 @@ jev should read the log directly, with no hand-built extract.
 | Supersession not marked: 1 of 1,789 builder records flagged; resolve set only an outcome | `remind_me_resolve` now takes `superseded_by` (D186–D189, PR #462 on main). The log adds one **live** predicate: a decision is live when it is not deleted, has no `superseded_by`, and its outcome is not `superseded`, `reverted` or `abandoned`. `done` and `carded` mean it was carried out and stay live. An unlinked `superseded` row is therefore not live, so jev drops it even before it is linked; a dry-run pass lists those rows for Nano to link or leave. Linking across a project spelling needs the D83 fold first, and cross-project supersession stays refused (D187 (2)); widening that is a separate open question. |
 | Project spelling varies (`rusty-remind-me`, `rusty_remind_me`) | On a decision or question write with `next`, `project` is resolved through the project registry (ADR-0027, name or alias) to its canonical name. An unregistered project is refused with "register <p> first". Existing rows become canonical only after Nano runs D83 `--fold` (D30); until then jev resolves project names through the registry when reading. This supersedes D193 (5)'s "project is not respelled", for numbered writes only. |
 | No machine-readable view | The export already writes JSONL (`format: jsonl`) and has a `decisions` template. Add a JSONL form of that template: number, project, date, title, content, rationale, tag, live, outcome, superseded_by, answers. jev reads that file. |
-| Recalls, status updates and button labels saved as decisions | A number does not fix this. The log validates shape on write, not meaning: `next` requires rationale (already required), a canonical project, `tag` (stated, default or agreed) and a non-empty `source`. This supersedes D193 (5)'s "any value is kept, none refused" for `next` writes only. A decision written with an explicit ref, or no ref, is not validated. Content that is only a tap label or a status line still passes, so the existing retype pass (D32) stays the cleanup, and the expert stays the one writer of pack decisions. |
+| Recalls, status updates and button labels saved as decisions | A number does not fix this. The log validates shape on write, not meaning: `next` requires rationale (already required), a canonical project, `tag` (stated, default or agreed) and a non-empty `source`. This supersedes D193 (5)'s "any value is kept, none refused" for writes that carry a global number (`next`, or an import of an already-issued one). A decision with a legacy ref, or no ref, is not validated. Content that is only a tap label or a status line still passes, so the existing retype pass (D32) stays the cleanup, and the expert stays the one writer of pack decisions. |
 
 ## Alternatives
 
 | Option | Verdict |
 |---|---|
-| **A. Global sequence from D1001, legacy kept and qualified** | **Recommended.** One number means one thing from now on; no row rewritten; small change to code already merged. |
+| **A. Global sequence from D1001, legacy kept and qualified** | **Recommended.** A number issued from now on is never issued twice while its row exists; no row rewritten; small change to code already merged. |
 | B. Keep per-project numbers and require the project prefix everywhere ("LEL-D44") | Unique, and no code change, but it is not one sequence, and every writer has to remember the prefix. It leaves the problem Nano asked to end. |
 | C. One global sequence from D1, renumbering every legacy decision | Clean numbers, but rewrites thousands of rows and breaks every existing citation in PRs, cards, commits and prompts. A large data migration. |
 | D. Mill Board as the log | Rejected: reverses D36 and Nano's 2026-12-02 call. |
@@ -132,19 +140,24 @@ jev should read the log directly, with no hand-built extract.
 - **Old and new numbers look alike.** "D44" with no project is ambiguous for
   legacy rows. Mitigation: the generated header line, and the expert cites
   legacy numbers qualified.
-- **Hard delete reissues a number** (D196, Q49). Same risk as today; the
-  high-water mark with the SQLite store closes it.
+- **Hard delete reissues a number** (D196, Q49). Same risk as today. So the
+  guarantee is narrower than "one number, one meaning forever": a number is
+  never issued twice while its row exists. Permanent non-reuse after a hard
+  delete is a separate decision (Q49), not part of this one.
 - **Refusing an unregistered project** blocks a first decision in a new
   project. The refusal names the fix; registering is one call.
 - **New `question` memory type and `answers` key** are additive API changes
   under D3 and D17.
-- **Rollback:** the change is on the write path only. Reverting the PR
-  restores per-project `next`. Global numbers already issued stay unique, but
-  after a revert per-project `next` would continue above D1000 in every
-  project, so the rollback keeps a floor: per-project `next` never issues
-  n ≥ 1001. Otherwise a bare D≥1001 stops being global. Question rows already
-  written stay readable (`memory_type` is a string); new ones are refused and
-  the `questions` template is gone until a re-apply. No data needs undoing.
+- **Rollback is a pause, not a revert.** A plain revert would bring back the
+  per-project allocator, which would issue D1001 and up in every project and
+  break the ceiling. The supported path is a forward change that pauses global
+  allocation: `next` is refused with "global numbering is paused; save without
+  a ref", while the refusal of explicit D≥1001 and Q≥1001 on ordinary writes
+  stays in force. Decisions and questions can still be saved without a number;
+  numbering them after allocation resumes needs `next` on update, which is
+  open as Q48. The per-project
+  allocator is not restored. Rows already written, question rows included, stay
+  readable (`memory_type` is a string), so no data needs undoing.
 
 ## Decision for Nano
 
@@ -159,6 +172,8 @@ JSONL form of `decisions`; `next` allocates globally (supersedes D192's
 "project's next" and D193 (3)/(4)'s per-project scan); `next` resolves the
 project to its canonical name and refuses an unregistered project, a tag
 outside stated/default/agreed, and an empty source (supersedes D193 (5) for
-numbered writes). The optional legacy backfill, any `--fold` run, Q49's
+numbered writes); explicit D≥1001 and Q≥1001 are refused on ordinary writes
+and accepted only by `decisions import` for a row already holding them;
+rollback is a pause of `next`, not a revert. The optional legacy backfill, any `--fold` run, Q49's
 high-water mark, cross-project supersession, the LEL stamp and the order in
 which packs switch stay separate.
