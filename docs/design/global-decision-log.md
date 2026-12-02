@@ -132,7 +132,7 @@ jev should read the log directly, with no hand-built extract.
 
 | Option | Verdict |
 |---|---|
-| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205).** A number issued from now on is never issued twice while a row of its kind still holds it (Q49, Q57); no row rewritten; small change to code already merged. |
+| **A. Global sequence from D1001, legacy kept and qualified** | **Adopted (D205, D207).** A number issued from now on is never issued twice while its row exists: update keeps an issued ref and kind (D207), and only a hard delete releases one (Q49); no row rewritten; small change to code already merged. |
 | B. Keep per-project numbers and require the project prefix everywhere ("LEL-D44") | Unique, and no code change, but it is not one sequence, and every writer has to remember the prefix. It leaves the problem Nano asked to end. |
 | C. One global sequence from D1, renumbering every legacy decision | Clean numbers, but rewrites thousands of rows and breaks every existing citation in PRs, cards, commits and prompts. A large data migration. |
 | D. Mill Board as the log | Rejected: reverses D36 and Nano's 2026-12-02 call. |
@@ -147,19 +147,19 @@ jev should read the log directly, with no hand-built extract.
   legacy numbers qualified.
 - **Hard delete reissues a number** (D196, Q49). Same risk as today. So the
   guarantee is narrower than "one number, one meaning forever": a number is
-  never issued twice while a row of its kind still holds it. Permanent
+  never issued twice while its row exists. Permanent
   non-reuse after a hard delete is a separate decision (Q49), not part of this
   one.
-- **Ordinary edits can release a number.** The allocator counts only rows of
-  type `decision` (or `question`) that hold a global ref. So a
-  `remind_me_update` that replaces `metadata` without the ref, clears it, or
-  retypes the row to another kind takes the number out of the scan, and `next`
-  could issue it again. D205 refuses only *setting* an explicit global ref on
-  update; it does not say whether update may remove one. This note therefore
-  narrows the guarantee to rows that keep their ref and kind, and leaves the
-  policy open as Q57 (likely answer: an issued ref is kept through every
-  update and retype, for both logs; that is an update behaviour change and
-  needs its own yes under D3).
+- **Ordinary edits could release a number** (closed by D207). The allocator
+  counts only rows of type `decision` (or `question`) that hold a global ref,
+  so an update that dropped the ref or retyped the row would take the number
+  out of the scan and let `next` issue it again. D207 (Nano, answering Q57)
+  keeps an issued global ref and its row's kind through every
+  `remind_me_update`, for both logs: an update that replaces `metadata`
+  without the ref keeps the stored ref, and an update that clears it or
+  retypes a numbered row is refused. Legacy refs (below 1001) and ref-less
+  rows keep today's update behaviour. This is an update behaviour change,
+  approved under D3 by D207.
 - **Refusing an unregistered project** blocks a first decision in a new
   project. The refusal names the fix; registering is one call.
 - **New `question` memory type and `answers` key** are additive API changes
