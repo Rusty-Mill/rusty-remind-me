@@ -116,8 +116,11 @@ fn conversation(item: &Value) -> Conversation {
 /// line ends. Only lines that `holds` says carry a message count toward a
 /// step: a dialog row and its source span hold those lines alone. The first
 /// step's messages take at most `first` bytes, and each later step's at
-/// most `step`. Errors with `Invalid` when one message line is larger than
-/// the step it would start, so nothing is stored cut.
+/// most `step`. The first step's source is one contiguous span, from its
+/// first message line to its last with any lines between, so that span is
+/// also held to `step` bytes; a later step's source is its message lines
+/// alone. Errors with `Invalid` when one message line is larger than the
+/// step it would start, so nothing is stored cut.
 pub fn steps(
     transcript: &str,
     first: usize,
@@ -126,12 +129,19 @@ pub fn steps(
 ) -> Result<Vec<usize>> {
     let mut ends: Vec<usize> = Vec::new();
     let (mut used, mut end) = (0, 0);
+    // Where the first step's first message line starts.
+    let mut span_start: Option<usize> = None;
     for (index, line) in transcript.split_inclusive('\n').enumerate() {
         if holds(line) {
             let budget = |ends: &[usize]| if ends.is_empty() { first } else { step };
-            if used > 0 && used + line.len() > budget(&ends) {
+            let span_over =
+                ends.is_empty() && span_start.is_some_and(|start| end + line.len() - start > step);
+            if used > 0 && (used + line.len() > budget(&ends) || span_over) {
                 ends.push(end);
                 used = 0;
+            }
+            if ends.is_empty() && span_start.is_none() {
+                span_start = Some(end);
             }
             let budget = budget(&ends);
             if line.len() > budget {
@@ -385,7 +395,7 @@ mod tests {
         assert_eq!(steps(lines, 8, 8, &every).unwrap(), vec![8, 16]);
         assert_eq!(steps(lines, 5, 100, &every).unwrap(), vec![5, 16]);
         assert_eq!(
-            steps(lines, 100, 1, &every).unwrap(),
+            steps(lines, 100, 16, &every).unwrap(),
             vec![16],
             "one step fits all"
         );
@@ -405,6 +415,11 @@ mod tests {
         let holds = |line: &str| !line.starts_with('E');
         assert_eq!(steps(with_empty, 8, 8, &holds).unwrap(), vec![18]);
         assert_eq!(steps(with_empty, 5, 100, &holds).unwrap(), vec![15, 18]);
+        // But the first step's contiguous span, empty lines between its
+        // messages included, stays within `step`.
+        let gap = "aa\nEEEEEEEEE\nbb\ncc\n"; // 3, 10, 3, 3 bytes
+        assert_eq!(steps(gap, 100, 12, &holds).unwrap(), vec![13, 19]);
+        assert_eq!(steps(gap, 100, 16, &holds).unwrap(), vec![16, 19]);
     }
 
     #[test]
