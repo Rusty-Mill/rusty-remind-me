@@ -1109,12 +1109,40 @@ fn search_ranked(
         return Ok(outcome);
     }
 
+    // In primary mode a ranked search that admits dialogs takes them from
+    // the dialog store's keyword index, not from `memories` (D81, D212):
+    // `memories` still decides what is visible, and semantic search over
+    // dialogs stops.
+    let store_dialogs = !filter.exclude_raw && crate::dialog_index::ranks_dialogs(store);
+    let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_dialog(m));
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
+    let mut keyword_hits =
+        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip_dialogs)?;
+    if store_dialogs {
+        let now = Utc::now();
+        let admit = |m: &Memory| {
+            (input.include_sensitive || !m.sensitive)
+                && filter.category.as_ref().is_none_or(|c| &m.category == c)
+                && scope.matches_memory(m)
+                && input.window.contains_memory(m)
+                && narrowing.admits(m)
+                && !skip(m)
+                && filter.vital_enough(m, now)
+        };
+        keyword_hits.extend(crate::dialog_index::ranked_hits(
+            store,
+            &input.query,
+            input.limit * 2,
+            &admit,
+        )?);
+        // One keyword list, best bm25 first (SQLite's convention: lower is
+        // better), ties by id, cut as the memories half alone was.
+        keyword_hits.sort_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.id.cmp(&b.id)));
+        keyword_hits.truncate(input.limit * 2);
+    }
     let mut keyword_memories = Vec::new();
     let mut keyword_bm25 = std::collections::HashMap::new();
-    for (memory, bm25_score) in
-        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip)?
-    {
+    for (memory, bm25_score) in keyword_hits {
         keyword_bm25.insert(memory.id.clone(), bm25_score);
         keyword_memories.push(memory);
     }
@@ -1177,7 +1205,9 @@ fn search_ranked(
                     && !skip(m)
                     // Raw rows go before the best `limit * 2` are chosen, or
                     // stronger raw hits would take every slot (ADR-0029).
-                    && !(filter.exclude_raw && is_raw_category(&m.category));
+                    && !(filter.exclude_raw && is_raw_category(&m.category))
+                    // Primary mode: dialogs rank by keyword only (D212).
+                    && !(store_dialogs && crate::dialog::is_dialog(m));
                 if !eligible {
                     return false;
                 }

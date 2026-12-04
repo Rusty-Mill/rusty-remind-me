@@ -158,6 +158,57 @@ pub fn start_for(store: &Store<'_>) -> Option<std::thread::JoinHandle<()>> {
     }
 }
 
+/// Whether ranked search takes dialogs from this index rather than from
+/// `memories`: in [`Mode::Primary`], for a database with a file (D81, D212).
+pub fn ranks_dialogs(store: &Store<'_>) -> bool {
+    crate::dialog_shadow::mode() == Mode::Primary && store.path().is_some()
+}
+
+/// The best `limit` dialogs for `query`, from the index of the dialog store
+/// beside `store`'s database, each as its live `memories` row with the index's
+/// bm25 (lower is better). `memories` decides visibility (D175): a hit with no
+/// live dialog row there, or one `admit` refuses, is left out, so a store-only
+/// row is never shown (D213). No dialog store means no hits.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] when the store exists but its index does not
+/// (`dialogs reindex` builds it): never a silent fall back to `memories`.
+/// [`StoreError`] if either store cannot be read.
+pub fn ranked_hits(
+    store: &Store<'_>,
+    query: &str,
+    limit: usize,
+    admit: &dyn Fn(&crate::models::Memory) -> bool,
+) -> Result<Vec<(crate::models::Memory, f64)>> {
+    let Some(dir) = store_dir(store) else {
+        return Ok(Vec::new());
+    };
+    let file = index_file(&dir);
+    if !file.is_file() {
+        return Err(StoreError::Invalid(format!(
+            "no dialog index at {}: run `rusty-remind-me dialogs reindex`",
+            file.display()
+        )));
+    }
+    // Room for hits `memories` hides, without reading the whole index.
+    let candidates = SqliteDialogIndex::open(&file)?.search(query, limit.saturating_mul(4))?;
+    let memories = crate::db::memories::Memories::new(store);
+    let mut hits = Vec::with_capacity(limit);
+    for hit in candidates {
+        let Some(memory) = memories.get_live(&hit.id)? else {
+            continue;
+        };
+        if crate::dialog::is_dialog(&memory) && admit(&memory) {
+            hits.push((memory, hit.rank));
+        }
+        if hits.len() == limit {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
 /// The dialog store directory beside `store`'s database, if its file exists.
 fn store_dir(store: &Store<'_>) -> Option<PathBuf> {
     let dir = dir_beside(store.path()?)?;
