@@ -48,47 +48,52 @@ pub fn render(project: &str, questions: &[Memory], decisions: &[Memory]) -> Deci
         .filter(|d| is_live(d) && !d.sensitive)
         .filter(|d| !crate::quarantine::is_quarantined(&d.metadata))
         .collect();
-    let mut rows: Vec<(State, Option<(u32, String)>, String, &Memory)> = questions
+    let mut rows: Vec<(State, &Memory)> = questions
         .iter()
         .filter(|q| q.memory_type.as_deref() == Some(Log::Question.kind()))
         .filter(|q| q.deleted_at.is_none() && !q.sensitive)
         .filter(|q| !crate::quarantine::is_quarantined(&q.metadata))
         .filter(|q| in_project(q, project))
-        .map(|q| {
-            let number = metadata_str(q, Log::Question.key()).and_then(|r| Log::Question.parse(r));
-            (state(q, &answering), number, q.created_at.clone(), q)
-        })
+        .map(|q| (state(q, &answering), q))
         .collect();
-    rows.sort_by(|a, b| {
-        let group = |s: &State| match s {
-            State::Open => 0,
-            State::Answered(_) => 1,
-            State::Abandoned => 2,
-        };
-        (group(&a.0), a.1.is_none(), &a.1, &a.2, &a.3.id).cmp(&(
-            group(&b.0),
-            b.1.is_none(),
-            &b.1,
-            &b.2,
-            &b.3.id,
-        ))
-    });
+    rows.sort_by_cached_key(|(state, q)| order_key(state, q));
 
     let mut out = format!("# Open questions: {}\n\n", cell(project));
-    out.push_str(&header_line(project, rows.iter().map(|r| r.3)));
+    out.push_str(&header_line(project, rows.iter().map(|r| r.1)));
     out.push('\n');
     out.push_str(GLOBAL_LINE);
     out.push_str("\n\n");
     if rows.is_empty() {
         out.push_str("_No questions recorded._\n");
     }
-    for (state, _, _, question) in &rows {
+    for (state, question) in &rows {
         out.push_str(&line(question, state));
     }
     DecisionsLog {
         markdown: out,
         rows: rows.len(),
     }
+}
+
+/// Where a question sorts: open, answered, then abandoned; numbered ones
+/// first within each, by number and suffix; then `created_at` and id.
+fn order_key(
+    state: &State,
+    question: &Memory,
+) -> (u8, bool, Option<(u32, String)>, String, String) {
+    let group = match state {
+        State::Open => 0,
+        State::Answered(_) => 1,
+        State::Abandoned => 2,
+    };
+    let number = metadata_str(question, Log::Question.key()).and_then(|r| Log::Question.parse(r));
+    (
+        group,
+        number.is_none(),
+        number,
+        question.created_at.clone(),
+        question.id.clone(),
+    )
 }
 
 fn in_project(memory: &Memory, project: &str) -> bool {

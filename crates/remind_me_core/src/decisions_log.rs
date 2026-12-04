@@ -245,7 +245,7 @@ pub(crate) fn prefixed_number(prefix: char, reference: &str) -> Option<(u32, Str
 pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     let mut out = format!("# Decisions: {}\n\n", cell(&query.project));
     out.push_str(&header_line(query, decisions));
-    out.push_str("\n");
+    out.push('\n');
     out.push_str(GLOBAL_LINE);
     out.push_str("\n\n");
     if decisions.is_empty() {

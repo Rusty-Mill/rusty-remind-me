@@ -279,7 +279,6 @@ fn the_questions_list_derives_each_state_from_live_decisions() {
         memories.insert(&row).expect("insert");
     }
     // `render` takes its own store handle; this one holds the lock.
-    drop(memories);
     drop(store);
 
     assert_eq!(
