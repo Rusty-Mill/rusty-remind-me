@@ -363,7 +363,7 @@ mod tests {
         let lines = "aaaa\nbb\ncccc\ndd\n"; // 5, 3, 5, 3 bytes
         assert_eq!(steps(lines, 8, 8).unwrap(), vec![8, 16]);
         assert_eq!(steps(lines, 5, 100).unwrap(), vec![5, 16]);
-        assert_eq!(steps(lines, 100, 1).is_err(), false, "one step fits all");
+        assert_eq!(steps(lines, 100, 1).unwrap(), vec![16], "one step fits all");
         assert_eq!(steps("", 5, 5).unwrap(), Vec::<usize>::new());
         // A line larger than the step it would start is refused.
         assert!(
