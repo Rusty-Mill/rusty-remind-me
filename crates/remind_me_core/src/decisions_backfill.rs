@@ -28,11 +28,21 @@ use std::collections::{HashMap, HashSet};
 
 // -- refs -----------------------------------------------------------------
 
-/// `D` followed by 1 to 4 digits, the whole token.
+/// `D` followed by one or more digits, the whole token: any width, so a
+/// global number past D9999 round-trips (D208 (7)).
 fn is_d_ref(token: &str) -> bool {
     let digits = token.strip_prefix('D').unwrap_or("");
-    (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
+
+/// Whether `reference` is a global decision number (D1001 and up, any
+/// suffix), which only `next` issues (D205 (4)).
+fn is_global(reference: &str) -> bool {
+    crate::decision_ref::Log::Decision.is_global(reference)
+}
+
+/// The refusal a plan gives a global number it may not write.
+const NOT_ISSUED: &str = "global number not issued by the server";
 
 /// A ref a link may name: `D<n>`, or a renamed repeat `D<n>b` to `D<n>z`
 /// ([`RefOptions::rename_duplicates`]).
@@ -397,6 +407,14 @@ fn classify(memory: &Memory, plan: &mut NormalizePlan) {
         .as_ref()
         .map(|(r, _)| r.clone())
         .or_else(|| defined.as_ref().map(|(_, r)| r.clone()));
+    // A decision already holding its global number needs nothing; any
+    // other row would gain one or be retyped around one (D208 (2)).
+    let settled = is_decision && matches!(&carried, Some((_, "decision_ref")));
+    if let Some(global) = wanted_ref.as_deref().filter(|r| is_global(r) && !settled) {
+        let note = format!("{global}: {NOT_ISSUED}");
+        plan.conflicts.push(row(wanted_ref.clone(), note));
+        return;
+    }
 
     if is_decision {
         match carried {
@@ -703,6 +721,7 @@ fn edit_for(
         _ => {}
     }
     let metadata = serde_json::Value::Object(metadata);
+    crate::decision_ref::guard(Some(&current.metadata), &metadata)?;
     let memory_type = match step {
         Step::Retype => Some("decision".to_string()),
         _ => None,
@@ -892,11 +911,12 @@ fn without_own_definition(title: &str, reference: &str) -> String {
     }
 }
 
-/// `reference` with `prefix` before it, when there is one.
+/// `reference` with `prefix` before it, when there is one. A global
+/// number belongs to no one log, so it stays bare.
 fn prefixed(prefix: Option<&str>, reference: &str) -> String {
     match prefix {
-        Some(p) => format!("{p} {reference}"),
-        None => reference.to_string(),
+        Some(p) if !is_global(reference) => format!("{p} {reference}"),
+        _ => reference.to_string(),
     }
 }
 
@@ -960,7 +980,9 @@ fn rename_duplicates(log: &mut ParsedLog) -> Vec<Renamed> {
     let mut renamed = Vec::new();
     for (line, slot) in slots {
         let from = reference(log, slot);
-        if copies[&from] > MAX_COPIES {
+        // A suffixed global ref would be a number no server issued: a
+        // repeated global ref stays a conflict.
+        if copies[&from] > MAX_COPIES || is_global(&from) {
             continue;
         }
         let count = seen.entry(from.clone()).or_default();
@@ -1446,7 +1468,62 @@ pub fn plan_import(
                 .push(ambiguous_row(entry, "link wording on a conflicting entry"));
         }
     }
+    hold_cross_project_links(log, project, memories, &mut plan);
     plan
+}
+
+/// A link to a global number resolves across projects; one held only in
+/// another project is reported as ambiguous and not applied, since
+/// supersession stays within a project (D187 (2), Q54).
+fn hold_cross_project_links(
+    log: &ParsedLog,
+    project: &str,
+    memories: &[Memory],
+    plan: &mut ImportPlan,
+) {
+    let parse = |r: &str| crate::decision_ref::Log::Decision.parse(r);
+    let elsewhere = |target: &str| -> Option<String> {
+        if !is_global(target) {
+            return None;
+        }
+        let holders: Vec<&Memory> = memories
+            .iter()
+            .filter(|m| m.deleted_at.is_none())
+            .filter(|m| carried_ref(m).is_some_and(|(r, _)| parse(&r) == parse(target)))
+            .collect();
+        let here = |m: &&Memory| {
+            m.project
+                .as_deref()
+                .is_some_and(|p| same_project(p, project))
+        };
+        if holders.iter().any(here) {
+            return None;
+        }
+        holders
+            .first()
+            .map(|m| m.project.clone().unwrap_or_default())
+    };
+    let mut held: Vec<(String, String)> = Vec::new();
+    for links in [&mut plan.supersedes, &mut plan.confirms] {
+        links.retain(|link| match elsewhere(&link.supersedes) {
+            Some(other) => {
+                held.push((
+                    link.decision_ref.clone(),
+                    format!(
+                        "{} is held in {other}: a link across projects is not applied",
+                        link.supersedes
+                    ),
+                ));
+                false
+            }
+            None => true,
+        });
+    }
+    for (reference, note) in held {
+        if let Some(entry) = log.entries.iter().find(|e| e.decision_ref == reference) {
+            plan.ambiguous.push(ambiguous_row(entry, &note));
+        }
+    }
 }
 
 /// Sort `entry` into its bucket. `false` when it is a conflict, whose links
@@ -1480,10 +1557,18 @@ fn place(
         plan.conflicts.push(row(None, "struck through"));
         return false;
     }
+    // A global number is matched by parsed ref (D199), so a respelling of
+    // the issued one is the same row.
+    let global = is_global(&entry.decision_ref);
+    let parse = |r: &str| crate::decision_ref::Log::Decision.parse(r);
+    let same_ref = |r: &str| match global {
+        true => parse(r) == parse(&entry.decision_ref),
+        false => r == entry.decision_ref,
+    };
     let carrying = |live: bool| -> Vec<&&Memory> {
         existing
             .iter()
-            .filter(|(m, r)| *r == entry.decision_ref && m.superseded_by.is_none() == live)
+            .filter(|(m, r)| same_ref(r) && m.superseded_by.is_none() == live)
             .map(|(m, _)| m)
             .collect()
     };
@@ -1496,6 +1581,12 @@ fn place(
         live
     };
     match matches.as_slice() {
+        // Only a row already holding it proves a global number was issued
+        // (D208 (3)): the file alone never does.
+        [] if global => {
+            plan.conflicts.push(row(None, NOT_ISSUED));
+            return false;
+        }
         [] if entry.rationale.is_none() => plan
             .needs_rationale
             .push(row(None, "no rationale column or Why")),
@@ -2110,10 +2201,22 @@ fn write_fill(
             metadata.insert(key.into(), value.trim().into());
         }
     }
-    let metadata = serde_json::Value::Object(metadata);
+    let mut metadata = serde_json::Value::Object(metadata);
     StructuredFields::default()
         .validate(&metadata, current.memory_type.as_deref())
         .map_err(|e| StoreError::Invalid(e.to_string()))?;
+    crate::decision_ref::guard(Some(&current.metadata), &metadata)?;
+    // Importing an issued number is a numbered write: the filled row
+    // passes the checks a numbered add does (D205 (5)).
+    if crate::decision_ref::holds_global(&current) {
+        crate::decision_ref::normalise("decision", &mut metadata);
+        crate::decision_ref::check_numbered(
+            store,
+            crate::decision_ref::Log::Decision,
+            current.project.as_deref(),
+            &metadata,
+        )?;
+    }
     let edit = MemoryEdit {
         metadata: Some(metadata),
         ..MemoryEdit::at(chrono::Utc::now().to_rfc3339())
@@ -2624,8 +2727,8 @@ mod tests {
 
     #[test]
     fn refs_are_whole_d_tokens() {
-        assert!(is_d_ref("D7") && is_d_ref("D1234"));
-        assert!(!is_d_ref("D") && !is_d_ref("D12345") && !is_d_ref("DX1") && !is_d_ref("d7"));
+        assert!(is_d_ref("D7") && is_d_ref("D1234") && is_d_ref("D12345"));
+        assert!(!is_d_ref("D") && !is_d_ref("DX1") && !is_d_ref("d7"));
         assert_eq!(d_refs("see D7, (D12) and ID9"), vec!["D7", "D12"]);
     }
 

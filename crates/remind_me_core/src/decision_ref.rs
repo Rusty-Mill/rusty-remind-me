@@ -1,156 +1,412 @@
-//! Decision numbers assigned on write (pack D192, D193).
+//! Decision and question numbers assigned on write (pack D192, D193;
+//! the global log, D205 and D207 to D210, ADR-0041).
 //!
-//! A decision saved with `metadata.decision_ref: "next"` gets its
-//! project's next `D<n>` inside the add's transaction, so two writers can
-//! never take the same number. An explicit `D<n>` that another decision in
-//! the project already holds is refused. Every number a decision ever held
-//! stays taken: superseded, resolved and tombstoned decisions count. A
-//! store that doesn't sync removes a deleted row outright, so the number
-//! of a decision deleted there can be given out again.
-//! Refs of any other form (Millwright slugs, mux dated refs) are stored as
+//! A decision saved with `metadata.decision_ref: "next"`, or a question
+//! with `metadata.question_ref: "next"`, gets the next number of its
+//! global log inside the add's transaction: `D1001`, `D1002`, ... and
+//! `Q1001`, ..., the same whichever project the row belongs to. The scan
+//! counts every row that holds a ref of that log, of any type and in any
+//! state, tombstones included, so neither a retype nor a resolve releases
+//! a number. A store that doesn't sync removes a deleted row outright, so
+//! the number of a row deleted there can be given out again (D196, Q49).
+//!
+//! `next` is the only path that issues a global number: [`guard`] refuses
+//! every write that would give a row a ref of 1001 or above it did not
+//! hold before, on every write path. A numbered write resolves its project
+//! through the registry and, for a decision, requires a known tag and a
+//! source ([`check_numbered`]). An update keeps an issued ref and its
+//! row's kind ([`keep_on_update`]).
+//!
+//! A hand-picked `D<n>` below 1001 is a legacy number, checked per
+//! project: refused when another decision in the project holds it. Refs of
+//! any other form (Millwright slugs, mux dated refs) are stored as
 //! written. The decision's `tag` and `source` are put in one shape.
 //!
-//! Only `remind_me_add` and the adds that share its path do this; updates
-//! and the decisions import are unchanged (D192, Q48).
+//! [`PAUSE_ENV`] set to `paused` refuses `next` (the rollback, D205); the
+//! refusal of explicit global refs stays in force.
 
 use crate::db::memories::{Memories, NewMemory};
 use crate::db::{Result, Store, StoreError};
-use crate::decisions_log::ref_number;
+use crate::decisions_log::prefixed_number;
 use crate::models::Memory;
 use serde_json::{Map, Value};
 
-/// The `decision_ref` value that asks the server for the next number.
+/// The value of a log's ref key that asks the server for the next number.
 pub const NEXT: &str = "next";
 
-const DECISION: &str = "decision";
-const REF_KEY: &str = "decision_ref";
+/// The first global number of each log (D205 (1)). Every legacy number is
+/// below it, so a reader tells the two apart by size alone.
+pub const GLOBAL_START: u32 = 1001;
 
-/// What a new memory's `decision_ref` asks of the write.
+/// The setting that pauses global numbering: unset or `on` numbers,
+/// `paused` refuses `next`; any other value refuses it too, naming the
+/// value, since it feeds an identity.
+pub const PAUSE_ENV: &str = "REMIND_ME_GLOBAL_REFS";
+
+const DECISION: &str = "decision";
+
+/// One of the two global logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Log {
+    Decision,
+    Question,
+}
+
+impl Log {
+    /// Both logs, decisions first.
+    pub const ALL: [Self; 2] = [Self::Decision, Self::Question];
+
+    /// The metadata key holding a row's ref in this log.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Decision => "decision_ref",
+            Self::Question => "question_ref",
+        }
+    }
+
+    /// The letter its refs start with.
+    pub fn prefix(self) -> char {
+        match self {
+            Self::Decision => 'D',
+            Self::Question => 'Q',
+        }
+    }
+
+    /// The `memory_type` that may ask this log for `next`.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Decision => DECISION,
+            Self::Question => "question",
+        }
+    }
+
+    /// The number and suffix of `reference` in this log, trimmed;
+    /// `None` for any other form.
+    pub fn parse(self, reference: &str) -> Option<(u32, String)> {
+        prefixed_number(self.prefix(), reference.trim())
+    }
+
+    /// Whether `reference` is a global number of this log.
+    pub fn is_global(self, reference: &str) -> bool {
+        self.parse(reference)
+            .is_some_and(|(n, _)| n >= GLOBAL_START)
+    }
+
+    /// The trimmed ref `metadata` holds in this log, if any.
+    fn stored(self, metadata: &Value) -> Option<&str> {
+        metadata
+            .get(self.key())
+            .and_then(Value::as_str)
+            .map(str::trim)
+    }
+
+    /// The global ref `metadata` holds in this log, as stored, if any.
+    pub fn global_in(self, metadata: &Value) -> Option<&str> {
+        self.stored(metadata).filter(|r| self.is_global(r))
+    }
+}
+
+/// Whether `memory` holds a global number in either log.
+pub fn holds_global(memory: &Memory) -> bool {
+    Log::ALL
+        .iter()
+        .any(|log| log.global_in(&memory.metadata).is_some())
+}
+
+/// What a new memory's ref asks of the write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefRequest {
-    /// Nothing: no ref, a non-decision, or a ref not of the `D<n>` form.
+    /// Nothing: no ref, or a ref the write keeps as it is.
     None,
-    /// Assign the project's next `D<n>`.
-    Next,
-    /// Keep this `D<n>`, refused if another decision holds it.
+    /// Assign the next global number of this log.
+    Next(Log),
+    /// Keep this legacy `D<n>` (below 1001), refused if another decision
+    /// in the project holds it.
     Claim(String),
 }
 
 impl RefRequest {
     /// Whether the write must run in a transaction to read and write the
-    /// project's numbers together.
+    /// numbers together.
     pub(crate) fn needs_store(&self) -> bool {
         !matches!(self, Self::None)
     }
 }
 
-/// Read `metadata.decision_ref` for a memory of `memory_type` in `project`,
-/// refusing `next` on a non-decision or without a project.
+/// Read the refs of a memory of `memory_type` in `project`, refusing
+/// `next` on the wrong type, without a project, or while numbering is
+/// paused.
 pub(crate) fn request(
     memory_type: &str,
     project: Option<&str>,
     metadata: &Value,
 ) -> Result<RefRequest> {
-    let Some(raw) = metadata.get(REF_KEY).and_then(Value::as_str) else {
-        return Ok(RefRequest::None);
-    };
-    let reference = raw.trim();
-    if reference == NEXT {
-        if memory_type != DECISION {
-            return Err(StoreError::Invalid(
-                "decision_ref \"next\" is only for memory_type decision".to_string(),
-            ));
+    for log in Log::ALL {
+        if log.stored(metadata) != Some(NEXT) {
+            continue;
+        }
+        let key = log.key();
+        if memory_type != log.kind() {
+            return Err(StoreError::Invalid(format!(
+                "{key} \"next\" is only for memory_type {}",
+                log.kind()
+            )));
         }
         if project.is_none_or(|p| p.trim().is_empty()) {
-            return Err(StoreError::Invalid(
-                "decision_ref \"next\" needs a project".to_string(),
-            ));
+            return Err(StoreError::Invalid(format!(
+                "{key} \"next\" needs a project"
+            )));
         }
-        return Ok(RefRequest::Next);
+        numbering_open()?;
+        return Ok(RefRequest::Next(log));
     }
-    if memory_type == DECISION && ref_number(reference).is_some() {
-        return Ok(RefRequest::Claim(reference.to_string()));
+    let legacy = Log::Decision.stored(metadata).filter(|r| {
+        Log::Decision
+            .parse(r)
+            .is_some_and(|(n, _)| n < GLOBAL_START)
+    });
+    match legacy {
+        Some(reference) if memory_type == DECISION => Ok(RefRequest::Claim(reference.to_string())),
+        _ => Ok(RefRequest::None),
     }
-    Ok(RefRequest::None)
 }
 
-/// Settle `request` against `decisions` (every decision ever kept) for
-/// `row`: write the assigned ref into its metadata, or refuse a taken one.
-pub(crate) fn settle(
-    request: &RefRequest,
-    decisions: &[Memory],
-    row: &mut NewMemory,
-) -> Result<()> {
-    let project = row.project.as_deref();
-    let in_project = || {
-        decisions
-            .iter()
-            .filter(move |m| m.project.as_deref() == project)
-    };
-    match request {
-        RefRequest::None => Ok(()),
-        RefRequest::Next => {
-            let highest = in_project()
-                .filter_map(|m| stored_ref(m).and_then(ref_number))
-                .map(|(n, _)| n)
-                .max()
-                .unwrap_or(0);
-            let next = highest.checked_add(1).ok_or_else(|| {
-                StoreError::Invalid(format!(
-                    "no D-number is left after D{highest} in {}; give an explicit ref",
-                    project.unwrap_or("(no project)")
-                ))
-            })?;
-            set_ref(row, format!("D{next}"));
-            Ok(())
-        }
-        RefRequest::Claim(reference) => {
-            // Compared as parsed (number, suffix), so `D012` and `D12` are
-            // one number while `D12b` stays its own.
-            let identity = ref_number(reference);
-            let Some(holder) =
-                in_project().find(|m| stored_ref(m).and_then(ref_number) == identity)
-            else {
-                set_ref(row, reference.clone());
-                return Ok(());
-            };
-            // A sensitive or deleted holder stays reserved but unnamed: an
-            // ordinary write response never points at a hidden memory.
-            let by = if holder.sensitive || holder.deleted_at.is_some() {
-                String::new()
-            } else {
-                format!(" by {}", holder.id)
-            };
-            Err(StoreError::Invalid(format!(
-                "{reference} is taken in {}{by}; pass \"next\"",
-                project.unwrap_or("(no project)"),
+/// Refuse `next` unless [`PAUSE_ENV`] leaves numbering on.
+fn numbering_open() -> Result<()> {
+    let value = match std::env::var(PAUSE_ENV) {
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(StoreError::Invalid(format!(
+                "{PAUSE_ENV} is not valid unicode; global numbering is refused until it is \"on\" or unset"
             )))
         }
+        Ok(value) => value,
+    };
+    match value.trim() {
+        "on" => Ok(()),
+        "paused" => Err(StoreError::Invalid(
+            "global numbering is paused; save without a ref".to_string(),
+        )),
+        other => Err(StoreError::Invalid(format!(
+            "{PAUSE_ENV}={other:?} is neither \"on\" nor \"paused\"; global numbering is refused until it is one of them"
+        ))),
     }
 }
 
-/// [`settle`] against the decisions in `tx`. Call inside the add's
-/// transaction, so no other writer takes the number in between.
-pub(crate) fn settle_in(tx: &Store<'_>, request: &RefRequest, row: &mut NewMemory) -> Result<()> {
-    if !request.needs_store() {
+/// Refuse a write that would give a row a global ref it did not hold
+/// before (D208 (2)), in either log and on any type. `before` is the
+/// stored metadata, `None` for a new row. Compared by parsed number and
+/// suffix, so a respelling of the held ref passes. Store-free: every write
+/// path calls it.
+pub(crate) fn guard(before: Option<&Value>, after: &Value) -> Result<()> {
+    for log in Log::ALL {
+        let Some(reference) = log.global_in(after) else {
+            continue;
+        };
+        let held = before
+            .and_then(|b| log.stored(b))
+            .and_then(|r| log.parse(r));
+        if held.is_some() && held == log.parse(reference) {
+            continue;
+        }
+        return Err(StoreError::Invalid(format!(
+            "{reference} is a global number: only {} \"next\" issues one",
+            log.key()
+        )));
+    }
+    Ok(())
+}
+
+/// Keep `stored`'s issued global refs and its kind through an update
+/// (D207): a replacement `metadata` without the ref gets the stored one
+/// back, a respelling is stored as issued, and clearing or changing it,
+/// or a new `memory_type`, is refused. A numbered row's new metadata is
+/// normalised as an add's is (D209). Rows holding no global ref are left
+/// alone.
+pub(crate) fn keep_on_update(
+    stored: &Memory,
+    new_type: Option<&str>,
+    metadata: Option<&mut Value>,
+) -> Result<()> {
+    let kind = stored.memory_type.as_deref().unwrap_or_default();
+    let mut metadata = metadata;
+    for log in Log::ALL {
+        let Some(issued) = log.global_in(&stored.metadata) else {
+            continue;
+        };
+        if new_type.is_some_and(|t| t != kind) {
+            return Err(StoreError::Invalid(format!(
+                "{issued} is a global number: a row holding one stays a {kind}"
+            )));
+        }
+        let Some(map) = metadata.as_deref_mut() else {
+            continue;
+        };
+        let Some(map) = map.as_object_mut() else {
+            return Err(StoreError::Invalid(format!(
+                "{issued} is a global number: its row's metadata must stay an object"
+            )));
+        };
+        let same = map
+            .get(log.key())
+            .map(|v| v.as_str().and_then(|r| log.parse(r)) == log.parse(issued));
+        if same == Some(false) {
+            return Err(StoreError::Invalid(format!(
+                "{issued} is a global number: an update cannot change or clear it"
+            )));
+        }
+        map.insert(log.key().to_string(), Value::String(issued.to_string()));
+    }
+    if holds_global(stored) {
+        if let Some(map) = metadata {
+            normalise(kind, map);
+        }
+    }
+    Ok(())
+}
+
+/// The checks a numbered row passes (D205 (5), D208 (6)), after
+/// [`normalise`]: `project` resolved through the registry to its canonical
+/// name, or refused when unregistered; for a decision, `tag` stated,
+/// default or agreed and `source` a non-empty string. Returns the
+/// canonical project. A decision's rationale is checked with its type.
+pub(crate) fn check_numbered(
+    store: &Store<'_>,
+    log: Log,
+    project: Option<&str>,
+    metadata: &Value,
+) -> Result<String> {
+    let named = project.map(str::trim).unwrap_or_default();
+    if named.is_empty() {
+        return Err(StoreError::Invalid(format!(
+            "a {} with a global number needs a project",
+            log.kind()
+        )));
+    }
+    let Some(registered) = crate::project::get(store, named)? else {
+        return Err(StoreError::Invalid(format!(
+            "register {named} first: `remind_me_project` needs a claim with cited evidence, confirmed by a person"
+        )));
+    };
+    if log == Log::Decision {
+        check_tag_and_source(metadata)?;
+    }
+    Ok(registered.entity.name)
+}
+
+fn check_tag_and_source(metadata: &Value) -> Result<()> {
+    let tag = metadata.get("tag").and_then(Value::as_str);
+    if !matches!(tag, Some("stated" | "default" | "agreed")) {
+        return Err(StoreError::Invalid(format!(
+            "a numbered decision's tag must be stated, default or agreed, got {}",
+            tag.map_or("none".to_string(), |t| format!("{t:?}"))
+        )));
+    }
+    let source = metadata.get("source").and_then(Value::as_str);
+    if source.is_none_or(|s| s.trim().is_empty()) {
+        return Err(StoreError::Invalid(
+            "a numbered decision needs metadata.source: where it was decided".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The project a numbered row will hold after an update (D209), or the
+/// update's own `project` for any other row: the resulting row is checked
+/// as a numbered add is, and its project respelled to the canonical name
+/// when that differs from what it would hold.
+pub(crate) fn recheck_on_update(
+    store: &Store<'_>,
+    stored: &Memory,
+    metadata: &Value,
+    project: Option<String>,
+) -> Result<Option<String>> {
+    let Some(log) = Log::ALL
+        .into_iter()
+        .find(|log| log.global_in(&stored.metadata).is_some())
+    else {
+        return Ok(project);
+    };
+    let resulting = project.as_deref().or(stored.project.as_deref());
+    let canonical = check_numbered(store, log, resulting, metadata)?;
+    let unchanged = project.is_none() && stored.project.as_deref() == Some(canonical.as_str());
+    Ok((!unchanged).then_some(canonical))
+}
+
+/// Next number of `log` against `holding` (every row ever holding one of
+/// its refs): one past the highest held, and never below
+/// [`GLOBAL_START`]. Written into `row`'s metadata.
+pub(crate) fn assign_next(log: Log, holding: &[Memory], row: &mut NewMemory) -> Result<()> {
+    let highest = holding
+        .iter()
+        .filter_map(|m| log.stored(&m.metadata).and_then(|r| log.parse(r)))
+        .map(|(n, _)| n)
+        .max()
+        .unwrap_or(0)
+        .max(GLOBAL_START - 1);
+    let next = highest.checked_add(1).ok_or_else(|| {
+        StoreError::Invalid(format!(
+            "no {p}-number is left after {p}{highest}; save without a ref",
+            p = log.prefix()
+        ))
+    })?;
+    set_ref(row, log, format!("{}{next}", log.prefix()));
+    Ok(())
+}
+
+/// Keep legacy `reference` for `row`, refused when another decision of the
+/// project in `decisions` (every decision ever kept) holds it.
+pub(crate) fn claim(reference: &str, decisions: &[Memory], row: &mut NewMemory) -> Result<()> {
+    let project = row.project.as_deref();
+    // Compared as parsed (number, suffix), so `D012` and `D12` are one
+    // number while `D12b` stays its own.
+    let identity = Log::Decision.parse(reference);
+    let holder = decisions.iter().find(|m| {
+        m.project.as_deref() == project
+            && Log::Decision
+                .stored(&m.metadata)
+                .and_then(|r| Log::Decision.parse(r))
+                == identity
+    });
+    let Some(holder) = holder else {
+        set_ref(row, Log::Decision, reference.to_string());
         return Ok(());
+    };
+    // A sensitive or deleted holder stays reserved but unnamed: an
+    // ordinary write response never points at a hidden memory.
+    let by = if holder.sensitive || holder.deleted_at.is_some() {
+        String::new()
+    } else {
+        format!(" by {}", holder.id)
+    };
+    Err(StoreError::Invalid(format!(
+        "{reference} is taken in {}{by}; pass \"next\"",
+        project.unwrap_or("(no project)"),
+    )))
+}
+
+/// Settle `request` for `row` inside the add's transaction `tx`, so no
+/// other writer takes the number in between. A numbered row is checked
+/// first and stored under its canonical project.
+pub(crate) fn settle_in(tx: &Store<'_>, request: &RefRequest, row: &mut NewMemory) -> Result<()> {
+    match request {
+        RefRequest::None => Ok(()),
+        RefRequest::Next(log) => {
+            let canonical = check_numbered(tx, *log, row.project.as_deref(), &row.metadata)?;
+            row.project = Some(canonical);
+            let holding = Memories::new(tx).ever_holding(log.key())?;
+            assign_next(*log, &holding, row)
+        }
+        RefRequest::Claim(reference) => {
+            let decisions = Memories::new(tx).ever_of_type(DECISION)?;
+            claim(reference, &decisions, row)
+        }
     }
-    let decisions = Memories::new(tx).ever_of_type(DECISION)?;
-    settle(request, &decisions, row)
 }
 
-/// A memory's trimmed `decision_ref`, if it has one.
-fn stored_ref(memory: &Memory) -> Option<&str> {
-    memory
-        .metadata
-        .get(REF_KEY)
-        .and_then(Value::as_str)
-        .map(str::trim)
-}
-
-fn set_ref(row: &mut NewMemory, reference: String) {
+fn set_ref(row: &mut NewMemory, log: Log, reference: String) {
     if let Some(map) = row.metadata.as_object_mut() {
-        map.insert(REF_KEY.to_string(), Value::String(reference));
+        map.insert(log.key().to_string(), Value::String(reference));
     }
 }
 
@@ -197,6 +453,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const REF_KEY: &str = "decision_ref";
+
+    /// Held by every test here that reads or sets [`PAUSE_ENV`].
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     const NOW: &str = "2026-12-01T00:00:00+00:00";
 
     fn decision(id: &str, project: Option<&str>, reference: &str) -> Memory {
@@ -222,25 +489,42 @@ mod tests {
         }
     }
 
+    fn with_type(mut memory: Memory, kind: &str) -> Memory {
+        memory.memory_type = Some(kind.to_string());
+        memory
+    }
+
     #[test]
-    fn next_is_a_request_only_on_a_decision_with_a_project() {
-        let next = json!({ REF_KEY: " next " });
+    fn next_is_a_request_only_on_its_own_kind_with_a_project() {
+        let _env = env_lock();
+        let next = json!({ "decision_ref": " next " });
         assert_eq!(
             request(DECISION, Some("p"), &next).unwrap(),
-            RefRequest::Next
+            RefRequest::Next(Log::Decision)
         );
         assert!(
             refused(request("fact", Some("p"), &next)).contains("only for memory_type decision")
         );
         assert!(refused(request(DECISION, None, &next)).contains("needs a project"));
         assert!(refused(request(DECISION, Some("  "), &next)).contains("needs a project"));
+        let question = json!({ "question_ref": "next" });
+        assert_eq!(
+            request("question", Some("p"), &question).unwrap(),
+            RefRequest::Next(Log::Question)
+        );
+        assert_eq!(
+            refused(request(DECISION, Some("p"), &question)),
+            "question_ref \"next\" is only for memory_type question"
+        );
     }
 
     #[test]
-    fn only_a_d_number_on_a_decision_is_claimed() {
+    fn only_a_legacy_d_number_on_a_decision_is_claimed() {
         let claim = |kind: &str, r: &str| request(kind, Some("p"), &json!({ REF_KEY: r })).unwrap();
         assert_eq!(claim(DECISION, "D12"), RefRequest::Claim("D12".into()));
         assert_eq!(claim(DECISION, "D93b"), RefRequest::Claim("D93b".into()));
+        assert_eq!(claim(DECISION, "D1000"), RefRequest::Claim("D1000".into()));
+        assert_eq!(claim(DECISION, "D1001"), RefRequest::None);
         assert_eq!(claim(DECISION, "entry-rule"), RefRequest::None);
         assert_eq!(claim(DECISION, "mux-2026-11-03-1"), RefRequest::None);
         assert_eq!(claim("fact", "D12"), RefRequest::None);
@@ -255,28 +539,48 @@ mod tests {
     }
 
     #[test]
-    fn next_takes_one_past_the_highest_in_the_project_only() {
+    fn legacy_d443_alone_gives_d1001_and_an_empty_store_too() {
+        let mut row = new_row(Some("p"), NEXT);
+        assign_next(Log::Decision, &[decision("a", Some("x"), "D443")], &mut row).unwrap();
+        assert_eq!(row.metadata[REF_KEY], "D1001");
+        assert_eq!(row.metadata["rationale"], "r");
+
+        let mut row = new_row(Some("p"), NEXT);
+        assign_next(Log::Decision, &[], &mut row).unwrap();
+        assert_eq!(row.metadata[REF_KEY], "D1001");
+    }
+
+    #[test]
+    fn next_takes_one_past_the_highest_held_in_any_project_or_type() {
         let held = [
-            decision("a", Some("p"), "D3"),
-            decision("b", Some("p"), "D41b"),
-            decision("c", Some("other"), "D99"),
+            decision("a", Some("p"), "D999"),
+            decision("b", Some("other"), "D1001"),
+            with_type(decision("c", Some("third"), "D1004b"), "fact"),
             decision("d", Some("p"), "entry-rule"),
         ];
         let mut row = new_row(Some("p"), NEXT);
-        settle(&RefRequest::Next, &held, &mut row).unwrap();
-        assert_eq!(row.metadata[REF_KEY], "D42");
-        assert_eq!(row.metadata["rationale"], "r");
+        assign_next(Log::Decision, &held, &mut row).unwrap();
+        assert_eq!(row.metadata[REF_KEY], "D1005");
+    }
+
+    #[test]
+    fn question_numbers_are_their_own_sequence() {
+        let mut held = decision("a", Some("p"), "D1200");
+        held.metadata = json!({ "decision_ref": "D1200", "question_ref": "Q1003" });
+        let mut row = new_row(Some("p"), NEXT);
+        assign_next(Log::Question, &[held], &mut row).unwrap();
+        assert_eq!(row.metadata["question_ref"], "Q1004");
     }
 
     #[test]
     fn next_at_the_last_number_is_refused_and_the_row_is_untouched() {
         let held = [decision("a", Some("p"), &format!("D{}", u32::MAX))];
         let mut row = new_row(Some("p"), NEXT);
-        let message = refused(settle(&RefRequest::Next, &held, &mut row));
+        let message = refused(assign_next(Log::Decision, &held, &mut row));
         assert_eq!(
             message,
             format!(
-                "no D-number is left after D{} in p; give an explicit ref",
+                "no D-number is left after D{}; save without a ref",
                 u32::MAX
             )
         );
@@ -284,27 +588,15 @@ mod tests {
 
         let below = [decision("a", Some("p"), &format!("D{}", u32::MAX - 1))];
         let mut row = new_row(Some("p"), NEXT);
-        settle(&RefRequest::Next, &below, &mut row).unwrap();
+        assign_next(Log::Decision, &below, &mut row).unwrap();
         assert_eq!(row.metadata[REF_KEY], format!("D{}", u32::MAX));
     }
 
     #[test]
-    fn next_in_an_empty_project_is_d1() {
-        let mut row = new_row(Some("fresh"), NEXT);
-        settle(
-            &RefRequest::Next,
-            &[decision("c", Some("other"), "D9")],
-            &mut row,
-        )
-        .unwrap();
-        assert_eq!(row.metadata[REF_KEY], "D1");
-    }
-
-    #[test]
-    fn a_taken_number_is_refused_naming_its_holder() {
+    fn a_taken_legacy_number_is_refused_naming_its_holder() {
         let held = [decision("mem_a", Some("p"), " D7 ")];
         let mut row = new_row(Some("p"), "D7");
-        let message = refused(settle(&RefRequest::Claim("D7".into()), &held, &mut row));
+        let message = refused(claim("D7", &held, &mut row));
         assert_eq!(message, "D7 is taken in p by mem_a; pass \"next\"");
     }
 
@@ -313,7 +605,7 @@ mod tests {
         for (held_ref, claimed) in [("D012", "D12"), ("D12", "D012")] {
             let held = [decision("mem_a", Some("p"), held_ref)];
             let mut row = new_row(Some("p"), claimed);
-            let message = refused(settle(&RefRequest::Claim(claimed.into()), &held, &mut row));
+            let message = refused(claim(claimed, &held, &mut row));
             assert_eq!(
                 message,
                 format!("{claimed} is taken in p by mem_a; pass \"next\"")
@@ -321,7 +613,7 @@ mod tests {
         }
         let held = [decision("a", Some("p"), "D012")];
         let mut row = new_row(Some("p"), "D12b");
-        settle(&RefRequest::Claim("D12b".into()), &held, &mut row).unwrap();
+        claim("D12b", &held, &mut row).unwrap();
         assert_eq!(row.metadata[REF_KEY], "D12b");
     }
 
@@ -334,7 +626,7 @@ mod tests {
         let held = [sensitive, tombstone];
         for claimed in ["D7", "D8"] {
             let mut row = new_row(Some("p"), claimed);
-            let message = refused(settle(&RefRequest::Claim(claimed.into()), &held, &mut row));
+            let message = refused(claim(claimed, &held, &mut row));
             assert_eq!(message, format!("{claimed} is taken in p; pass \"next\""));
         }
     }
@@ -346,8 +638,126 @@ mod tests {
             decision("b", Some("p"), "D7b"),
         ];
         let mut row = new_row(Some("p"), " D7 ");
-        settle(&RefRequest::Claim("D7".into()), &held, &mut row).unwrap();
+        claim("D7", &held, &mut row).unwrap();
         assert_eq!(row.metadata[REF_KEY], "D7");
+    }
+
+    #[test]
+    fn the_guard_refuses_a_global_ref_the_row_did_not_hold() {
+        for (key, reference) in [
+            ("decision_ref", "D1001"),
+            ("decision_ref", " D1001b "),
+            ("question_ref", "Q1001"),
+            ("decision_ref", "D10001"),
+        ] {
+            let after = json!({ key: reference });
+            assert_eq!(
+                refused(guard(None, &after)),
+                format!(
+                    "{} is a global number: only {key} \"next\" issues one",
+                    reference.trim()
+                )
+            );
+            assert!(guard(Some(&json!({ key: "D7" })), &after).is_err());
+        }
+        assert!(guard(None, &json!({ "decision_ref": "D1000" })).is_ok());
+        assert!(guard(None, &json!({ "question_ref": "Q12" })).is_ok());
+        assert!(guard(None, &json!({ "decision_ref": "next" })).is_ok());
+        assert!(guard(None, &json!({ "decision_ref": "gui-design D1001" })).is_ok());
+    }
+
+    #[test]
+    fn the_guard_lets_a_row_keep_or_respell_the_ref_it_holds() {
+        let before = json!({ "decision_ref": "D1001" });
+        assert!(guard(Some(&before), &json!({ "decision_ref": " D1001 " })).is_ok());
+        assert!(guard(Some(&before), &json!({ "decision_ref": "D01001" })).is_ok());
+        assert!(guard(Some(&before), &json!({ "decision_ref": "D1001b" })).is_err());
+        assert!(guard(Some(&before), &json!({ "decision_ref": "D1002" })).is_err());
+    }
+
+    #[test]
+    fn an_update_keeps_an_issued_ref_and_refuses_clearing_or_retyping() {
+        let stored = decision("mem_a", Some("p"), "D1001");
+        let mut replaced = json!({ "rationale": "new", "tag": "[Stated]" });
+        keep_on_update(&stored, None, Some(&mut replaced)).unwrap();
+        assert_eq!(
+            replaced,
+            json!({ "rationale": "new", "tag": "stated", REF_KEY: "D1001" })
+        );
+        let mut respelled = json!({ REF_KEY: " D01001 " });
+        keep_on_update(&stored, None, Some(&mut respelled)).unwrap();
+        assert_eq!(respelled[REF_KEY], "D1001");
+        for cleared in [
+            json!({ REF_KEY: "" }),
+            json!({ REF_KEY: null }),
+            json!({ REF_KEY: "D1002" }),
+        ] {
+            let mut cleared = cleared;
+            assert_eq!(
+                refused(keep_on_update(&stored, None, Some(&mut cleared))),
+                "D1001 is a global number: an update cannot change or clear it"
+            );
+        }
+        assert_eq!(
+            refused(keep_on_update(&stored, Some("fact"), None)),
+            "D1001 is a global number: a row holding one stays a decision"
+        );
+        keep_on_update(&stored, Some(DECISION), None).unwrap();
+    }
+
+    #[test]
+    fn an_update_of_a_legacy_or_ref_less_row_is_left_alone() {
+        let legacy = decision("mem_a", Some("p"), "D44");
+        let mut cleared = json!({ "tag": "[Stated]" });
+        keep_on_update(&legacy, Some("fact"), Some(&mut cleared)).unwrap();
+        assert_eq!(cleared, json!({ "tag": "[Stated]" }));
+    }
+
+    #[test]
+    fn a_numbered_decision_needs_a_known_tag_and_a_source() {
+        let ok = json!({ "tag": "agreed", "source": "card #1" });
+        assert!(check_tag_and_source(&ok).is_ok());
+        for (metadata, says) in [
+            (json!({ "source": "s" }), "got none"),
+            (json!({ "tag": "maybe", "source": "s" }), "got \"maybe\""),
+            (json!({ "tag": "stated" }), "needs metadata.source"),
+            (
+                json!({ "tag": "stated", "source": "  " }),
+                "needs metadata.source",
+            ),
+            (
+                json!({ "tag": "stated", "source": 7 }),
+                "needs metadata.source",
+            ),
+        ] {
+            assert!(
+                refused(check_tag_and_source(&metadata)).contains(says),
+                "{metadata}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbering_reads_the_pause_switch() {
+        let _env = env_lock();
+        let next = json!({ REF_KEY: NEXT });
+        for (value, says) in [
+            ("paused", "global numbering is paused; save without a ref"),
+            ("", "is neither \"on\" nor \"paused\""),
+            ("off", "is neither \"on\" nor \"paused\""),
+        ] {
+            crate::test_env::set_var(PAUSE_ENV, value);
+            assert!(
+                refused(request(DECISION, Some("p"), &next)).contains(says),
+                "{value}"
+            );
+            // A legacy number and no number still save.
+            assert!(request(DECISION, Some("p"), &json!({ REF_KEY: "D7" })).is_ok());
+        }
+        crate::test_env::set_var(PAUSE_ENV, " on ");
+        assert!(request(DECISION, Some("p"), &next).is_ok());
+        crate::test_env::remove_var(PAUSE_ENV);
+        assert!(request(DECISION, Some("p"), &next).is_ok());
     }
 
     #[test]

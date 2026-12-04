@@ -2361,3 +2361,200 @@ fn an_edited_statement_still_plans_as_changed_after_a_round_trip() {
     assert_eq!(plan.changed.len(), 1, "{}", render_import(&plan));
     assert_eq!(plan.changed[0].note, "decision text differs");
 }
+
+// -- global numbers (D205, D208 (2), (3), (7)) --------------------------------
+
+const GLOBAL: &str = "\
+| # | Decision | Why | Tag |
+|---|---|---|---|
+| D1001 | One log | Nano asked | [stated] |
+| D1002 | Never issued | Typed by hand | [stated] |
+| D10001 | Wide | Five digits | [default] |
+| D1003 | Supersedes D1004 | Replaced | [stated] |
+";
+
+#[test]
+fn a_global_number_imports_only_onto_the_row_already_holding_it() {
+    let memories = stored(vec![
+        decision(
+            "m-1001",
+            "mill",
+            "One log",
+            json!({"decision_ref": " D01001 ", "rationale": "Nano asked"}),
+        ),
+        decision(
+            "m-1003",
+            "mill",
+            "Supersedes D1004",
+            json!({"decision_ref": "D1003", "rationale": "Replaced", "tag": "stated"}),
+        ),
+        // Another project holding D1002 does not prove it for this one.
+        decision(
+            "m-other",
+            "tick",
+            "Never issued",
+            json!({"decision_ref": "D1002", "rationale": "Typed by hand"}),
+        ),
+    ]);
+    let plan = plan_import(&parse_log(GLOBAL), "mill", "DECISIONS.md", &memories);
+    assert_eq!(
+        buckets(&plan.fill),
+        [("D1001".into(), "same text; the store lacks metadata".into())]
+    );
+    assert_eq!(
+        buckets(&plan.conflicts),
+        [
+            (
+                "D1002".into(),
+                "global number not issued by the server".into()
+            ),
+            (
+                "D10001".into(),
+                "global number not issued by the server".into()
+            ),
+        ]
+    );
+    assert!(plan.new.is_empty() && plan.needs_rationale.is_empty());
+}
+
+#[test]
+fn a_link_to_a_global_number_held_in_another_project_is_not_applied() {
+    let memories = stored(vec![
+        decision(
+            "m-1003",
+            "mill",
+            "Supersedes D1004",
+            json!({"decision_ref": "D1003", "rationale": "Replaced", "tag": "stated"}),
+        ),
+        decision(
+            "m-1004",
+            "tick",
+            "Elsewhere",
+            json!({"decision_ref": "D1004", "rationale": "x"}),
+        ),
+    ]);
+    let plan = plan_import(&parse_log(GLOBAL), "mill", "DECISIONS.md", &memories);
+    assert!(plan.supersedes.is_empty());
+    assert_eq!(
+        buckets(&plan.ambiguous),
+        [(
+            "D1003".into(),
+            "D1004 is held in tick: a link across projects is not applied".into()
+        )]
+    );
+}
+
+#[test]
+fn a_repeated_global_ref_is_never_renamed_or_prefixed() {
+    let log = parse_log_with(
+        "| # | Decision | Why |\n|---|---|---|\n| D1001 | A | x |\n| D1001 | B | y |\n| D7 | C | z |\n| D7 | D | w |\n",
+        &RefOptions {
+            prefix: Some("gui-design".into()),
+            rename_duplicates: true,
+            ..RefOptions::default()
+        },
+    );
+    let refs: Vec<&str> = log
+        .entries
+        .iter()
+        .map(|e| e.decision_ref.as_str())
+        .collect();
+    assert_eq!(refs, ["D1001", "D1001", "gui-design D7", "gui-design D7b"]);
+    let plan = plan_import(&log, "mill", "d.md", &[]);
+    assert_eq!(
+        buckets(&plan.conflicts),
+        [
+            ("D1001".into(), "ref appears more than once".into()),
+            ("D1001".into(), "ref appears more than once".into()),
+        ]
+    );
+}
+
+#[test]
+fn normalize_never_proposes_a_global_ref_or_a_retype_around_one() {
+    let memories = stored(vec![
+        decision(
+            "m-id",
+            "mill",
+            "kept",
+            json!({"decision_id": "D1001", "rationale": "r"}),
+        ),
+        decision(
+            "m-held",
+            "mill",
+            "held",
+            json!({"decision_ref": "D1002", "rationale": "r"}),
+        ),
+        untyped(
+            "m-fact",
+            Some("mill"),
+            json!({"decision_ref": "D1003", "rationale": "r"}),
+        ),
+    ]);
+    let plan = plan_normalize(&memories, None);
+    let notes: Vec<(&str, &str)> = plan
+        .conflicts
+        .iter()
+        .map(|r| (r.id.as_str(), r.note.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("m-fact", "D1003: global number not issued by the server"),
+            ("m-id", "D1001: global number not issued by the server"),
+        ]
+    );
+    assert!(plan.add_ref.is_empty() && plan.retype.is_empty());
+}
+
+#[test]
+fn filling_a_global_row_is_a_numbered_write() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    for (id, project, reference) in [("m-a", "unregistered", "D1001"), ("m-b", "mill", "D1002")] {
+        let mut row = decision(
+            id,
+            project,
+            "One log",
+            json!({"decision_ref": reference, "rationale": "Nano asked"}),
+        );
+        row.created_at = "2026-12-03T00:00:00Z".into();
+        memories.insert(&row).unwrap();
+    }
+    remind_me_core::project::set(
+        &store,
+        &remind_me_core::project::SetInput {
+            project: "mill".into(),
+            claims: vec![
+                remind_me_core::project::ClaimValue::Stage(remind_me_core::project::Stage::Built),
+                remind_me_core::project::ClaimValue::Status(
+                    remind_me_core::project::Status::Active,
+                ),
+            ],
+            evidence: Vec::new(),
+            because: Some("mill is a project in this test".into()),
+            confirmed_by: "human".into(),
+            proposal: None,
+        },
+    )
+    .unwrap();
+    let log = |reference: &str| {
+        parse_log(&format!(
+            "| # | Decision | Why | Tag | Source |\n|---|---|---|---|---|\n| {reference} | One log | Nano asked | [Stated] | card #1673 |\n"
+        ))
+    };
+
+    let refused = apply_import(&store, &log("D1001"), "unregistered", "d.md").unwrap();
+    assert!(refused.filled.is_empty());
+    assert!(refused.failed[0]
+        .note
+        .contains("register unregistered first"));
+
+    let filled = apply_import(&store, &log("D1002"), "mill", "d.md").unwrap();
+    assert_eq!(filled.filled.len(), 1, "{:?}", filled.failed);
+    let row = memories.get_live("m-b").unwrap().unwrap();
+    assert_eq!(row.metadata["tag"], "stated");
+    assert_eq!(row.metadata["source"], "card #1673");
+    assert_eq!(row.metadata["decision_ref"], "D1002");
+}

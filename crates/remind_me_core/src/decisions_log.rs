@@ -94,7 +94,13 @@ fn order_key(memory: &Memory) -> (bool, Option<(u32, String)>, String, String, S
 /// The number and any suffix of a `D<n>` ref (`D93b` is `(93, "b")`);
 /// `None` for any other ref.
 pub(crate) fn ref_number(reference: &str) -> Option<(u32, String)> {
-    let rest = reference.strip_prefix('D')?;
+    prefixed_number('D', reference)
+}
+
+/// The number and any suffix of a `<prefix><n>` ref, as [`ref_number`]
+/// reads a `D<n>` one; `Q` reads question refs.
+pub(crate) fn prefixed_number(prefix: char, reference: &str) -> Option<(u32, String)> {
+    let rest = reference.strip_prefix(prefix)?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let number = rest[..digits].parse().ok()?;
     Some((number, rest[digits..].to_string()))

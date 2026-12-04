@@ -835,6 +835,9 @@ Usage: rusty-remind-me decisions normalize [--project <PROJECT>] [--fold <FROM=T
   that both number from D1). --generate-refs P gives a table with a Date
   column and no ref column the refs P-<date>-<n>. --rename-duplicates
   imports a repeated ref as <ref>b, <ref>c, ... instead of as a conflict.
+  A global ref (D1001 and up) is never proposed, prefixed or renamed: the
+  import only fills a stored decision already holding it, and reports any
+  other as \"global number not issued by the server\".
   Both run in the remind-me daemon, which must already be running; with
   no daemon they fail without reading or writing the store.";
 

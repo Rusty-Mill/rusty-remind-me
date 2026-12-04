@@ -2976,7 +2976,7 @@ fn handler_table(req_id: Value) -> Value {
                                 }
                             },
                             "project": { "type": "string", "maxLength": 200, "description": "The project this memory belongs to, e.g. a registered project name. Replaces the project detected from the writer's directory; blank is unset." },
-                            "metadata": { "type": "object", "description": "Free-form JSON stored with the memory; a decision requires a `rationale` string here, an action_item may hold due, owner and status. occurred_at: when the event happened, RFC 3339 or {from, to}. A decision's decision_ref \"next\" takes its project's next D-number; a D-number another decision in the project holds is refused." },
+                            "metadata": { "type": "object", "description": "Free-form JSON stored with the memory; a decision requires a `rationale` string here, an action_item may hold due, owner and status. occurred_at: when the event happened, RFC 3339 or {from, to}. A decision's decision_ref \"next\" takes the next global number (D1001 up, one sequence for every project; the project must be registered, tag stated/default/agreed and source set); only \"next\" issues a number of 1001 or above. A lower D-number another decision in the project holds is refused." },
                             "subject": { "type": "string", "description": "Subject of a subject-predicate-object fact. remind_me_add does not supersede a live triple with the same subject and predicate; name it in supersedes to do so." },
                             "predicate": { "type": "string", "description": "Predicate of the fact triple." },
                             "object": { "type": "string", "description": "Object of the fact triple." },
@@ -3726,7 +3726,7 @@ fn handler_table(req_id: Value) -> Value {
                 },
                 {
                     "name": "remind_me_reclassify",
-                    "description": "remind-me pipeline: apply memory_type classifications. Updates each memory's decay rate to match its new type.",
+                    "description": "remind-me pipeline: apply memory_type classifications. Updates each memory's decay rate to match its new type. A memory holding a global decision or question number (1001 up) keeps its type and is listed as refused.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

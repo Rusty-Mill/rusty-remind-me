@@ -131,6 +131,7 @@ impl PreparedAdd {
         input.metadata =
             crate::consolidation::keep_evidence(std::mem::take(&mut input.metadata), None);
         fields.validate(&input.metadata, None)?;
+        crate::decision_ref::guard(None, &input.metadata)?;
         crate::kinds::validate_occurred_at(&input.metadata)?;
         crate::project::refuse_reserved_predicate(input.predicate.as_deref())?;
         crate::topic::refuse_topic_entities(&input.entities)?;
@@ -437,7 +438,7 @@ fn write_update(
     // Replacing metadata keeps the system-owned evidence count (#354), so an
     // edit can neither clobber it nor reset it under an already boosted
     // `base_weight`.
-    let client_metadata = input
+    let mut client_metadata = input
         .metadata
         .clone()
         .map(|m| crate::consolidation::keep_evidence(m, Some(&stored.metadata)))
@@ -447,8 +448,18 @@ fn write_update(
         })
         .transpose()
         .map_err(StoreError::Invalid)?;
+    // An issued global ref and its row's kind survive every update (D207);
+    // no update gives a row one (D208 (2)); a numbered row is rechecked
+    // as a numbered add is (D209).
+    crate::decision_ref::keep_on_update(
+        stored,
+        fields.memory_type.as_deref(),
+        client_metadata.as_mut(),
+    )?;
     let metadata = client_metadata.as_ref().unwrap_or(&stored.metadata);
+    crate::decision_ref::guard(Some(&stored.metadata), metadata)?;
     fields.validate(metadata, stored.memory_type.as_deref())?;
+    let project = crate::decision_ref::recheck_on_update(store, stored, metadata, project)?;
     if client_metadata.is_some() || fields.memory_type.is_some() {
         let kind = fields
             .memory_type
@@ -808,6 +819,14 @@ pub fn reclassify_memories(store: &Store<'_>, input: &ReclassifyInput) -> Result
         // from the mute list silently, with no unmute in its history.
         if stored.category == crate::mute::CATEGORY
             && classification.memory_type != crate::mute::KIND.as_str()
+        {
+            refused.push(classification.memory_id.clone());
+            continue;
+        }
+        // A row holding a global number keeps its type (D207, D209), so
+        // the number stays in its log.
+        if crate::decision_ref::holds_global(&stored)
+            && stored.memory_type.as_deref() != Some(classification.memory_type.as_str())
         {
             refused.push(classification.memory_id.clone());
             continue;

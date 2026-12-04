@@ -511,6 +511,12 @@ pub trait MemoryStore {
     /// number it held stays taken (pack D193).
     fn ever_of_type(&self, memory_type: &str) -> Result<Vec<Memory>>;
 
+    /// Every memory ever kept whose metadata holds a string under `key`,
+    /// of any type, tombstones included, oldest first (ties by id). The
+    /// global decision and question numbers are read from it (D208 (1)),
+    /// so a retyped row still holds its number.
+    fn ever_holding(&self, key: &str) -> Result<Vec<Memory>>;
+
     /// Undeleted memories whose predicate starts with `prefix`, ignoring
     /// case, superseded ones included, oldest first (ties by id).
     fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>>;
@@ -818,6 +824,11 @@ impl<'c> Memories<'c> {
         MemoryStore::ever_of_type(&*self.backend.lock()?, memory_type)
     }
 
+    /// See [`MemoryStore::ever_holding`].
+    pub fn ever_holding(&self, key: &str) -> Result<Vec<Memory>> {
+        MemoryStore::ever_holding(&*self.backend.lock()?, key)
+    }
+
     /// See [`MemoryStore::with_predicate_prefix`].
     pub fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>> {
         MemoryStore::with_predicate_prefix(&*self.backend.lock()?, prefix)
@@ -1091,6 +1102,32 @@ pub mod conformance {
         assert_eq!(tombstone.metadata["decision_ref"], "D1");
     }
 
+    pub fn ever_holding_reads_every_type_and_tombstones<S: MemoryStore>(store: &mut S) {
+        let row = |id: &str, kind: &str, metadata: serde_json::Value| NewMemory {
+            memory_type: kind.to_string(),
+            metadata,
+            ..NewMemory::new(id, "x", NOW)
+        };
+        let key = serde_json::json!({ "decision_ref": "D1001" });
+        store.insert(&row("a", "decision", key.clone())).unwrap();
+        store.insert(&row("b", "fact", key)).unwrap();
+        store
+            .insert(&row(
+                "c",
+                "decision",
+                serde_json::json!({ "decision_ref": 7 }),
+            ))
+            .unwrap();
+        store
+            .insert(&row("d", "decision", serde_json::json!({ "other": "D1" })))
+            .unwrap();
+        assert!(store.delete_live("a", Some(NOW)).unwrap());
+
+        let ids = |found: Vec<Memory>| found.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.ever_holding("decision_ref").unwrap()), ["a", "b"]);
+        assert!(store.ever_holding("question_ref").unwrap().is_empty());
+    }
+
     /// `row` with every schema v32 column set to a value no default has.
     pub fn with_every_v32_column(row: NewMemory) -> NewMemory {
         let text = |s: &str| Some(s.to_string());
@@ -1279,6 +1316,10 @@ macro_rules! memory_conformance {
         #[test]
         fn ever_of_type_keeps_tombstones_and_live_of_type_does_not() {
             conformance::ever_of_type_keeps_tombstones_and_live_of_type_does_not(&mut $make);
+        }
+        #[test]
+        fn ever_holding_reads_every_type_and_tombstones() {
+            conformance::ever_holding_reads_every_type_and_tombstones(&mut $make);
         }
         #[test]
         fn quarantined_rows_are_named_and_left_out_of_listings() {
