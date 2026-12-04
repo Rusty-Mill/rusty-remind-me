@@ -96,6 +96,10 @@ pub fn rebuild(store_dir: &Path) -> Result<Reindexed> {
     let late = fill(store_dir, &mut index)?;
     report.rows = late.rows;
     report.indexed += late.indexed;
+    // The catch-up rereads every row still missing from the index, so its
+    // list is the final one: a body repaired meanwhile is gone from it, one
+    // damaged meanwhile is in it.
+    report.unreadable = late.unreadable;
     report.rebuilt = true;
     Ok(report)
 }
