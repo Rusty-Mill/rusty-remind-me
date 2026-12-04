@@ -24,6 +24,9 @@ its own go, because only the second one is hard to undo.
 
 ## S1: the store becomes primary (D211, D212, D213)
 
+**Build go given** (Nano, 2026-12-04, D218): build S1 as the four PRs below. The code default
+stays `shadow`; turning `primary` on on the host still needs its own go.
+
 **Setting.** `REMIND_ME_DIALOG_STORE=off|shadow|primary`. The code default becomes `shadow`, which
 is today's host behaviour (this is the card's "shadow default on"). `REMIND_ME_DIALOG_SHADOW` is
 still read (`0` = off, `1` = shadow); when both are set the new one wins and a warning is logged.
@@ -79,9 +82,12 @@ D80, #1616). No `capture_id` is written back to `memories` (D147, D168 (7)).
 getting every dialog. A store-only row from a failed `memories` write shows up again on the next
 recapture, as today.
 
-## S2: dialogs leave `memories` (waits on Q61)
+## S2: dialogs leave `memories` (Q61 answered: stubs, D219)
 
-Recommended (Q61 a): each `memories` dialog row becomes a body-less stub. It keeps id, metadata,
+**Q61 answered** (Nano, 2026-12-04, D219): body-less stubs, option a. Running the strip on the
+host still needs its own go.
+
+Chosen (Q61 a): each `memories` dialog row becomes a body-less stub. It keeps id, metadata,
 tags, `sensitive`, `capture_id` and links (`linked_summary`), its content is emptied,
 `metadata.dialog_store: true` is set, and its vectors are dropped. Vitality and vault health keep
 skipping it. This reads D76's "dialogs are not in memories" as "no dialog text in memories", and
@@ -113,7 +119,7 @@ S2 requires S1 in `primary` and a soak (proposed: a week of clean daily `dialogs
 | S1 on | parity probe | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), on a copy |
 | S2 run | `dialogs strip` | Zero refusals; `strip_digest` passed to `--apply` |
 
-## Build plan (after Nano's go on S1)
+## Build plan (Nano's go on S1 given, D218)
 
 1. Mode setting, store-first fail-closed capture, `store_only` in the checks. Tests: a store
    failure fails the capture and writes nothing; a crash between the writes leaves `store_only`
@@ -126,11 +132,11 @@ S2 requires S1 in `primary` and a soak (proposed: a week of clean daily `dialogs
 4. After-switch checks (D132, D133 source). Cutover idempotence: turning `primary` on twice, or
    back to `shadow` and on again, loses and duplicates nothing.
 
-S2 is one more PR (strip, restore-bodies, round-trip test on a fixture vault) once Q61 is answered.
+S2 is one more PR (strip, restore-bodies, round-trip test on a fixture vault) (Q61 answered, D219).
 
 ## Decisions this rests on
 
 D3, D13, D37, D73, D76, D77, D78, D80, D81, D82, D132, D133, D145, D147, D149, D168, D175, D202;
 new defaults D211 (mode setting, S1), D212 (derived FTS file, semantic ends in primary), D213
-(store-only rows hidden and reported). Open: Q61 (S2 shape, Nano), Q62 (DOMAIN.md still cites
+(store-only rows hidden and reported). Nano's answers: D218 (S1 build go), D219 (Q61, S2 stubs). Open: Q62 (DOMAIN.md still cites
 the old D13 delete carve-out; D80 wins).
