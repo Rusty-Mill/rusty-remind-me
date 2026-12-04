@@ -362,3 +362,27 @@ fn a_summary_filed_as_a_dialog_is_still_found_in_primary() {
     assert!(shadow.contains(&made.summary_id), "{shadow:?}");
     assert_eq!(primary, shadow);
 }
+
+#[test]
+fn an_indexed_summary_filed_as_a_dialog_never_takes_a_dialog_hit() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("indexed_summary");
+    // A backfill indexes every live dialog-category row, summaries included.
+    insert_dialog(
+        &db,
+        NewMemory {
+            metadata: serde_json::json!({"type": "summary"}),
+            ..dialog_row("mem_summary", &"egret ".repeat(20))
+        },
+    );
+    insert_dialog(
+        &db,
+        dialog_row("mem_talk", "user: an egret in the reeds today"),
+    );
+    let hits = in_mode("primary", || {
+        let store = db.store();
+        remind_me_core::dialog_index::ranked_hits(&store, "egret", 1, &|_| true).unwrap()
+    });
+    let ids: Vec<&str> = hits.iter().map(|(m, _)| m.id.as_str()).collect();
+    assert_eq!(ids, ["mem_talk"]);
+}
