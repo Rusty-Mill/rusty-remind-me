@@ -190,7 +190,7 @@ fn a_damaged_body_is_not_indexed_until_it_is_repaired() {
     bad[0] = if bad[0] == b'x' { b'y' } else { b'x' };
     std::fs::write(&path, &bad).unwrap();
     let report = catch_up(&store_dir(&dir)).unwrap();
-    assert_eq!(report.unreadable, [id.clone()]);
+    assert_eq!(report.unreadable, std::slice::from_ref(&id));
     std::fs::write(&path, &good).unwrap();
     let repaired = catch_up(&store_dir(&dir)).unwrap();
     assert_eq!(repaired.indexed, 1);
