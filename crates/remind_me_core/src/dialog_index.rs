@@ -171,7 +171,8 @@ pub fn ranks_dialogs(store: &Store<'_>) -> bool {
 /// The best `limit` dialogs for `query`, from the index of the dialog store
 /// beside `store`'s database, each as its live `memories` row with the index's
 /// bm25 (lower is better). `memories` decides visibility (D175): a hit with no
-/// live dialog row there, or one `admit` refuses, is left out, so a store-only
+/// live dialog row there, a summary half filed as a dialog (it stays a
+/// `memories` hit), or one `admit` refuses, is left out, so a store-only
 /// row is never shown (D213). No dialog store means no hits.
 ///
 /// # Errors
@@ -209,7 +210,7 @@ pub fn ranked_hits(
                 continue;
             };
             let visible = memory.superseded_by.is_none()
-                && crate::dialog::is_dialog(&memory)
+                && crate::dialog::is_store_dialog(&memory)
                 && admit(&memory);
             if visible {
                 hits.push((memory, hit.rank));
