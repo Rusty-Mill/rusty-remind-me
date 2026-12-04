@@ -216,3 +216,79 @@ fn a_missing_index_is_an_error_not_a_fallback() {
     let shadow = in_mode("shadow", || ids(&db, &input("kestrel", true, false)));
     assert!(!shadow.is_empty());
 }
+
+/// Insert a dialog row as given and record it in the dialog store and index.
+fn insert_dialog(db: &Database, row: NewMemory) {
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let id = row.id.clone();
+    memories.insert(&row).unwrap();
+    in_mode("shadow", || {
+        record_memory(&store, &memories.get_live(&id).unwrap().unwrap())
+    });
+}
+
+fn dialog_row(id: &str, body: &str) -> NewMemory {
+    NewMemory {
+        category: DIALOG_CATEGORY.into(),
+        capture_id: Some(format!("cap_{id}")),
+        ..NewMemory::new(id, body, "2026-12-01T00:00:00Z")
+    }
+}
+
+#[test]
+fn hidden_dialogs_ranked_first_never_crowd_out_a_visible_one() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("crowd");
+    for n in 0..12 {
+        insert_dialog(
+            &db,
+            NewMemory {
+                sensitive: true,
+                ..dialog_row(&format!("mem_hidden{n:02}"), "user: heron heron heron")
+            },
+        );
+    }
+    insert_dialog(
+        &db,
+        dialog_row(
+            "mem_seen",
+            "user: a heron by the long quiet river bank today",
+        ),
+    );
+    let mut one = input("heron", true, false);
+    one.limit = 1;
+    let found = in_mode("primary", || ids(&db, &one));
+    assert_eq!(found, BTreeSet::from(["mem_seen".to_string()]));
+}
+
+#[test]
+fn a_superseded_dialog_is_not_shown() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("superseded");
+    insert_dialog(
+        &db,
+        NewMemory {
+            superseded_by: Some("mem_newer".into()),
+            ..dialog_row("mem_old", "user: the plover")
+        },
+    );
+    let shadow = in_mode("shadow", || ids(&db, &input("plover", true, false)));
+    let primary = in_mode("primary", || ids(&db, &input("plover", true, false)));
+    assert!(!primary.contains("mem_old"), "{primary:?}");
+    assert_eq!(primary, shadow);
+}
+
+#[test]
+fn a_search_that_cannot_return_dialogs_needs_no_index() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db, _dialogs, fact) = vault("fact_only");
+    std::fs::remove_file(remind_me_core::dialog_index::index_file(
+        &dir.join("remind_me.db.dialogs"),
+    ))
+    .unwrap();
+    let mut facts = input("kestrel", true, false);
+    facts.category = Some("fact".into());
+    let found = in_mode("primary", || ids(&db, &facts));
+    assert_eq!(found, BTreeSet::from([fact]));
+}
