@@ -34,9 +34,14 @@ use serde_json::{Map, Value};
 /// The value of a log's ref key that asks the server for the next number.
 pub const NEXT: &str = "next";
 
-/// The first global number of each log (D205 (1)). Every legacy number is
-/// below it, so a reader tells the two apart by size alone.
-pub const GLOBAL_START: u32 = 1001;
+/// The first global decision number (D205 (1)). Every legacy number is
+/// below it, so a reader tells the two apart by size alone. Each log has
+/// its own, so one can be raised (to 10001) if a legacy log reaches it
+/// before cutover.
+pub const DECISION_START: u32 = 1001;
+
+/// The first global question number; see [`DECISION_START`].
+pub const QUESTION_START: u32 = 1001;
 
 /// The setting that pauses global numbering: unset or `on` numbers,
 /// `paused` refuses `next`; any other value refuses it too, naming the
@@ -61,6 +66,14 @@ impl Log {
         match self {
             Self::Decision => "decision_ref",
             Self::Question => "question_ref",
+        }
+    }
+
+    /// Its first global number.
+    pub fn start(self) -> u32 {
+        match self {
+            Self::Decision => DECISION_START,
+            Self::Question => QUESTION_START,
         }
     }
 
@@ -89,7 +102,7 @@ impl Log {
     /// Whether `reference` is a global number of this log.
     pub fn is_global(self, reference: &str) -> bool {
         self.parse(reference)
-            .is_some_and(|(n, _)| n >= GLOBAL_START)
+            .is_some_and(|(n, _)| n >= self.start())
     }
 
     /// The trimmed ref `metadata` holds in this log, if any.
@@ -163,7 +176,7 @@ pub(crate) fn request(
     let legacy = Log::Decision.stored(metadata).filter(|r| {
         Log::Decision
             .parse(r)
-            .is_some_and(|(n, _)| n < GLOBAL_START)
+            .is_some_and(|(n, _)| n < Log::Decision.start())
     });
     match legacy {
         Some(reference) if memory_type == DECISION => Ok(RefRequest::Claim(reference.to_string())),
@@ -335,7 +348,7 @@ pub(crate) fn recheck_on_update(
 
 /// Next number of `log` against `holding` (every row ever holding one of
 /// its refs): one past the highest held, and never below
-/// [`GLOBAL_START`]. Written into `row`'s metadata.
+/// the log's [`Log::start`]. Written into `row`'s metadata.
 pub(crate) fn assign_next(log: Log, holding: &[Memory], row: &mut NewMemory) -> Result<()> {
     let highest = holding
         .iter()
@@ -343,7 +356,7 @@ pub(crate) fn assign_next(log: Log, holding: &[Memory], row: &mut NewMemory) -> 
         .map(|(n, _)| n)
         .max()
         .unwrap_or(0)
-        .max(GLOBAL_START - 1);
+        .max(log.start() - 1);
     let next = highest.checked_add(1).ok_or_else(|| {
         StoreError::Invalid(format!(
             "no {p}-number is left after {p}{highest}; save without a ref",

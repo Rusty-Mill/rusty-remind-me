@@ -20,7 +20,7 @@ numbers, held in remind-me (D206). Questions have the same problem.
 1. **One sequence per log, assigned only by the server.** A decision
    saved with `metadata.decision_ref: "next"` gets the next global number,
    and a question saved with `metadata.question_ref: "next"` gets the next
-   `Q` number. Both start at 1001 (`GLOBAL_START`), above every legacy
+   `Q` number. Both start at 1001 (`DECISION_START`, `QUESTION_START`, one per log), above every legacy
    number (D443 and Q113 today), so size alone tells them apart.
    `next = max(1000, highest number held by any row of any type, project or
    state, tombstones included) + 1`, read and written in the add's

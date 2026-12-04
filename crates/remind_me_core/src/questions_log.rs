@@ -148,7 +148,7 @@ fn answers(decision: &Memory, question: &Memory) -> bool {
         .flatten()
         .filter_map(serde_json::Value::as_str);
     let own = decision.project.as_deref().unwrap_or_default();
-    let global = held.0 >= crate::decision_ref::GLOBAL_START;
+    let global = held.0 >= Log::Question.start();
     entries.into_iter().any(|entry| {
         let entry = entry.trim();
         let (named, reference) = match entry.rsplit_once(char::is_whitespace) {
