@@ -153,6 +153,39 @@ fn a_dated_window_lists_newest_first_whatever_the_confidence() {
     done(root);
 }
 
+/// The contract for mixed UTC offsets: a dated window is in exact time order;
+/// the unbounded list keeps the `memories` list order, exactly as
+/// `GET /api/memories` pages it.
+#[test]
+fn mixed_offsets_are_exact_in_a_window_and_match_memories_unbounded() {
+    let (server, root) = seeded("dialogs-mixed-offsets", |store| {
+        // Instants: a 08:00Z, b 09:00Z, c 10:00Z; stored text sorts b, a, c.
+        dialog_row(store, "a", "a", "2026-11-15T10:00:00+02:00", |_| {});
+        dialog_row(store, "b", "b", "2026-11-15T09:00:00+00:00", |_| {});
+        dialog_row(store, "c", "c", "2026-11-15T11:00:00+01:00", |_| {});
+    });
+    let ids = |path: &str, key: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        for offset in [0, 2] {
+            let body = authed_get(&server, &format!("{path}&limit=2&offset={offset}")).json();
+            for item in body[key].as_array().unwrap() {
+                out.push(item["id"].as_str().unwrap().to_string());
+            }
+        }
+        out
+    };
+    let dated = ids("/api/dialogs?since=2026-11-01T00:00:00Z", "items");
+    assert_eq!(dated, ["c", "b", "a"], "exact across the page boundary");
+    let unbounded = ids("/api/dialogs?x=1", "items");
+    let memories = ids("/api/memories?category=dialog", "memories");
+    assert_eq!(
+        unbounded, memories,
+        "the unbounded list pages as /api/memories does"
+    );
+    assert_eq!(unbounded.len(), 3);
+    done(root);
+}
+
 #[test]
 fn an_empty_range_lists_nothing() {
     let (server, root) = seeded("dialogs-empty-range", |store| {

@@ -458,7 +458,9 @@ fn include_sensitive(req: &Request) -> bool {
         .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
 }
 
-/// `core::dialog_browse::list`: dialog rows newest first, a page at a time,
+/// `core::dialog_browse::list`: dialog rows latest first, a page at a time
+/// (exact time order within a window; see that function for the unbounded
+/// order),
 /// optionally in a `since`/`until` window parsed as search parses it. A bad
 /// bound, or a dated listing the dialog store cannot answer, is a 400.
 pub fn api_dialogs(

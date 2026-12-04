@@ -288,7 +288,9 @@ function DialogsView({store:d}) {
       )
     ),
     React.createElement("div",{style:{fontSize:12,color:theme.textMuted,fontFamily:mono,marginBottom:12}},
-      "Newest first"+(d.page.total!=null?" · "+d.page.total+" dialogs":"")+". Open one to read it whole."),
+      // The unfiltered list keeps the store's stored-timestamp order; only a
+      // date range is sorted by exact time (see dialog_browse::list).
+      ((d.since||d.until) ? "Newest first" : "Latest first by stored timestamp; set a date range for exact time order")+(d.page.total!=null?" · "+d.page.total+" dialogs":"")+". Open one to read it whole."),
     d.error && banner(d.error),
     React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:8}},
       items.map(it=>React.createElement("button",{key:it.id,onClick:()=>it.capture_id&&d.open(it.capture_id),disabled:!it.capture_id,title:it.capture_id?"Read this dialog":"This row has no capture id",

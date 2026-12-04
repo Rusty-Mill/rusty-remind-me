@@ -3,7 +3,7 @@
 //! Two reads, both on `memories`, which stays the record and the authority
 //! on visibility in the D82 shadow phase:
 //!
-//! - [`list`]: dialog rows newest first. A bounded `since`/`until` window goes
+//! - [`list`]: dialog rows, latest first. A bounded `since`/`until` window goes
 //!   through the search's dated listing, which the dialog store bounds
 //!   (#1650, D172, D175); an unbounded one is the ordinary `memories` list.
 //!   Items carry a short preview, never the body.
@@ -107,7 +107,15 @@ pub fn window(since: Option<&str>, until: Option<&str>) -> std::result::Result<T
     TimeWindow::resolve(&raw, chrono::Utc::now())
 }
 
-/// Dialog rows newest first, a page at a time.
+/// Dialog rows, latest first, a page at a time.
+///
+/// The order differs by path, and that is the contract. A dated window is
+/// in true time order: the window is sorted by `created_at` as instants
+/// before paging. The unbounded list is the `memories` list order, the same
+/// as `GET /api/memories`: `created_at` compared as stored text, which is
+/// time order for rows stored in one offset but can misplace rows stored in
+/// different offsets (imported timestamps). Sorting it by instant would read
+/// every dialog row per page; a date window gives exact order instead.
 ///
 /// # Errors
 ///
@@ -123,6 +131,7 @@ pub fn list(store: &Store<'_>, ask: &ListAsk) -> Result<DialogPage> {
     list_window(store, ask, limit)
 }
 
+/// The `memories` list, in its stored-text `created_at` order (see [`list`]).
 fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
     let page = list_memories(
         store,
