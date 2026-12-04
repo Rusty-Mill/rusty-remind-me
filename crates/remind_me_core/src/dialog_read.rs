@@ -14,8 +14,9 @@ use crate::db::{Result, Store, StoreError};
 use crate::dialog_shadow::Mode;
 use crate::models::Memory;
 
-/// Put the dialog store's body into `memory` when it is a dialog row and the
-/// mode is primary. Rows of any other category are left as they are.
+/// Put the dialog store's body into `memory` when its text lives in the store
+/// ([`crate::dialog::is_store_dialog`]) and the mode is primary. Other rows,
+/// a summary half filed as a dialog included, are left as they are.
 ///
 /// # Errors
 ///
@@ -23,7 +24,7 @@ use crate::models::Memory;
 /// store does not hold is never read from `memories` instead);
 /// [`StoreError::Engine`] when its blob is missing or does not match.
 pub fn body_from_store(store: &Store<'_>, memory: &mut Memory) -> Result<()> {
-    if crate::dialog_shadow::mode() != Mode::Primary || !crate::dialog::is_dialog(memory) {
+    if crate::dialog_shadow::mode() != Mode::Primary || !crate::dialog::is_store_dialog(memory) {
         return Ok(());
     }
     let Some(dir) = store.path().and_then(dir_beside) else {

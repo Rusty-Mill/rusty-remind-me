@@ -166,3 +166,24 @@ fn switching_modes_back_and_forth_loses_and_duplicates_nothing() {
         assert_eq!(report.not_migrated, 0, "{mode}");
     }
 }
+
+#[test]
+fn primary_reads_a_summary_filed_as_a_dialog_from_memories() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("summary_dialog");
+    let made = in_mode("primary", || {
+        auto_capture(
+            &db.store(),
+            &AutoCaptureInput {
+                category: DIALOG_CATEGORY.into(),
+                ..input("bitterns")
+            },
+        )
+        .unwrap()
+    });
+    let capture = in_mode("primary", || get_capture(&db.store(), &made.capture_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(capture.dialog.unwrap().id, made.dialog_id);
+    assert_eq!(capture.summary.unwrap().id, made.summary_id);
+}
