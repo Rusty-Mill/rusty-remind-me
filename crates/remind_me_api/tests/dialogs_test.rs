@@ -115,11 +115,41 @@ fn a_window_bounds_the_list_and_until_is_exclusive() {
         .map(|i| i["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["d-nov"], "until is exclusive: {nov}");
-    assert!(nov["total"].is_null());
+    assert_eq!(nov["total"], 1);
 
     let from_dec = authed_get(&server, "/api/dialogs?since=2026-12-01T00:00:00Z").json();
     assert_eq!(from_dec["items"][0]["id"], "d-dec", "since is inclusive");
     assert_eq!(from_dec["items"].as_array().unwrap().len(), 1);
+    done(root);
+}
+
+/// Search ranks a dated listing by confidence and trust; browsing is by time.
+#[test]
+fn a_dated_window_lists_newest_first_whatever_the_confidence() {
+    let (server, root) = seeded("dialogs-window-order", |store| {
+        dialog_row(store, "old", "older", "2026-11-10T00:00:00+00:00", |_| {});
+        dialog_row(store, "new", "newer", "2026-11-20T00:00:00+00:00", |r| {
+            r.confidence = 0.1
+        });
+        dialog_row(store, "mid", "middle", "2026-11-15T00:00:00+01:00", |_| {});
+    });
+    let body = authed_get(&server, "/api/dialogs?since=2026-11-01T00:00:00Z&limit=2").json();
+    let ids: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["new", "mid"], "{body}");
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["has_more"], true);
+    let rest = authed_get(
+        &server,
+        "/api/dialogs?since=2026-11-01T00:00:00Z&limit=2&offset=2",
+    )
+    .json();
+    assert_eq!(rest["items"][0]["id"], "old");
+    assert_eq!(rest["has_more"], false);
     done(root);
 }
 

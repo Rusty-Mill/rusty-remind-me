@@ -55,9 +55,8 @@ pub struct DialogPage {
     pub offset: usize,
     pub limit: usize,
     pub has_more: bool,
-    /// Rows in the whole listing; `None` for a dated window, which the
-    /// search answers without a count.
-    pub total: Option<usize>,
+    /// Rows in the whole listing.
+    pub total: usize,
 }
 
 /// One dialog row of a capture, whole.
@@ -143,37 +142,44 @@ fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage
         items: page.memories.iter().map(item).collect(),
         offset: page.offset,
         limit: page.limit,
-        total: Some(page.total),
+        total: page.total,
     })
 }
 
-/// The search lists a window with no offset, so ask it for one row past the
-/// page and cut here: the extra row says whether more follow.
+/// The dated listing, through search so the dialog store bounds the window
+/// and every `memories` visibility filter applies. Search orders its result
+/// by validity and writer trust, not time, so take the whole window and sort
+/// it newest first here before paging. The search already holds the whole
+/// window in memory, so this costs no more than it does.
 fn list_window(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
     let input = MemorySearchInput {
         query: String::new(),
         category: Some(DIALOG_CATEGORY.to_string()),
-        limit: ask.offset + limit + 1,
+        limit: usize::MAX,
         token_budget: 0,
         include_sensitive: ask.include_sensitive,
         window: ask.window,
         ..Default::default()
     };
     let hits = search_memories_deadlined(store, &input, None, Deadline::from_env())?.results;
-    let mut rows: Vec<Memory> = hits
-        .into_iter()
-        .skip(ask.offset)
-        .map(|r| r.memory)
-        .collect();
-    let has_more = rows.len() > limit;
-    rows.truncate(limit);
+    let mut rows: Vec<Memory> = hits.into_iter().map(|r| r.memory).collect();
+    rows.sort_by(newest_first);
+    let total = rows.len();
+    let items: Vec<DialogItem> = rows.iter().skip(ask.offset).take(limit).map(item).collect();
     Ok(DialogPage {
-        items: rows.iter().map(item).collect(),
+        has_more: total > ask.offset + items.len(),
+        items,
         offset: ask.offset,
         limit,
-        has_more,
-        total: None,
+        total,
     })
+}
+
+/// Newest `created_at` first, compared as instants so mixed offsets order
+/// correctly; ties (or unparsable stamps, last) fall back to id, descending.
+fn newest_first(a: &Memory, b: &Memory) -> std::cmp::Ordering {
+    let at = |m: &Memory| crate::time_window::parse_rfc3339(&m.created_at);
+    at(b).cmp(&at(a)).then_with(|| b.id.cmp(&a.id))
 }
 
 /// A capture's dialog, whole, or `None` when nothing shows for it.
