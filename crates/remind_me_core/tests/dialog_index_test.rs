@@ -1,0 +1,173 @@
+//! The dialog keyword index (#1655, D212): filled after each append, caught up
+//! from the store, rebuilt on request; derived, so the store is never written.
+
+#[path = "../src/test_env.rs"]
+mod test_env;
+
+use remind_me_core::capture::auto_capture;
+use remind_me_core::db::sqlite::SqliteDialogIndex;
+use remind_me_core::dialog_index::{catch_up, index_file, rebuild, reindex, start_for};
+use remind_me_core::dialog_shadow::{ENV, MODE_ENV};
+use remind_me_core::{AutoCaptureInput, Database};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The mode settings are process-global.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn input(text: &str) -> AutoCaptureInput {
+    AutoCaptureInput {
+        conversation: format!("user: {text}\nassistant: noted"),
+        summary: format!("About {text}."),
+        title: String::new(),
+        tags: vec![],
+        category: "conversation".into(),
+        metadata: serde_json::json!({}),
+        project: None,
+    }
+}
+
+fn fresh(name: &str) -> (PathBuf, Database) {
+    let dir = std::env::temp_dir().join(format!("rrm_index_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("remind_me.db")).unwrap();
+    (dir, db)
+}
+
+fn store_dir(dir: &Path) -> PathBuf {
+    dir.join("remind_me.db.dialogs")
+}
+
+fn in_mode(mode: &str, f: impl FnOnce()) {
+    test_env::remove_var(ENV);
+    test_env::set_var(MODE_ENV, mode);
+    f();
+    test_env::remove_var(MODE_ENV);
+}
+
+fn found(dir: &Path, word: &str) -> Vec<String> {
+    SqliteDialogIndex::open(&index_file(&store_dir(dir)))
+        .unwrap()
+        .search(word, 10)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.id)
+        .collect()
+}
+
+/// The dialog store's own files, by name and bytes.
+fn store_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<_> = std::fs::read_dir(store_dir(dir))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy() == "dialogs.sqlite3")
+        .map(|p| (p.display().to_string(), std::fs::read(&p).unwrap()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_append_is_indexed_in_shadow_and_primary() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for mode in ["shadow", "primary"] {
+        let (dir, db) = fresh(mode);
+        let mut made = None;
+        in_mode(mode, || {
+            made = Some(auto_capture(&db.store(), &input("zebrafish")).unwrap())
+        });
+        assert_eq!(
+            found(&dir, "zebrafish"),
+            [made.unwrap().dialog_id],
+            "{mode}"
+        );
+        assert!(
+            found(&dir, "About").is_empty(),
+            "the summary is not a dialog"
+        );
+    }
+}
+
+#[test]
+fn off_indexes_nothing_and_starts_no_catch_up() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("off");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("first")).unwrap();
+    });
+    std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
+    in_mode("off", || assert!(start_for(&db.store()).is_none()));
+    assert!(!index_file(&store_dir(&dir)).exists());
+}
+
+#[test]
+fn catch_up_indexes_what_the_index_lacks_and_leaves_the_store_alone() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("catch_up");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("alpha")).unwrap();
+        auto_capture(&db.store(), &input("beta")).unwrap();
+    });
+    // An index lost meanwhile: the store still holds both.
+    std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
+    let before = store_files(&dir);
+    let first = catch_up(&store_dir(&dir)).unwrap();
+    assert_eq!((first.rows, first.indexed, first.already), (2, 2, 0));
+    let again = catch_up(&store_dir(&dir)).unwrap();
+    assert_eq!((again.indexed, again.already), (0, 2), "idempotent");
+    assert_eq!(found(&dir, "beta").len(), 1);
+    assert_eq!(store_files(&dir), before, "the store is only read");
+}
+
+#[test]
+fn the_catch_up_on_open_fills_a_missing_index() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("on_open");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("gamma")).unwrap();
+    });
+    std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
+    in_mode("shadow", || start_for(&db.store()).unwrap().join().unwrap());
+    assert_eq!(found(&dir, "gamma").len(), 1);
+}
+
+#[test]
+fn a_full_rebuild_replaces_a_damaged_index_with_the_same_rows() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("rebuild");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("delta")).unwrap();
+        auto_capture(&db.store(), &input("epsilon")).unwrap();
+    });
+    let live = index_file(&store_dir(&dir));
+    std::fs::write(&live, b"not an index").unwrap();
+    let report = rebuild(&store_dir(&dir)).unwrap();
+    assert!(report.rebuilt);
+    assert_eq!((report.rows, report.indexed), (2, 2));
+    assert_eq!(found(&dir, "epsilon").len(), 1);
+    assert!(!live.with_extension("sqlite3.partial").exists());
+}
+
+#[test]
+fn a_missing_body_is_reported_not_indexed() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("unreadable");
+    let mut made = None;
+    in_mode("shadow", || {
+        made = Some(auto_capture(&db.store(), &input("zeta")).unwrap())
+    });
+    std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
+    std::fs::remove_dir_all(store_dir(&dir).join("blobs")).unwrap();
+    let report = catch_up(&store_dir(&dir)).unwrap();
+    assert_eq!(report.unreadable, [made.unwrap().dialog_id]);
+    assert_eq!(report.indexed, 0);
+}
+
+#[test]
+fn no_dialog_store_is_none() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("none");
+    assert_eq!(reindex(&db.store(), true).unwrap(), None);
+    assert!(!store_dir(&dir).exists());
+}

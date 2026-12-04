@@ -1296,6 +1296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // One read-only pass over the dialog store, if there is one (D132);
         // detached, since it never writes and must not hold up the server.
         let _dialog_check = remind_me_core::dialog_reconcile::start_for(&db.store());
+        let _dialog_index = remind_me_core::dialog_index::start_for(&db.store());
         let server = McpServer::new(db);
         let result = server.run_stdio_loop();
         // All joined before the database goes out of scope, so an in-flight
@@ -1945,6 +1946,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&report)?);
                         report.findings()
                     }
+                    DialogsVerb::Reindex { full } => {
+                        let report: Option<remind_me_core::dialog_index::Reindexed> =
+                            daemon_plan(&mut store, Op::DialogsReindex { full })?;
+                        let Some(report) = report else {
+                            println!("no dialog store beside {}", db_path.display());
+                            return Ok(());
+                        };
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                        report.unreadable.len()
+                    }
                     DialogsVerb::Status => {
                         let status: Option<DialogStatus> =
                             daemon_plan(&mut store, Op::DialogsStatus)?;
@@ -2055,6 +2066,7 @@ fn parse_artifacts_args(args: &[String]) -> Result<(PathBuf, bool), String> {
 
 const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
                              dialogs status | \
+                             dialogs reindex [--full] | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
                              dialogs backfill [--export-dir DIR] \
                              [--apply --append-digest HEX] | \
@@ -2095,6 +2107,8 @@ fn run_dialog_package(
 enum DialogsVerb {
     /// `check [--full]`: `full` re-hashes every blob.
     Check { full: bool },
+    /// `reindex [--full]`: catch up the dialog keyword index; `full` rebuilds it.
+    Reindex { full: bool },
     /// `backfill [--export-dir DIR]`: the dry run. `export_dir` holds
     /// original chat exports for files with no archive.
     Backfill { export_dir: Option<PathBuf> },
@@ -2129,6 +2143,8 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
         ("check", []) => Ok(DialogsVerb::Check { full: false }),
         ("check", [full]) if full == "--full" => Ok(DialogsVerb::Check { full: true }),
         ("status", []) => Ok(DialogsVerb::Status),
+        ("reindex", []) => Ok(DialogsVerb::Reindex { full: false }),
+        ("reindex", [full]) if full == "--full" => Ok(DialogsVerb::Reindex { full: true }),
         ("rebuild-check", _) => parse_rebuild_flags(rest).ok_or_else(usage),
         ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
         ("package-verify", [package]) if !package.starts_with("--") => {
@@ -2311,6 +2327,17 @@ mod tests {
         assert!(parse_dialogs_args(&args(&[])).is_err());
         assert!(parse_dialogs_args(&args(&["check", "--fast"])).is_err());
         assert!(parse_dialogs_args(&args(&["repair"])).is_err());
+    }
+
+    #[test]
+    fn dialogs_reindex_takes_an_optional_full_flag() {
+        let reindex = |full| Ok(DialogsVerb::Reindex { full });
+        assert_eq!(parse_dialogs_args(&args(&["reindex"])), reindex(false));
+        assert_eq!(
+            parse_dialogs_args(&args(&["reindex", "--full"])),
+            reindex(true)
+        );
+        assert!(parse_dialogs_args(&args(&["reindex", "--all"])).is_err());
     }
 
     #[test]

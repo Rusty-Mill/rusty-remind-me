@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — Dialog keyword index (Mill Board #1655, D212)
+
+### Added
+- `dialog_index`: a contentless FTS5 keyword index over dialog bodies in a derived file, `<database file name>.dialogs/dialogs-fts.sqlite3`. The dialog store's own file and schema are unchanged (D3); the index only reads the store and can be deleted and rebuilt at any time.
+- Filled after each append to the store (shadow and primary); a failed index write is logged and counted, never fails the capture. Caught up from the store once per node open on a background thread (not in `off`).
+- `rusty-remind-me dialogs reindex [--full]` (daemon op `DialogsReindex`): catches up, or with `--full` builds a new file beside the live one and moves it into place. Prints `{rows, indexed, already, unreadable, rebuilt}`; exits non-zero when a body blob is missing or not UTF-8 (`dialogs check` reports the blob itself).
+
+### Not in this change
+- Search does not use the index yet; that is the next PR of #1655.
+
+### Tests
+- `tests/dialog_index_test.rs`: indexed on append in shadow and primary, summaries left out; off indexes nothing; catch-up is idempotent and leaves the store's file byte-identical; catch-up on open fills a missing index; a full rebuild replaces a damaged file; a missing body is reported; no store is `None`.
+- Unit: index once per id, any-word match, punctuation-only and zero-limit queries, bm25 order; CLI parsing of `reindex`.
+
 ## 2026-12-04 — Dialog store mode: shadow by default, primary on request (Mill Board #1655, D211, D213, D218)
 
 ### Changed

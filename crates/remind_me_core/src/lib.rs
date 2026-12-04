@@ -40,6 +40,7 @@ pub mod dialog_backfill;
 pub mod dialog_backup;
 pub mod dialog_drill;
 pub mod dialog_exports;
+pub mod dialog_index;
 pub mod dialog_listing;
 pub mod dialog_rebuild;
 pub mod dialog_reconcile;

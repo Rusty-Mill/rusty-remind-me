@@ -11,6 +11,7 @@
 mod archives;
 mod artifacts;
 mod curation;
+mod dialog_index;
 mod dialogs;
 mod entities;
 mod feedback;
@@ -37,6 +38,7 @@ use std::path::Path;
 #[cfg(all(test, unix))]
 pub(crate) use artifacts::OLDER_TABLE as OLDER_ARTIFACTS_TABLE;
 pub use artifacts::{SqliteArtifacts, FILE as ARTIFACTS_FILE};
+pub use dialog_index::{IndexHit, SqliteDialogIndex, FILE as DIALOG_INDEX_FILE};
 pub use dialogs::{SqliteDialogs, FILE as DIALOGS_FILE};
 
 /// The DDL of every group, run on open. `IF NOT EXISTS` throughout, so a
