@@ -132,6 +132,10 @@ S2 requires S1 in `primary` and a soak (proposed: a week of clean daily `dialogs
 4. After-switch checks (D132, D133 source). Cutover idempotence: turning `primary` on twice, or
    back to `shadow` and on again, loses and duplicates nothing.
 
+Built as stacked PRs #478 (1), #479 (2), #480 (search, part of 3), #481 (capture reads and the
+after-switch capture check, rest of 3 and 4). Not yet built: the D133 rebuild-check source in
+`primary`, a follow-up before cutover.
+
 S2 is one more PR (strip, restore-bodies, round-trip test on a fixture vault) (Q61 answered, D219).
 
 ## Decisions this rests on
