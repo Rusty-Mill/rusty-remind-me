@@ -185,6 +185,52 @@ fn a_store_row_with_no_memories_row_is_store_only_in_primary() {
 }
 
 #[test]
+fn a_retried_capture_covers_the_orphan_its_crash_left() {
+    use remind_me_core::blobs::BlobStore;
+    use remind_me_core::db::dialogs::{DialogLog, NewDialog};
+    use remind_me_core::dialog_reconcile::{check, Depth};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("covered");
+    let store_dir = dir.join("remind_me.db.dialogs");
+    let conversation = input().conversation;
+    // The crashed first try: its store row has no memories row, and is old.
+    let mut log = DialogLog::new(
+        SqliteDialogs::open(&store_dir).unwrap(),
+        BlobStore::new(store_dir.join("blobs")),
+    );
+    log.record(&NewDialog {
+        id: "mem_crashed",
+        capture_id: "cap_crashed",
+        session_id: None,
+        project: None,
+        created_at: "2026-01-01T00:00:00Z",
+        body: &conversation,
+    })
+    .unwrap();
+    drop(log);
+    let before = with_settings(Some("primary"), None, || check(&db.store(), Depth::Quick))
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.store_only_stale, ["mem_crashed"]);
+    // The retry mints new ids and writes the same text again.
+    let retry = with_settings(Some("primary"), None, || {
+        auto_capture(&db.store(), &input())
+    })
+    .unwrap();
+    assert_ne!(retry.dialog_id, "mem_crashed");
+    let after = with_settings(Some("primary"), None, || check(&db.store(), Depth::Quick))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.store_only,
+        ["mem_crashed"],
+        "never adopted or deleted"
+    );
+    assert_eq!(after.store_only_covered, ["mem_crashed"]);
+    assert_eq!(after.findings(), 0, "{after:?}");
+}
+
+#[test]
 fn on_appends_the_dialog_keyed_by_its_memory_id() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     test_env::set_var(ENV, "1");
