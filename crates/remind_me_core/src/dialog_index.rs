@@ -181,7 +181,7 @@ pub fn ranked_hits(
     limit: usize,
     admit: &dyn Fn(&crate::models::Memory) -> bool,
 ) -> Result<Vec<(crate::models::Memory, f64)>> {
-    let Some(dir) = store_dir(store) else {
+    let Some(dir) = store_dir(store).filter(|_| limit > 0) else {
         return Ok(Vec::new());
     };
     let file = index_file(&dir);
@@ -191,22 +191,34 @@ pub fn ranked_hits(
             file.display()
         )));
     }
-    // Room for hits `memories` hides, without reading the whole index.
-    let candidates = SqliteDialogIndex::open(&file)?.search(query, limit.saturating_mul(4))?;
+    let index = SqliteDialogIndex::open(&file)?;
     let memories = crate::db::memories::Memories::new(store);
-    let mut hits = Vec::with_capacity(limit);
-    for hit in candidates {
-        let Some(memory) = memories.get_live(&hit.id)? else {
-            continue;
-        };
-        if crate::dialog::is_dialog(&memory) && admit(&memory) {
-            hits.push((memory, hit.rank));
+    // Room for hits `memories` hides; widened until `limit` are admitted or
+    // the matches run out, so hidden rows never crowd out visible ones.
+    let mut fetch = limit.saturating_mul(4).max(1);
+    loop {
+        let candidates = index.search(query, fetch)?;
+        let exhausted = candidates.len() < fetch;
+        let mut hits = Vec::with_capacity(limit);
+        for hit in candidates {
+            let Some(memory) = memories.get_live(&hit.id)? else {
+                continue;
+            };
+            let visible = memory.superseded_by.is_none()
+                && crate::dialog::is_dialog(&memory)
+                && admit(&memory);
+            if visible {
+                hits.push((memory, hit.rank));
+            }
+            if hits.len() == limit {
+                return Ok(hits);
+            }
         }
-        if hits.len() == limit {
-            break;
+        if exhausted || fetch == usize::MAX {
+            return Ok(hits);
         }
+        fetch = fetch.saturating_mul(4);
     }
-    Ok(hits)
 }
 
 /// The dialog store directory beside `store`'s database, if its file exists.

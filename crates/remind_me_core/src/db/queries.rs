@@ -1113,7 +1113,12 @@ fn search_ranked(
     // the dialog store's keyword index, not from `memories` (D81, D212):
     // `memories` still decides what is visible, and semantic search over
     // dialogs stops.
-    let store_dialogs = !filter.exclude_raw && crate::dialog_index::ranks_dialogs(store);
+    let category_admits_dialogs = filter
+        .category
+        .as_deref()
+        .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
+    let store_dialogs =
+        !filter.exclude_raw && category_admits_dialogs && crate::dialog_index::ranks_dialogs(store);
     let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_dialog(m));
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
     let mut keyword_hits =
