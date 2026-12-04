@@ -337,3 +337,28 @@ fn dialogs_compete_by_rank_not_by_the_other_index_bm25() {
         "a dialog makes the cut: {found:?}"
     );
 }
+
+#[test]
+fn a_summary_filed_as_a_dialog_is_still_found_in_primary() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("summary_dialog");
+    let made = in_mode("shadow", || {
+        auto_capture(
+            &db.store(),
+            &AutoCaptureInput {
+                conversation: "user: hi\nassistant: hello".into(),
+                summary: "The bittern booms at dusk.".into(),
+                title: String::new(),
+                tags: vec![],
+                category: DIALOG_CATEGORY.into(),
+                metadata: serde_json::json!({}),
+                project: None,
+            },
+        )
+        .unwrap()
+    });
+    let shadow = in_mode("shadow", || ids(&db, &input("bittern", true, false)));
+    let primary = in_mode("primary", || ids(&db, &input("bittern", true, false)));
+    assert!(shadow.contains(&made.summary_id), "{shadow:?}");
+    assert_eq!(primary, shadow);
+}
