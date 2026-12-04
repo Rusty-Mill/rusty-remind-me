@@ -39,6 +39,7 @@ pub mod dialog;
 pub mod dialog_apply;
 pub mod dialog_backfill;
 pub mod dialog_backup;
+pub mod dialog_browse;
 pub mod dialog_drill;
 pub mod dialog_exports;
 pub mod dialog_listing;
