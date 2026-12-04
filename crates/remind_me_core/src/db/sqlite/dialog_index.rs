@@ -61,7 +61,8 @@ impl SqliteDialogIndex {
     ///
     /// [`StoreError::Engine`] if the write fails; nothing is half-written.
     pub fn add(&mut self, id: &str, body: &str) -> Result<bool> {
-        let tx = self.conn.transaction().map_err(sqlite_error)?;
+        // A savepoint, so an add inside [`Self::replace_all`] joins its transaction.
+        let tx = self.conn.savepoint().map_err(sqlite_error)?;
         let added = tx
             .execute("INSERT OR IGNORE INTO docs (id) VALUES (?1)", [id])
             .map_err(sqlite_error)?;
@@ -75,6 +76,26 @@ impl SqliteDialogIndex {
         }
         tx.commit().map_err(sqlite_error)?;
         Ok(added == 1)
+    }
+
+    /// Empty the index and refill it with `fill`, in one transaction: readers
+    /// see the old index until it commits, and a failure leaves it as it was.
+    /// Other writers wait (or time out) meanwhile; the caller catches up after.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the transaction fails, or `fill`'s error.
+    pub fn replace_all<T>(&mut self, fill: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn
+            .execute_batch(
+                "BEGIN IMMEDIATE; DELETE FROM docs; \
+                 INSERT INTO bodies (bodies) VALUES ('delete-all');",
+            )
+            .map_err(sqlite_error)?;
+        let filled = fill(self);
+        let end = if filled.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        self.conn.execute_batch(end).map_err(sqlite_error)?;
+        filled
     }
 
     /// Whether `id` is indexed.
@@ -164,6 +185,25 @@ mod tests {
             index.search("second", 10).unwrap().is_empty(),
             "first body stands"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replace_all_swaps_the_contents_or_keeps_them_on_failure() {
+        let (dir, mut index) = index();
+        index.add("mem_old", "old words").unwrap();
+        let failed: Result<()> = index.replace_all(|i| {
+            i.add("mem_new", "new words")?;
+            Err(StoreError::Invalid("stop".into()))
+        });
+        assert!(failed.is_err());
+        assert!(index.contains("mem_old").unwrap() && !index.contains("mem_new").unwrap());
+        index
+            .replace_all(|i| i.add("mem_new", "new words").map(|_| ()))
+            .unwrap();
+        assert_eq!(index.count().unwrap(), 1);
+        assert!(index.search("old", 10).unwrap().is_empty());
+        assert_eq!(index.search("new", 10).unwrap()[0].id, "mem_new");
         let _ = std::fs::remove_dir_all(dir);
     }
 

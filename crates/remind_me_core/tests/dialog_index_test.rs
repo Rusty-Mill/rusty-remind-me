@@ -5,6 +5,7 @@
 mod test_env;
 
 use remind_me_core::capture::auto_capture;
+use remind_me_core::db::dialogs::DialogStore;
 use remind_me_core::db::sqlite::SqliteDialogIndex;
 use remind_me_core::dialog_index::{catch_up, index_file, rebuild, reindex, start_for};
 use remind_me_core::dialog_shadow::{ENV, MODE_ENV};
@@ -146,7 +147,54 @@ fn a_full_rebuild_replaces_a_damaged_index_with_the_same_rows() {
     assert!(report.rebuilt);
     assert_eq!((report.rows, report.indexed), (2, 2));
     assert_eq!(found(&dir, "epsilon").len(), 1);
-    assert!(!live.with_extension("sqlite3.partial").exists());
+}
+
+#[test]
+fn a_full_rebuild_in_place_drops_what_the_store_does_not_hold() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("in_place");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("eta")).unwrap();
+    });
+    // A connection held open across the rebuild, as the catch-up thread may.
+    let mut held = SqliteDialogIndex::open(&index_file(&store_dir(&dir))).unwrap();
+    held.add("mem_stray", "theta").unwrap();
+    let report = rebuild(&store_dir(&dir)).unwrap();
+    assert_eq!((report.rows, report.indexed), (1, 1));
+    assert!(
+        held.search("theta", 10).unwrap().is_empty(),
+        "same file, new contents"
+    );
+    assert_eq!(held.search("eta", 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_damaged_body_is_not_indexed_until_it_is_repaired() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("damaged");
+    let mut made = None;
+    in_mode("shadow", || {
+        made = Some(auto_capture(&db.store(), &input("iota")).unwrap())
+    });
+    let id = made.unwrap().dialog_id;
+    std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
+    let blobs = remind_me_core::blobs::BlobStore::new(store_dir(&dir).join("blobs"));
+    let record = remind_me_core::db::sqlite::SqliteDialogs::open(&store_dir(&dir))
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .unwrap();
+    let path = blobs.path(&record.body_hash);
+    let good = std::fs::read(&path).unwrap();
+    let mut bad = good.clone();
+    bad[0] = if bad[0] == b'x' { b'y' } else { b'x' };
+    std::fs::write(&path, &bad).unwrap();
+    let report = catch_up(&store_dir(&dir)).unwrap();
+    assert_eq!(report.unreadable, [id.clone()]);
+    std::fs::write(&path, &good).unwrap();
+    let repaired = catch_up(&store_dir(&dir)).unwrap();
+    assert_eq!(repaired.indexed, 1);
+    assert_eq!(found(&dir, "iota"), [id]);
 }
 
 #[test]

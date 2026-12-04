@@ -6,7 +6,7 @@
 //! `rusty-remind-me dialogs reindex --full`). The store is only ever read
 //! here. In [`Mode::Off`] nothing is indexed.
 
-use crate::blobs::BlobStore;
+use crate::blobs::{content_key, BlobStore};
 use crate::db::dialogs::{dir_beside, DialogStore};
 use crate::db::sqlite::{SqliteDialogIndex, SqliteDialogs, DIALOGS_FILE, DIALOG_INDEX_FILE};
 use crate::db::{Result, Store, StoreError};
@@ -24,8 +24,9 @@ pub struct Reindexed {
     pub indexed: u64,
     /// Rows the index already held.
     pub already: u64,
-    /// Rows whose body blob is missing or not UTF-8, by id: left out of the
-    /// index. `dialogs check` reports the blob itself.
+    /// Rows whose body blob is missing, does not match the row's hash and
+    /// size, or is not UTF-8, by id: left out of the index, so a later pass
+    /// indexes the repaired body. `dialogs check` reports the blob itself.
     pub unreadable: Vec<String>,
     /// Whether the pass rebuilt the file from nothing.
     pub rebuilt: bool,
@@ -66,24 +67,26 @@ pub fn catch_up(store_dir: &Path) -> Result<Reindexed> {
     fill(store_dir, &mut index)
 }
 
-/// Build the index for `store_dir` from nothing beside the live one, then put
-/// it in its place and catch up with rows appended meanwhile.
+/// Rebuild the index for `store_dir` from nothing, in place and in one
+/// transaction (readers keep the old index until it commits), then catch up
+/// with rows appended meanwhile. The file is never swapped under another
+/// connection. Only a file that is not an index at all is deleted and made
+/// again: no connection can use it anyway.
 ///
 /// # Errors
 ///
-/// [`StoreError`] if the store cannot be read or the new file written or moved.
+/// [`StoreError`] if the store cannot be read or the index written.
 pub fn rebuild(store_dir: &Path) -> Result<Reindexed> {
-    let live = index_file(store_dir);
-    let partial = live.with_extension("sqlite3.partial");
-    remove_with_sidecars(&partial)?;
-    let mut report = {
-        let mut index = SqliteDialogIndex::open(&partial)?;
-        fill(store_dir, &mut index)?
+    let file = index_file(store_dir);
+    let mut index = match SqliteDialogIndex::open(&file) {
+        Ok(index) => index,
+        Err(_) => {
+            remove_with_sidecars(&file)?;
+            SqliteDialogIndex::open(&file)?
+        }
     };
-    // A leftover WAL beside the old file would be replayed into the new one.
-    remove_sidecars(&live)?;
-    std::fs::rename(&partial, &live).map_err(|e| io(&live, &e))?;
-    let late = catch_up(store_dir)?;
+    let mut report = index.replace_all(|index| fill(store_dir, index))?;
+    let late = fill(store_dir, &mut index)?;
     report.rows = late.rows;
     report.indexed += late.indexed;
     report.rebuilt = true;
@@ -162,7 +165,9 @@ fn fill(store_dir: &Path, index: &mut SqliteDialogIndex) -> Result<Reindexed> {
         }
         let bytes = blobs
             .get(&r.body_hash)
-            .map_err(|e| io(&blobs.path(&r.body_hash), &e))?;
+            .map_err(|e| io(&blobs.path(&r.body_hash), &e))?
+            // Only the body the row records: a damaged blob is never indexed.
+            .filter(|b| b.len() as u64 == r.body_bytes && content_key(b) == r.body_hash);
         let Some(body) = bytes.and_then(|b| String::from_utf8(b).ok()) else {
             report.unreadable.push(r.id);
             return Ok(());
@@ -187,16 +192,12 @@ fn sidecars(file: &Path) -> [PathBuf; 2] {
     })
 }
 
-fn remove_sidecars(file: &Path) -> Result<()> {
+fn remove_with_sidecars(file: &Path) -> Result<()> {
+    remove_if_present(file)?;
     for path in sidecars(file) {
         remove_if_present(&path)?;
     }
     Ok(())
-}
-
-fn remove_with_sidecars(file: &Path) -> Result<()> {
-    remove_if_present(file)?;
-    remove_sidecars(file)
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {
