@@ -2557,4 +2557,39 @@ fn filling_a_global_row_is_a_numbered_write() {
     assert_eq!(row.metadata["tag"], "stated");
     assert_eq!(row.metadata["source"], "card #1673");
     assert_eq!(row.metadata["decision_ref"], "D1002");
+
+    // A padded spelling of the issued number is the same row (D199).
+    let padded = parse_log(
+        "| # | Decision | Why | Tag | Source |\n|---|---|---|---|---|\n| D01002 | One log | Nano asked | [Stated] | card #1674 |\n",
+    );
+    let changed = apply_import(&store, &padded, "mill", "d.md").unwrap();
+    assert!(changed.failed.is_empty(), "{:?}", changed.failed);
+    let row = memories.get_live("m-b").unwrap().unwrap();
+    assert_eq!(row.metadata["decision_ref"], "D1002", "kept as issued");
+}
+
+#[test]
+fn normalize_never_retypes_a_numbered_question() {
+    let mut asked = untyped(
+        "q-a",
+        Some("mill"),
+        json!({"question_ref": "Q1001", "blocking": "y", "rationale": "r"}),
+    );
+    asked.memory_type = "question".into();
+    let mut quiet = untyped(
+        "q-b",
+        Some("mill"),
+        json!({"question_ref": "Q1002", "blocking": "n"}),
+    );
+    quiet.memory_type = "question".into();
+    quiet.category = "fact".into();
+    let memories = stored(vec![asked, quiet]);
+    let plan = plan_normalize(&memories, None);
+    assert!(plan.retype.is_empty() && plan.needs_rationale.is_empty());
+    let notes: Vec<(&str, &str)> = plan
+        .conflicts
+        .iter()
+        .map(|r| (r.id.as_str(), r.note.as_str()))
+        .collect();
+    assert_eq!(notes, [("q-a", "holds a global number: its type stays")]);
 }

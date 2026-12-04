@@ -322,3 +322,29 @@ fn decisions_jsonl_has_one_object_per_row_with_its_live_flag() {
         render(&db, "decisions_jsonl", "mill")
     );
 }
+
+#[test]
+fn decisions_jsonl_never_names_a_hidden_successor_by_its_ref() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut old = decision("m-old", "Use SQLite", "2026-11-01T10:00:00Z");
+        old.metadata = json!({"decision_ref": "D1", "rationale": "r"});
+        old.superseded_by = Some("m-hidden".into());
+        let mut hidden = decision("m-hidden", "secret", "2026-11-02T10:00:00Z");
+        hidden.metadata = json!({"decision_ref": "D2", "rationale": "r"});
+        hidden.sensitive = true;
+        for row in [old, hidden] {
+            memories.insert(&row).expect("insert");
+        }
+    }
+    let out = render(&db, "decisions_jsonl", "mill");
+    let lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect();
+    assert_eq!(lines.len(), 1, "the sensitive row stays out");
+    assert_eq!(lines[0]["superseded_by"], "m-hidden", "id, not its ref");
+    assert!(!out.contains("D2"));
+}

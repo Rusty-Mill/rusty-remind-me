@@ -41,6 +41,17 @@ fn is_global(reference: &str) -> bool {
     crate::decision_ref::Log::Decision.is_global(reference)
 }
 
+/// Whether stored ref `held` is the file's `reference`: by parsed number
+/// and suffix for a global one (D199), so a padded spelling of an issued
+/// number is the same row; as written for any other.
+fn same_ref(held: &str, reference: &str) -> bool {
+    let parse = |r: &str| crate::decision_ref::Log::Decision.parse(r);
+    match is_global(reference) {
+        true => parse(held) == parse(reference),
+        false => held == reference,
+    }
+}
+
 /// The refusal a plan gives a global number it may not write.
 const NOT_ISSUED: &str = "global number not issued by the server";
 
@@ -415,6 +426,16 @@ fn classify(memory: &Memory, plan: &mut NormalizePlan) {
         plan.conflicts.push(row(wanted_ref.clone(), note));
         return;
     }
+    let candidate = memory.category == "decision" || defined.is_some();
+    // A row holding a global number keeps its type (D207, D209): a
+    // numbered question that looks like a decision is reported, not retyped.
+    if !is_decision && crate::decision_ref::holds_global(memory) {
+        if candidate {
+            let note = "holds a global number: its type stays".to_string();
+            plan.conflicts.push(row(wanted_ref, note));
+        }
+        return;
+    }
 
     if is_decision {
         match carried {
@@ -430,7 +451,6 @@ fn classify(memory: &Memory, plan: &mut NormalizePlan) {
         return;
     }
 
-    let candidate = memory.category == "decision" || defined.is_some();
     if candidate && !has_rationale(memory) {
         let why = if memory.category == "decision" {
             "category decision"
@@ -722,6 +742,9 @@ fn edit_for(
     }
     let metadata = serde_json::Value::Object(metadata);
     crate::decision_ref::guard(Some(&current.metadata), &metadata)?;
+    if step == Step::Retype && crate::decision_ref::holds_global(current) {
+        return Ok(Err("holds a global number: its type stays".into()));
+    }
     let memory_type = match step {
         Step::Retype => Some("decision".to_string()),
         _ => None,
@@ -1557,18 +1580,11 @@ fn place(
         plan.conflicts.push(row(None, "struck through"));
         return false;
     }
-    // A global number is matched by parsed ref (D199), so a respelling of
-    // the issued one is the same row.
     let global = is_global(&entry.decision_ref);
-    let parse = |r: &str| crate::decision_ref::Log::Decision.parse(r);
-    let same_ref = |r: &str| match global {
-        true => parse(r) == parse(&entry.decision_ref),
-        false => r == entry.decision_ref,
-    };
     let carrying = |live: bool| -> Vec<&&Memory> {
         existing
             .iter()
-            .filter(|(m, r)| same_ref(r) && m.superseded_by.is_none() == live)
+            .filter(|(m, r)| same_ref(r, &entry.decision_ref) && m.superseded_by.is_none() == live)
             .map(|(m, _)| m)
             .collect()
     };
@@ -2248,7 +2264,7 @@ fn moved_since_planning(memory: &Memory, project: &str, reference: &str) -> Opti
         return Some("its refs no longer agree".into());
     }
     match carried_ref(memory) {
-        Some((r, _)) if r == reference => None,
+        Some((r, _)) if same_ref(&r, reference) => None,
         Some((r, _)) => Some(format!("ref changed to {r} since planning")),
         None => Some("no longer carries a ref".into()),
     }

@@ -149,8 +149,11 @@ fn export_jsonl(store: &Store<'_>, project: &str) -> crate::db::Result<Decisions
             tag: metadata_str(memory, "tag"),
             live: is_live(memory),
             outcome: memory.outcome.as_deref(),
+            // Resolved from the exported rows only, as the markdown log
+            // does: a hidden successor's ref never leaves the store.
             superseded_by: memory.superseded_by.as_deref().map(|id| {
-                all.iter()
+                picked
+                    .iter()
                     .find(|m| m.id == id)
                     .and_then(|m| metadata_str(m, "decision_ref"))
                     .unwrap_or(id)
