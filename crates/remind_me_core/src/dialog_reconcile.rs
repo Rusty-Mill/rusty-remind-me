@@ -336,13 +336,29 @@ fn unresolved_captures(memories: &Memories<'_>, dialogs: &SqliteDialogs) -> Resu
         captures.insert(r.capture_id);
         Ok(())
     })?;
-    let mut ids: Vec<String> = memories
-        .exportable(false, None, &[])?
-        .into_iter()
-        .filter(|m| m.category != DIALOG_CATEGORY)
-        .filter(|m| m.capture_id.as_ref().is_some_and(|c| !captures.contains(c)))
-        .map(|m| m.id)
-        .collect();
+    unresolved_among(memories, dialogs, &captures)
+}
+
+/// Live non-dialog rows whose capture is neither in `scanned` nor, on a
+/// recheck, in the store.
+fn unresolved_among(
+    memories: &Memories<'_>,
+    dialogs: &SqliteDialogs,
+    scanned: &std::collections::HashSet<String>,
+) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for m in memories.exportable(false, None, &[])? {
+        let Some(capture) = m.capture_id.as_deref() else {
+            continue;
+        };
+        if m.category == DIALOG_CATEGORY || scanned.contains(capture) {
+            continue;
+        }
+        // Recheck: a capture committed after the scan is not unresolved.
+        if dialogs.for_capture(capture)?.is_empty() {
+            ids.push(m.id);
+        }
+    }
     ids.sort();
     Ok(ids)
 }
@@ -459,6 +475,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.findings(), 0, "{report:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_capture_committed_after_the_scan_is_not_unresolved() {
+        let dir =
+            std::env::temp_dir().join(format!("unresolved_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Database::open(dir.join("remind_me.db")).unwrap();
+        let input = crate::AutoCaptureInput {
+            conversation: "user: hi\nassistant: hello".into(),
+            summary: "A greeting.".into(),
+            title: String::new(),
+            tags: vec![],
+            category: "conversation".into(),
+            metadata: serde_json::json!({}),
+            project: None,
+        };
+        let made = crate::capture::auto_capture(&db.store(), &input).unwrap();
+        let store_dir = dir.join("dialogs");
+        let mut log = DialogLog::new(
+            SqliteDialogs::open(&store_dir).unwrap(),
+            BlobStore::new(store_dir.join("blobs")),
+        );
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let unresolved = |log: &DialogLog<SqliteDialogs>| {
+            // An empty set stands for a scan taken before the capture committed.
+            unresolved_among(&memories, log.store(), &Default::default()).unwrap()
+        };
+        assert_eq!(unresolved(&log), vec![made.summary_id.clone()]);
+        log.record(&NewDialog {
+            id: &made.dialog_id,
+            capture_id: &made.capture_id,
+            session_id: None,
+            project: None,
+            created_at: "2026-12-04T00:00:00Z",
+            body: "user: hi",
+        })
+        .unwrap();
+        assert!(unresolved(&log).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
