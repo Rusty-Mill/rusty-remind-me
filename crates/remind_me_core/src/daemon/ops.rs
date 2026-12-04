@@ -10,7 +10,9 @@
 
 use crate::db::{Database, Store};
 use crate::models::{EntityInput, MemoryAddInput, MemoryListInput, MemorySearchInput};
-use crate::{db::queries, entity, entity_duplicates, session_ops, stats, wiki, wiki_import};
+use crate::{
+    claude_export, db::queries, entity, entity_duplicates, session_ops, stats, wiki, wiki_import,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -204,6 +206,11 @@ pub enum Op {
     },
     ImportSessions {
         dir: PathBuf,
+    },
+    /// A claude.ai data export: its `conversations.json` or the unzipped
+    /// folder holding it (card #1652).
+    ImportClaudeExport {
+        path: PathBuf,
     },
     Context {
         cwd: Option<PathBuf>,
@@ -531,6 +538,9 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::ImportSessions { dir } => {
             session_ops::import_sessions(store, dir).map_err(|e| e.to_string())
         }
+        Op::ImportClaudeExport { path } => claude_export::import(store, path)
+            .map_err(|e| e.to_string())
+            .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
         Op::Context {
             cwd,
             project,
