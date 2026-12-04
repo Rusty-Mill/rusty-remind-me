@@ -177,10 +177,12 @@ fn list_window(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogP
 /// A capture's dialog, whole, or `None` when nothing shows for it.
 ///
 /// Dialog rows are ordered by `chunk_index`, then creation, then id, so an
-/// imported file split into several rows reads in order. Fails closed: a
-/// capture with any hidden dialog row (sensitive without
-/// `include_sensitive`, or quarantined) reads as `None`, so its existence
-/// does not leak and no part is served alone.
+/// imported file split into several rows reads in order. Visibility is per
+/// row, as in [`list`] and every other `memories` read: a hidden row
+/// (sensitive without `include_sensitive`, or quarantined) is left out
+/// without a trace, and a capture with no visible dialog row reads as
+/// `None`. A row [`list`] shows can always be opened here, and a row it
+/// hides never shows here.
 ///
 /// # Errors
 ///
@@ -193,12 +195,12 @@ pub fn read(
     let rows: Vec<Memory> = Curation::new(store)
         .capture_rows(capture_id)?
         .into_iter()
-        .filter(|m| m.deleted_at.is_none())
+        .filter(|m| m.deleted_at.is_none() && !hidden(m, include_sensitive))
         .collect();
     let (mut dialogs, rest): (Vec<Memory>, Vec<Memory>) = rows
         .into_iter()
         .partition(|m| m.category == DIALOG_CATEGORY);
-    if dialogs.is_empty() || dialogs.iter().any(|m| hidden(m, include_sensitive)) {
+    if dialogs.is_empty() {
         return Ok(None);
     }
     dialogs.sort_by(|a, b| {
@@ -206,7 +208,6 @@ pub fn read(
     });
     let summary = rest
         .iter()
-        .filter(|m| !hidden(m, include_sensitive))
         .find(|m| meta_str(m, "type") == Some("summary"))
         .map(|m| SummaryRef {
             id: m.id.clone(),

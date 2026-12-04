@@ -6,7 +6,7 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Added
 - `GET /api/dialogs`: dialog rows newest first, a page at a time (`limit` default 50, max 100; `offset`), with `since`/`until` parsed as search parses them (since inclusive, until exclusive; a date names the whole day). A bounded window goes through the dated listing the dialog store bounds (#1650, D172, D175); an unbounded one is the ordinary `memories` list. Items are `{id, capture_id, source, created_at, title, chars, preview}`: a 280-character preview, never the body. A bad bound or a dialog store the dated listing cannot read is a 400.
-- `GET /api/dialogs/{capture_id}`: the capture's dialog read whole from `memories` (the record in the D82 shadow phase), every dialog row in `chunk_index`, then time order, plus the summary's id and title. 404 when nothing shows; fails closed, so a capture with a sensitive or quarantined dialog row is a 404 unless `include_sensitive=1`.
+- `GET /api/dialogs/{capture_id}`: the capture's dialog read whole from `memories` (the record in the D82 shadow phase), every dialog row in `chunk_index`, then time order, plus the summary's id and title. Visibility is per row, as on every `memories` read: a sensitive (unless `include_sensitive=1`) or quarantined row is left out of the reader as it is out of the list, so every listed row opens and no hidden row shows; a capture with no visible dialog row is a 404.
 - Both are read only, as `include_sensitive` is on `GET /api/memories`. Core module `remind_me_core::dialog_browse`.
 - Dashboard: a Dialogs tab (newest first, From/To day filter, Newer/Older paging) and a read-only reader. A summary card carrying a `capture_id` gets a "Dialog" button that opens its dialog.
 
@@ -14,7 +14,7 @@ Dated entries, newest first. One entry per merged pull request.
 - No MCP tool, no edit or delete (D13, D17), no change to the dialog store; the reader reads `memories`, and the store only bounds a dated window. The store read path stays card #1655's switch work.
 
 ### Tests
-- `remind_me_api/tests/dialogs_test.rs`: empty store, empty range, since inclusive and until exclusive, a bad and a backwards window, paging with `has_more`, sensitive rows hidden by default in both list paths, a 200,000-character dialog listed as a 280-character preview and a long dialog read back whole, chunk order, an unknown capture, a capture with one sensitive part, and no write methods.
+- `remind_me_api/tests/dialogs_test.rs`: empty store, empty range, since inclusive and until exclusive, a bad and a backwards window, paging with `has_more`, sensitive rows hidden by default in both list paths, a 200,000-character dialog listed as a 280-character preview and a long dialog read back whole, chunk order, an unknown capture, a sensitive part left out of list and reader, a capture with only hidden rows (sensitive or quarantined), and no write methods.
 
 ## 2026-12-02 — Quarantine and tier-weighted search (Mill Board #1442, D202, D203)
 

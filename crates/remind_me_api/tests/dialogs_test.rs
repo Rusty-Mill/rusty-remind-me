@@ -271,8 +271,11 @@ fn an_unknown_capture_is_a_404() {
     done(root);
 }
 
+/// Visibility is per row, as on every `memories` read: a sensitive part is
+/// left out of both the list and the reader unless asked for, and the
+/// visible part the list shows can be opened.
 #[test]
-fn a_capture_with_a_sensitive_part_is_a_404_unless_asked() {
+fn a_sensitive_part_is_left_out_of_list_and_reader_unless_asked() {
     let (server, root) = seeded("dialogs-sensitive-read", |store| {
         dialog_row(store, "s-0", "open", "2026-11-15T12:00:00+00:00", |r| {
             r.capture_id = Some("cap-s".into());
@@ -284,9 +287,56 @@ fn a_capture_with_a_sensitive_part_is_a_404_unless_asked() {
             r.sensitive = true;
         });
     });
-    assert_eq!(authed_get(&server, "/api/dialogs/cap-s").status, 404);
+    let listed = authed_get(&server, "/api/dialogs").json();
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["s-0"]);
+
+    let read = authed_get(&server, "/api/dialogs/cap-s").json();
+    let parts: Vec<&str> = read["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts, ["open"], "the secret part never shows: {read}");
+    assert!(!read.to_string().contains("secret"));
+
     let shown = authed_get(&server, "/api/dialogs/cap-s?include_sensitive=1").json();
     assert_eq!(shown["parts"].as_array().unwrap().len(), 2);
+    done(root);
+}
+
+#[test]
+fn a_capture_with_only_hidden_dialog_rows_is_a_404() {
+    let (server, root) = seeded("dialogs-all-hidden", |store| {
+        dialog_row(store, "h-0", "secret", "2026-11-15T12:00:00+00:00", |r| {
+            r.capture_id = Some("cap-h".into());
+            r.sensitive = true;
+        });
+        dialog_row(store, "q-0", "held", "2026-11-15T12:00:00+00:00", |r| {
+            r.capture_id = Some("cap-q".into());
+            r.metadata = json!({ "quarantined": true });
+        });
+    });
+    assert_eq!(authed_get(&server, "/api/dialogs/cap-h").status, 404);
+    assert_eq!(authed_get(&server, "/api/dialogs/cap-q").status, 404);
+    assert_eq!(
+        authed_get(&server, "/api/dialogs/cap-q?include_sensitive=1").status,
+        404
+    );
+    let listed = authed_get(&server, "/api/dialogs?include_sensitive=1").json();
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["h-0"], "quarantined rows stay out of the list too");
     done(root);
 }
 
