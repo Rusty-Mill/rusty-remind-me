@@ -12,6 +12,13 @@
 //!
 //! The capture writes the same mechanical summary a hook capture does, and
 //! it waits in the undecomposed backlog until the routine decomposes it.
+//!
+//! A long conversation is captured in steps, the way a hook captures a
+//! growing session: a first capture small enough that its dialog is not cut
+//! to [`transcript::MAX_DIALOG_CHARS`], then growing prefixes whose new turns
+//! become continuation rows, each within [`transcript::MAX_TRANSCRIPT_BYTES`]
+//! so its archived source span stays replayable. A conversation with one
+//! message too large for its step is reported and nothing of it is stored.
 
 use crate::db::{Result, Store, StoreError};
 use crate::models::WriteContext;
@@ -26,6 +33,14 @@ pub const SESSION_PREFIX: &str = "claude-ai:";
 pub const REASON: &str = "claude-export";
 /// The file inside an unzipped export that holds the conversations.
 pub const CONVERSATIONS_FILE: &str = "conversations.json";
+/// Most transcript bytes in the first capture of a conversation. A message
+/// line holds its text at least once plus its JSON envelope, and the dialog
+/// renders each message as its text plus a short role label, so a prefix of
+/// this many bytes renders within [`transcript::MAX_DIALOG_CHARS`].
+pub const FIRST_STEP_BYTES: usize = transcript::MAX_DIALOG_CHARS;
+/// Most transcript bytes each later step adds: a continuation row's source
+/// span, which must stay under `archive::MAX_SPAN_BYTES`.
+pub const STEP_BYTES: usize = transcript::MAX_TRANSCRIPT_BYTES;
 
 /// One conversation of the export, ready to capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +109,36 @@ fn conversation(item: &Value) -> Conversation {
         .map(|messages| messages.iter().map(|m| format!("{m}\n")).collect())
         .unwrap_or_default();
     Conversation { uuid, transcript }
+}
+
+/// Where to cut `transcript` into captures: the byte length of each prefix
+/// to capture, in order, the last being the whole transcript. The first
+/// prefix holds at most `first` bytes and each later one adds at most
+/// `step`, cut only at line ends. Errors with `Invalid` when one message
+/// line is larger than the step it would start, so nothing is stored cut.
+pub fn steps(transcript: &str, first: usize, step: usize) -> Result<Vec<usize>> {
+    let mut ends: Vec<usize> = Vec::new();
+    let (mut start, mut end) = (0, 0);
+    for (index, line) in transcript.split_inclusive('\n').enumerate() {
+        let budget = |ends: &[usize]| if ends.is_empty() { first } else { step };
+        if end > start && end + line.len() - start > budget(&ends) {
+            ends.push(end);
+            start = end;
+        }
+        let budget = budget(&ends);
+        if line.len() > budget {
+            return Err(StoreError::Invalid(format!(
+                "message {} is {} bytes, over the {budget} a capture step holds",
+                index + 1,
+                line.len()
+            )));
+        }
+        end += line.len();
+    }
+    if end > start {
+        ends.push(end);
+    }
+    Ok(ends)
 }
 
 /// Whether a parsed conversation is worth keeping: at least one user turn
@@ -193,11 +238,20 @@ fn import_one(
         reason: Some(REASON),
         context: Some(&context),
     };
-    Ok(match capture(store, &conversation.transcript, &request)? {
-        Conditional::First(_) => Outcome::Imported,
-        Conditional::Refreshed(_) => Outcome::Refreshed,
-        Conditional::Held(_) => Outcome::Unchanged,
-    })
+    let mut outcome = Outcome::Unchanged;
+    for end in steps(&conversation.transcript, FIRST_STEP_BYTES, STEP_BYTES)? {
+        let prefix = &conversation.transcript[..end];
+        if transcript::parse(prefix).messages == 0 {
+            // Nothing said yet (only empty messages): the next step holds it.
+            continue;
+        }
+        outcome = match (capture(store, prefix, &request)?, outcome) {
+            (Conditional::First(_), _) | (_, Outcome::Imported) => Outcome::Imported,
+            (Conditional::Refreshed(_), _) => Outcome::Refreshed,
+            (Conditional::Held(_), held) => held,
+        };
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -302,6 +356,79 @@ mod tests {
             1,
             "old turns are not stored twice"
         );
+    }
+
+    #[test]
+    fn steps_cut_at_line_ends_within_each_budget() {
+        let lines = "aaaa\nbb\ncccc\ndd\n"; // 5, 3, 5, 3 bytes
+        assert_eq!(steps(lines, 8, 8).unwrap(), vec![8, 16]);
+        assert_eq!(steps(lines, 5, 100).unwrap(), vec![5, 16]);
+        assert_eq!(steps(lines, 100, 1).is_err(), false, "one step fits all");
+        assert_eq!(steps("", 5, 5).unwrap(), Vec::<usize>::new());
+        // A line larger than the step it would start is refused.
+        assert!(
+            steps(lines, 4, 100).is_err(),
+            "first line over the first step"
+        );
+        assert!(
+            steps(lines, 8, 4).is_err(),
+            "a later line over a later step"
+        );
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_every_turn_and_stays_replayable() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        // Each message about 30 KB of text: well over FIRST_STEP_BYTES in all.
+        let turns: Vec<Value> = (0..20)
+            .map(|i| {
+                let sender = if i % 2 == 0 { "human" } else { "assistant" };
+                let text = format!("turn-{i:02} {}", "z".repeat(30_000));
+                message(&format!("m{i}"), sender, &text)
+            })
+            .collect();
+        let raw = export(&[chat("long", turns)]);
+        assert!(raw.len() > FIRST_STEP_BYTES * 2);
+
+        let report = import_raw(&store, &raw);
+        assert_eq!((report.imported, report.failed.len()), (1, 0));
+        let dialog: String = episodes::session_memories(&store, "claude-ai:long")
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.category == crate::models::DIALOG_CATEGORY)
+            .map(|m| m.content)
+            .collect();
+        for i in 0..20 {
+            assert_eq!(
+                dialog.matches(&format!("turn-{i:02} ")).count(),
+                1,
+                "turn {i}"
+            );
+        }
+        // Again: every step is held, nothing is added.
+        assert_eq!(import_raw(&store, &raw).unchanged, 1);
+    }
+
+    #[test]
+    fn a_message_too_large_for_its_step_is_reported_and_nothing_stored() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let huge = "q".repeat(FIRST_STEP_BYTES);
+        let raw = export(&[chat(
+            "huge",
+            vec![
+                message("h1", "human", &huge),
+                message("h2", "assistant", "ok"),
+            ],
+        )]);
+
+        let report = import_raw(&store, &raw);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].uuid, "huge");
+        assert!(episodes::session_memories(&store, "claude-ai:huge")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
