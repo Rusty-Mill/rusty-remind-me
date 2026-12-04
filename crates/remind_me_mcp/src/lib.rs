@@ -3271,7 +3271,7 @@ fn handler_table(req_id: Value) -> Value {
                             "file_path": { "type": "string", "description": "Destination file, inside the allowed export roots. Omit to return inline." },
                             "include_graph": { "type": "boolean", "default": true, "description": "Append entities, links and relations as record_type-tagged records" },
                             "include_deleted": { "type": "boolean", "default": false, "description": "Include soft-deleted and superseded memories. Off by default: exported records are read back as live content, so re-importing an export that carried them would resurrect deleted and stale memories. Set only for a genuine full-backup or audit export, not for moving memories between machines." },
-                            "template": { "type": "string", "enum": ["decisions"], "description": "Render through a template instead of exporting records. decisions: the project's decision memories as a markdown log. format, category, tags and include_graph do not apply." },
+                            "template": { "type": "string", "enum": ["decisions", "questions", "decisions_jsonl"], "description": "Render through a template instead of exporting records. decisions: the project's decision memories as a markdown log. questions: its questions as an OPEN_QUESTIONS.md list (open, answered, abandoned). decisions_jsonl: one JSON object per decision, non-live ones included with live false. format, category, tags and include_graph do not apply; include_deleted (superseded rows) only to decisions." },
                             "project": { "type": "string", "description": "Project the template covers; required with template." }
                         }
                     }

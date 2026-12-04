@@ -2,6 +2,31 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — One global log for decisions and questions (Mill Board #1674, D205, D207 to D210)
+
+### Changed
+- `decision_ref: "next"` takes the next **global** number, D1001 and up, one sequence for every project. It scans every row that holds a `decision_ref`, whatever its type or state, tombstones included, so neither a retype nor a resolve frees a number. A store holding only legacy D443 issues D1001. ADR-0041 has the details.
+- Only `next` issues a global number. Any write that would give a row a `decision_ref` or `question_ref` of 1001 or above that it did not already hold is refused, on any type: add, import, distill, update, normalise and the import fill. A hand-picked number below 1001 is a legacy number, checked per project as before.
+- A numbered write is checked. Its project must be registered (`remind_me_project`), and the row is stored under the project's canonical name. A numbered decision also needs `tag` stated, default or agreed (after normalising), and a non-empty `source`. Legacy and unnumbered writes are not checked.
+- An update keeps an issued global ref (D207). Leaving it out of replaced metadata keeps it. Clearing it, changing it or retyping the row is refused. An update of a numbered row reruns the checks above (D209). `remind_me_reclassify` and REST bulk reclassify list a numbered row as refused instead of retyping it.
+- `decisions import` accepts a global ref only when a stored decision in the same project already holds it, and then only fills that row. Any other global ref is reported as "global number not issued by the server". Global refs are never renamed or prefixed. A link to a global number held in another project is reported as ambiguous. Refs of any width parse, so D10000 and up round-trip. `decisions normalize` never proposes a global ref or a retype around one.
+- Exported DECISIONS.md files gain one header line: "D1001 and up are global; lower numbers are this project's legacy numbers." Every generated pack reads as stale until it is regenerated.
+
+### Added
+- `memory_type: question`. It needs `metadata.blocking` (`"y"` or `"n"`; a bool is normalised) and a project. `question_ref: "next"` numbers it from Q1001. It can only be resolved `abandoned`, and it never goes dormant.
+- `metadata.answers` on a decision lists the questions it answers. An entry of Q1001 or above must name a live question.
+- Export templates `questions` (an OPEN_QUESTIONS.md list: open, then answered, then abandoned, each state derived from live decisions) and `decisions_jsonl` (one JSON object per decision row, non-live rows included with `live: false`). Both are available through MCP `remind_me_export_memories` and `rusty-remind-me export --template`.
+- `REMIND_ME_GLOBAL_REFS=paused` is the rollback. It refuses `next` with "global numbering is paused; save without a ref" and leaves the guard in force. Any value other than `on` or `paused` also refuses `next`.
+
+### Not in this change
+- Legacy backfill (Q55), `--fold` and unlinked-superseded passes (Q56), cross-project supersession (Q54), a high-water mark against reuse after a hard delete (Q49), `next` on update (Q48), the LEL stamp, and the order in which packs switch.
+- The pre-cutover check that no legacy log has reached 1001 is a read-only run before deploy, not code here.
+
+### Tests
+- `tests/decision_ref_test.rs`: one sequence across projects; legacy D443 only gives D1001; D999 plus D1001 gives D1002; a retyped global row still blocks reuse; explicit global refs refused on add with nothing written; unregistered project, bad tag and empty source refused; canonical project stored; update keeps, refuses clearing, changing and retyping, and rechecks; reclassify refuses only numbered rows.
+- `tests/decisions_backfill_test.rs`: import matches an issued number only in its own project; a fill is a numbered write; repeated global refs are never renamed or prefixed; cross-project links are held; normalise never proposes a global ref.
+- `tests/question_test.rs`, the forwarded-call test in remind_me_mcp, `tests/decisions_log_test.rs` (questions list states, `decisions_jsonl` rows), unit tests for the allocator, guard, pause switch and update rules, and a store conformance test for `ever_holding` on both backends.
+
 ## 2026-12-02 — Quarantine and tier-weighted search (Mill Board #1442, D202, D203)
 
 ### Added

@@ -40,6 +40,141 @@ pub struct DecisionsQuery {
 /// The template name `remind_me_export_memories` takes for this log.
 pub const TEMPLATE: &str = "decisions";
 
+/// What a template export renders for one project (D205 (4), D208 (5)).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Template {
+    /// The markdown DECISIONS.md log.
+    #[default]
+    Decisions,
+    /// The markdown OPEN_QUESTIONS.md list.
+    Questions,
+    /// One JSON object per decision row, non-live ones included, for jev.
+    DecisionsJsonl,
+}
+
+impl Template {
+    pub const ALL: [Self; 3] = [Self::Decisions, Self::Questions, Self::DecisionsJsonl];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Decisions => TEMPLATE,
+            Self::Questions => "questions",
+            Self::DecisionsJsonl => "decisions_jsonl",
+        }
+    }
+
+    /// The template named `name`, or a refusal listing the names.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_str() == name)
+            .ok_or_else(|| {
+                let names: Vec<&str> = Self::ALL.iter().map(|t| t.as_str()).collect();
+                format!(
+                    "unknown template {name:?}; expected one of {}",
+                    names.join(", ")
+                )
+            })
+    }
+}
+
+/// Render `template` for `query`'s project. `include_superseded` applies
+/// to the markdown decisions log only: the questions list shows every
+/// state, and the JSONL form every row with its `live` flag.
+pub fn export_template(
+    store: &Store<'_>,
+    template: Template,
+    query: &DecisionsQuery,
+) -> crate::db::Result<DecisionsLog> {
+    if query.include_superseded && template != Template::Decisions {
+        return Err(crate::db::StoreError::Invalid(format!(
+            "include_superseded applies only to the decisions template, not {}",
+            template.as_str()
+        )));
+    }
+    match template {
+        Template::Decisions => export(store, query),
+        Template::Questions => crate::questions_log::export(store, &query.project),
+        Template::DecisionsJsonl => export_jsonl(store, &query.project),
+    }
+}
+
+/// Whether a decision is live (§6 of the design, D208): not deleted, no
+/// `superseded_by`, and an outcome other than superseded, reverted or
+/// abandoned. `done` and `carded` mean it was carried out and stay live.
+pub fn is_live(memory: &Memory) -> bool {
+    memory.deleted_at.is_none()
+        && memory.superseded_by.is_none()
+        && !matches!(
+            memory.outcome.as_deref(),
+            Some("superseded" | "reverted" | "abandoned")
+        )
+}
+
+/// One `decisions_jsonl` line (D208 (5)), fields in this order.
+#[derive(Debug, serde::Serialize)]
+struct JsonlRow<'m> {
+    number: Option<&'m str>,
+    project: Option<&'m str>,
+    date: Option<String>,
+    title: Option<&'m str>,
+    content: &'m str,
+    rationale: Option<&'m str>,
+    tag: Option<&'m str>,
+    live: bool,
+    outcome: Option<&'m str>,
+    superseded_by: Option<&'m str>,
+    answers: Vec<&'m str>,
+}
+
+/// Every non-sensitive, non-quarantined decision of `project`, superseded
+/// and resolved ones included, one JSON object per line in log order.
+fn export_jsonl(store: &Store<'_>, project: &str) -> crate::db::Result<DecisionsLog> {
+    let all = Memories::new(store).live_of_type("decision")?;
+    let query = DecisionsQuery {
+        project: project.to_string(),
+        include_superseded: true,
+    };
+    let picked = select(&all, &query);
+    let mut out = String::new();
+    for memory in &picked {
+        let row = JsonlRow {
+            number: metadata_str(memory, "decision_ref"),
+            project: memory.project.as_deref(),
+            date: event_day(memory),
+            title: metadata_str(memory, "title"),
+            content: &memory.content,
+            rationale: metadata_str(memory, "rationale"),
+            tag: metadata_str(memory, "tag"),
+            live: is_live(memory),
+            outcome: memory.outcome.as_deref(),
+            superseded_by: memory.superseded_by.as_deref().map(|id| {
+                all.iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| metadata_str(m, "decision_ref"))
+                    .unwrap_or(id)
+            }),
+            answers: memory
+                .metadata
+                .get("answers")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect(),
+        };
+        let line = serde_json::to_string(&row)
+            .map_err(|e| crate::db::StoreError::Invalid(format!("decisions_jsonl: {e}")))?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(DecisionsLog {
+        markdown: out,
+        rows: picked.len(),
+    })
+}
+
 /// A rendered log and how many decisions it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionsLog {
@@ -110,6 +245,8 @@ pub(crate) fn prefixed_number(prefix: char, reference: &str) -> Option<(u32, Str
 pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     let mut out = format!("# Decisions: {}\n\n", cell(&query.project));
     out.push_str(&header_line(query, decisions));
+    out.push_str("\n");
+    out.push_str(GLOBAL_LINE);
     out.push_str("\n\n");
     if decisions.is_empty() {
         out.push_str("_No decisions recorded._\n");
@@ -124,6 +261,10 @@ pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
     }
     out
 }
+
+/// The header line that tells global numbers from legacy ones (D205 (4)).
+pub const GLOBAL_LINE: &str =
+    "D1001 and up are global; lower numbers are this project's legacy numbers.";
 
 /// The provenance line (D178): the newest change among the rows, and the
 /// command that regenerates the file, so a reader knows how to refresh it.
@@ -155,7 +296,7 @@ pub fn command(query: &DecisionsQuery) -> String {
 /// `text` as one literal shell word. Plain words stay bare; anything else is
 /// single-quoted (POSIX), or ANSI-C quoted (`$'...'`, bash and zsh) when it
 /// holds a control character, so no line break reaches the Markdown line.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@+=,".contains(c);
     if !text.is_empty() && text.chars().all(plain) {
         return text.to_string();
@@ -185,7 +326,7 @@ fn shell_quote(text: &str) -> String {
 /// `text` as a CommonMark code span that shows it exactly: the fence is one
 /// backtick longer than any run inside, padded when `text` starts or ends
 /// with a backtick or a space.
-fn code_span(text: &str) -> String {
+pub(crate) fn code_span(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
     let edge = |c: Option<char>| matches!(c, Some('`' | ' '));
@@ -218,7 +359,7 @@ fn row(memory: &Memory, all: &[&Memory]) -> String {
 /// absent), else `valid_from`, else `metadata.date` when it is a calendar
 /// day, else `created_at`. An imported entry keeps the day its source log
 /// gave it, not the day it was imported: with none, it has no day (D182).
-fn event_day(memory: &Memory) -> Option<String> {
+pub(crate) fn event_day(memory: &Memory) -> Option<String> {
     if let Some(occurred) = OccurredAt::of(&memory.metadata) {
         return Some(occurred.earliest().format("%Y-%m-%d").to_string());
     }
@@ -254,7 +395,7 @@ pub(crate) fn is_day(text: &str) -> bool {
 
 /// The UTC calendar day of an RFC 3339 time; the first ten characters of
 /// anything else, so a malformed stamp still sorts and renders stably.
-fn day(raw: &str) -> String {
+pub(crate) fn day(raw: &str) -> String {
     match DateTime::parse_from_rfc3339(raw) {
         Ok(t) => t.with_timezone(&Utc).format("%Y-%m-%d").to_string(),
         Err(_) => raw.chars().take(10).collect(),
@@ -306,7 +447,7 @@ fn source(memory: &Memory) -> String {
     }
 }
 
-fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str> {
+pub(crate) fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str> {
     memory
         .metadata
         .get(key)
@@ -317,12 +458,12 @@ fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str> {
 
 /// An id as an inline code span, safe inside a table cell. Backticks are
 /// dropped: they would end the span, and no id format uses them.
-fn code(id: &str) -> String {
+pub(crate) fn code(id: &str) -> String {
     format!("`{}`", cell(&id.replace('`', "")))
 }
 
 /// Text safe inside a table cell: newlines folded to spaces, `|` escaped.
-fn cell(text: &str) -> String {
+pub(crate) fn cell(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

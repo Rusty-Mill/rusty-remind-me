@@ -18,6 +18,7 @@ fn export(db: &Database, include_superseded: bool) -> String {
         &Op::DecisionsLog {
             project: "Mill".into(),
             include_superseded,
+            template: Default::default(),
         },
     )
     .into_result()
@@ -65,7 +66,8 @@ fn live_log_lists_numbered_decisions_first_then_the_rest_by_event_date() {
         export(&db, false),
         "# Decisions: Mill\n\n\
          Generated from remind-me on 2026-11-05 by \
-         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
+         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\
+         D1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
          | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n\
          |---|---|---|---|---|---|---|---|---|\n\
          | D2 | 2026-11-03 | Use the engine store and keep every line | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
@@ -128,7 +130,8 @@ fn a_project_without_decisions_renders_an_empty_log() {
     assert_eq!(
         export(&db, false),
         "# Decisions: Mill\n\nGenerated from remind-me by \
-         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\n\
+         `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\
+         D1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
          _No decisions recorded._\n"
     );
 }
@@ -169,6 +172,11 @@ fn export_memories_refuses_an_unknown_template_or_a_missing_project() {
         template_input("decision", Some("mill")),
         template_input("decisions", None),
         template_input("decisions", Some("  ")),
+        template_input("questions", None),
+        remind_me_core::models::ExportInput {
+            include_deleted: true,
+            ..template_input("decisions_jsonl", Some("mill"))
+        },
     ] {
         assert!(
             remind_me_core::export::export_memories(&store, &input).is_err(),
@@ -211,5 +219,107 @@ fn event_time_dates_a_decision_ahead_of_valid_from_and_the_logged_day() {
     assert!(
         order.windows(2).all(|w| w[0] < w[1]),
         "ordered by event day"
+    );
+}
+
+// -- questions and decisions_jsonl (D205 (4), D208 (4), (5)) -----------------
+
+fn question(id: &str, project: &str, reference: &str, created: &str) -> NewMemory {
+    let mut row = NewMemory::new(id, format!("Is {reference} settled?"), created);
+    row.memory_type = "question".into();
+    row.project = Some(project.into());
+    row.metadata = json!({ "question_ref": reference, "blocking": "y" });
+    row
+}
+
+fn render(db: &Database, template: &str, project: &str) -> String {
+    let result = remind_me_core::export::export_memories(
+        &db.store(),
+        &template_input(template, Some(project)),
+    )
+    .expect("export");
+    result.content.expect("inline")
+}
+
+#[test]
+fn the_questions_list_derives_each_state_from_live_decisions() {
+    let db = Database::open_in_memory().expect("database");
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let mut open = question("q-open", "mill", "Q1003", "2026-12-03T10:00:00Z");
+    open.metadata = json!({
+        "question_ref": "Q1003", "blocking": "n", "options": "a | b", "recommend": "a"
+    });
+    let answered = question("q-answered", "mill", "Q1001", "2026-12-01T10:00:00Z");
+    let legacy = question("q-legacy", "mill", "Q49", "2026-11-01T10:00:00Z");
+    let mut abandoned = question("q-gone", "mill", "Q1002", "2026-12-02T10:00:00Z");
+    abandoned.outcome = Some("abandoned".into());
+    // Answered only by a superseded decision: open again, nothing written.
+    let reopened = question("q-reopened", "mill", "Q1004", "2026-12-02T11:00:00Z");
+    let elsewhere = question("q-tick", "tick", "Q1005", "2026-12-02T12:00:00Z");
+    let mut answer = decision("d-1010", "Global refs", "2026-12-03T12:00:00Z");
+    answer.project = Some("tick".into());
+    answer.metadata = json!({ "decision_ref": "D1010", "rationale": "r", "answers": ["Q1001"] });
+    let mut legacy_answer = decision("d-7", "Legacy", "2026-11-02T10:00:00Z");
+    legacy_answer.metadata = json!({ "decision_ref": "D7", "rationale": "r", "answers": ["Q49"] });
+    let mut retired = decision("d-1011", "Retired", "2026-12-03T13:00:00Z");
+    retired.metadata = json!({ "decision_ref": "D1011", "rationale": "r", "answers": ["Q1004"] });
+    retired.outcome = Some("reverted".into());
+    for row in [
+        open,
+        answered,
+        legacy,
+        abandoned,
+        reopened,
+        elsewhere,
+        answer,
+        legacy_answer,
+        retired,
+    ] {
+        memories.insert(&row).expect("insert");
+    }
+    // `render` takes its own store handle; this one holds the lock.
+    drop(memories);
+    drop(store);
+
+    assert_eq!(
+        render(&db, "questions", "Mill"),
+        "# Open questions: Mill\n\n\
+         Generated from remind-me on 2026-12-03 by \
+         `rusty-remind-me export --template questions --project Mill`; do not hand-edit.\n\
+         Q1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
+         - [ ] Q1003 (2026-12-03, n): Is Q1003 settled? — options: a \\| b recommend: a\n\
+         - [ ] Q1004 (2026-12-02, y): Is Q1004 settled?\n\
+         - [x] Q49 → D7\n\
+         - [x] Q1001 → D1010\n\
+         - [x] Q1002 → abandoned\n"
+    );
+    assert!(render(&db, "questions", "nowhere").ends_with("_No questions recorded._\n"));
+}
+
+#[test]
+fn decisions_jsonl_has_one_object_per_row_with_its_live_flag() {
+    let db = Database::open_in_memory().expect("database");
+    seed(&db);
+    let lines: Vec<serde_json::Value> = render(&db, "decisions_jsonl", "mill")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect();
+    assert_eq!(lines.len(), 3, "secret and other projects stay out");
+    assert_eq!(
+        lines[0],
+        json!({
+            "number": "D1", "project": "mill", "date": "2026-11-01", "title": null,
+            "content": "Use SQLite", "rationale": "small | local", "tag": null,
+            "live": false, "outcome": null, "superseded_by": "D2", "answers": []
+        })
+    );
+    assert_eq!(lines[1]["number"], "D2");
+    assert_eq!(lines[1]["live"], true);
+    assert_eq!(lines[2]["outcome"], "done");
+    assert_eq!(lines[2]["live"], true, "done stays live");
+    assert_eq!(
+        render(&db, "decisions_jsonl", "mill"),
+        render(&db, "decisions_jsonl", "mill")
     );
 }

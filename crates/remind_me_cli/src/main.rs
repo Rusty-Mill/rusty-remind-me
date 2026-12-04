@@ -1072,10 +1072,13 @@ fn daemon_plan<T: serde::de::DeserializeOwned>(
 }
 
 const EXPORT_USAGE: &str = "\
-Usage: rusty-remind-me export --template decisions --project <PROJECT>
+Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
                               [--include-superseded] [--out <PATH> [--check]]
-  Renders the project's decision memories as a markdown log; prints to
-  stdout unless --out names a file. --check writes nothing: it exits 0 when
+  Renders one project's view; prints to stdout unless --out names a file.
+  TEMPLATE is decisions (the markdown DECISIONS.md log), questions (the
+  OPEN_QUESTIONS.md list: open, then answered, then abandoned) or
+  decisions_jsonl (one JSON object per decision, non-live ones included
+  with \"live\": false). --include-superseded applies to decisions only. --check writes nothing: it exits 0 when
   PATH already holds the rendered log, else prints \"stale: PATH\" and
   exits 1 (a missing file is stale). It reads through a daemon that is
   already running and fails closed without one.";
@@ -1083,6 +1086,7 @@ Usage: rusty-remind-me export --template decisions --project <PROJECT>
 /// Parsed `export` arguments.
 #[derive(Debug, PartialEq, Eq)]
 struct ExportArgs {
+    template: remind_me_core::decisions_log::Template,
     project: String,
     include_superseded: bool,
     out: Option<std::path::PathBuf>,
@@ -1090,8 +1094,8 @@ struct ExportArgs {
     check: bool,
 }
 
-/// `export`'s flags. `--template` is required and `decisions` is its only
-/// value, so a second export kind can be added without changing the call.
+/// `export`'s flags. `--template` is required: one of
+/// [`remind_me_core::decisions_log::Template`].
 fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
     let mut template: Option<String> = None;
     let mut project: Option<String> = None;
@@ -1123,14 +1127,15 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
         }
         i += 2;
     }
-    match template.as_deref() {
-        Some("decisions") => {}
-        Some(other) => {
-            return Err(format!(
-                "Error: unknown template {other:?}; only \"decisions\" exists.\n{EXPORT_USAGE}"
-            ))
-        }
+    let template = match template.as_deref() {
+        Some(name) => remind_me_core::decisions_log::Template::parse(name)
+            .map_err(|why| format!("Error: {why}.\n{EXPORT_USAGE}"))?,
         None => return Err(format!("Error: --template is required.\n{EXPORT_USAGE}")),
+    };
+    if include_superseded && template != remind_me_core::decisions_log::Template::Decisions {
+        return Err(format!(
+            "Error: --include-superseded applies only to --template decisions.\n{EXPORT_USAGE}"
+        ));
     }
     let project = project
         .map(|p| p.trim().to_string())
@@ -1140,6 +1145,7 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
         return Err(format!("Error: --check needs --out.\n{EXPORT_USAGE}"));
     }
     Ok(ExportArgs {
+        template,
         project,
         include_superseded,
         out,
@@ -1350,6 +1356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let op = Op::DecisionsLog {
                     project: parsed.project,
                     include_superseded: parsed.include_superseded,
+                    template: parsed.template,
                 };
                 // `--check` promises to write nothing, and opening the store
                 // runs housekeeping that writes: it reads through a daemon
@@ -2631,12 +2638,29 @@ mod tests {
                 "D.md",
             ])),
             Ok(ExportArgs {
+                template: remind_me_core::decisions_log::Template::Decisions,
                 project: "mill".into(),
                 include_superseded: true,
                 out: Some("D.md".into()),
                 check: false,
             })
         );
+        for (name, template) in [
+            (
+                "questions",
+                remind_me_core::decisions_log::Template::Questions,
+            ),
+            (
+                "decisions_jsonl",
+                remind_me_core::decisions_log::Template::DecisionsJsonl,
+            ),
+        ] {
+            assert_eq!(
+                parse_export_args(&args(&["--template", name, "--project", "mill"]))
+                    .map(|a| a.template),
+                Ok(template)
+            );
+        }
         assert_eq!(
             parse_export_args(&args(&[
                 "--template",
@@ -2656,6 +2680,13 @@ mod tests {
             &["--template", "decisions"],
             &["--template", "decisions", "--project", "mill", "stray"],
             &["--template", "decisions", "--project", "mill", "--check"],
+            &[
+                "--template",
+                "questions",
+                "--project",
+                "mill",
+                "--include-superseded",
+            ],
             &["--template"],
         ] {
             assert!(parse_export_args(&args(bad)).is_err(), "{bad:?}");
