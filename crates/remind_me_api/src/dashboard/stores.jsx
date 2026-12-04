@@ -410,15 +410,20 @@ function useDialogStore() {
   // A new window starts from the first page.
   const setWindow = useCallback((s, u) => { setSince(s); setUntil(u); setOffset(0); }, []);
 
+  // The same for the reader: only the latest open may fill it, and closing
+  // it voids any open still in flight.
+  const reader = useRef(0);
   const open = useCallback(async (captureId) => {
+    const ticket = ++reader.current;
     setReading(null); setReadError(null);
     try {
       const data = await api("/dialogs/" + encodeURIComponent(captureId));
+      if (ticket !== reader.current) return;
       if (data.error) setReadError(data.error === "Not found" ? "No visible dialog for capture " + captureId : data.error);
       else setReading(data);
-    } catch (e) { setReadError("Could not load the dialog: " + e.message); }
+    } catch (e) { if (ticket === reader.current) setReadError("Could not load the dialog: " + e.message); }
   }, []);
-  const close = useCallback(() => { setReading(null); setReadError(null); }, []);
+  const close = useCallback(() => { reader.current++; setReading(null); setReadError(null); }, []);
 
   return { since, until, setWindow, offset, setOffset, pageSize: PAGE, page, loading, error, refresh, reading, readError, open, close };
 }
