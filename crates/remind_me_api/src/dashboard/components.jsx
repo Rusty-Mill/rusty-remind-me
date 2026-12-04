@@ -250,8 +250,8 @@ function Modal({open, onClose, title, children, width}) {
 }
 
 // Dialogs view (#1651): newest first, a since/until filter, and a read-only
-// reader. Day inputs go to the API as dates, which the server reads as whole
-// days, so "To" includes the day it names.
+// reader. Day inputs are local days (see useDialogStore); "To" includes the
+// day it names.
 function DialogsView({store:d}) {
   const [since, setSince] = useState(d.since);
   const [until, setUntil] = useState(d.until);

@@ -386,8 +386,12 @@ function useDialogStore() {
   const refresh = useCallback(async () => {
     setLoading(true);
     const qs = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
-    if (since) qs.set("since", since);
-    if (until) qs.set("until", until);
+    // Days are sent as instants at the browser's local midnight: a bare date
+    // would read as a whole-day span, and a From alone would then end with
+    // its own day. To includes its day, so it sends the next midnight.
+    const midnight = (day, plusDays) => { const d = new Date(day + "T00:00"); d.setDate(d.getDate() + plusDays); return d.toISOString(); };
+    if (since) qs.set("since", midnight(since, 0));
+    if (until) qs.set("until", midnight(until, 1));
     try {
       const data = await api("/dialogs?" + qs.toString());
       if (data.error) { setError(data.error); setPage({ items: [], has_more: false, total: null }); }
