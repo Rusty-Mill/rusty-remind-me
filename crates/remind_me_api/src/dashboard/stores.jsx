@@ -382,8 +382,12 @@ function useDialogStore() {
   const [error, setError] = useState(null);
   const [reading, setReading] = useState(null); // {capture_id, title, parts, summary}
   const [readError, setReadError] = useState(null);
+  // Only the latest listing request may set state: an older one that lands
+  // late would show another range or page under the current controls.
+  const latest = useRef(0);
 
   const refresh = useCallback(async () => {
+    const ticket = ++latest.current;
     setLoading(true);
     const qs = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
     // Days are sent as instants at the browser's local midnight: a bare date
@@ -394,9 +398,10 @@ function useDialogStore() {
     if (until) qs.set("until", midnight(until, 1));
     try {
       const data = await api("/dialogs?" + qs.toString());
+      if (ticket !== latest.current) return;
       if (data.error) { setError(data.error); setPage({ items: [], has_more: false, total: null }); }
       else { setError(null); setPage(data); }
-    } catch (e) { setError("Could not load dialogs: " + e.message); }
+    } catch (e) { if (ticket !== latest.current) return; setError("Could not load dialogs: " + e.message); }
     setLoading(false);
   }, [since, until, offset]);
 
