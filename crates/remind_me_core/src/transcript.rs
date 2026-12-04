@@ -700,7 +700,9 @@ fn dialog_rows(
         Some(id) => get_capture(store, id)?,
         None => None,
     };
-    let mut rows = vec![first.clone()];
+    let mut first = first.clone();
+    crate::dialog_read::body_from_store(store, &mut first)?;
+    let mut rows = vec![first];
     if let Some(capture) = capture {
         rows.extend(capture.continuations().into_iter().cloned());
     }

@@ -60,6 +60,10 @@ pub struct Report {
     /// The `store_only` rows older than [`STORE_ONLY_GRACE`]: a finding.
     #[serde(default)]
     pub store_only_stale: Vec<String>,
+    /// Primary mode: live non-dialog memories whose `capture_id` names no
+    /// dialog in the store (D76's after-switch check, D132 (1)). A finding.
+    #[serde(default)]
+    pub unresolved_capture: Vec<String>,
 }
 
 /// How long a primary-mode store row may wait for its `memories` row before
@@ -98,6 +102,7 @@ impl Report {
             + self.no_memory.len()
             + self.drift.len()
             + self.store_only_stale.len()
+            + self.unresolved_capture.len()
     }
 }
 
@@ -274,7 +279,10 @@ pub fn check(store: &Store<'_>, depth: Depth) -> Result<Option<Report>> {
         .map(|m| (m.id.clone(), m))
         .collect();
     let orphans = Orphans::for_mode(crate::dialog_shadow::mode(), chrono::Utc::now());
-    let report = reconcile(&memories, &dialogs, &blobs, depth, live, orphans)?;
+    let mut report = reconcile(&memories, &dialogs, &blobs, depth, live, orphans)?;
+    if matches!(orphans, Orphans::StoreOnly { .. }) {
+        report.unresolved_capture = unresolved_captures(&memories, &dialogs)?;
+    }
     RUNS.fetch_add(1, Ordering::Relaxed);
     LAST_FINDINGS.store(report.findings() as u64, Ordering::Relaxed);
     Ok(Some(report))
@@ -320,6 +328,25 @@ fn reconcile(
     Ok(report)
 }
 
+/// Live non-dialog memories whose `capture_id` names no dialog in `dialogs`,
+/// by id, sorted.
+fn unresolved_captures(memories: &Memories<'_>, dialogs: &SqliteDialogs) -> Result<Vec<String>> {
+    let mut captures = std::collections::HashSet::new();
+    dialogs.scan(&mut |r| {
+        captures.insert(r.capture_id);
+        Ok(())
+    })?;
+    let mut ids: Vec<String> = memories
+        .exportable(false, None, &[])?
+        .into_iter()
+        .filter(|m| m.category != DIALOG_CATEGORY)
+        .filter(|m| m.capture_id.as_ref().is_some_and(|c| !captures.contains(c)))
+        .map(|m| m.id)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 /// File `r`, a store row with no live `memories` dialog row, under `orphans`.
 fn orphan(report: &mut Report, orphans: Orphans, r: DialogRecord) {
     let Orphans::StoreOnly { stale_before } = orphans else {
@@ -340,7 +367,8 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
     format!(
         "rusty-remind-me: dialog store {}: {} rows, {} findings \
          (blob missing {}, blob mismatch {}, no memory {}, drift {}, \
-         store-only over an hour {}), {} store-only, {} not yet migrated, \
+         store-only over an hour {}, unresolved capture {}), {} store-only, \
+         {} not yet migrated, \
          checked in {millis} ms",
         path.display(),
         report.rows,
@@ -350,6 +378,7 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
         report.no_memory.len(),
         report.drift.len(),
         report.store_only_stale.len(),
+        report.unresolved_capture.len(),
         report.store_only.len(),
         report.not_migrated,
     )
