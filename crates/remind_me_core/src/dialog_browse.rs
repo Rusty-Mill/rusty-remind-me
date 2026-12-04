@@ -1,0 +1,256 @@
+//! Read-only dialog browsing for the dashboard (#1651).
+//!
+//! Two reads, both on `memories`, which stays the record and the authority
+//! on visibility in the D82 shadow phase:
+//!
+//! - [`list`]: dialog rows newest first. A bounded `since`/`until` window goes
+//!   through the search's dated listing, which the dialog store bounds
+//!   (#1650, D172, D175); an unbounded one is the ordinary `memories` list.
+//!   Items carry a short preview, never the body.
+//! - [`read`]: every dialog row of one capture, in order, plus its summary.
+//!
+//! Nothing here writes, edits or deletes (D13).
+
+use crate::db::curation::Curation;
+use crate::db::queries::{list_memories, search_memories_deadlined};
+use crate::db::{Result, Store};
+use crate::models::{
+    Memory, MemoryListInput, MemorySearchInput, DIALOG_CATEGORY, LIST_LIMIT_MAX, LIST_LIMIT_MIN,
+};
+use crate::retrieval::Deadline;
+use crate::time_window::{RawTimeWindow, TimeWindow};
+use serde::Serialize;
+
+/// Characters of a dialog shown in a list item.
+pub const PREVIEW_CHARS: usize = 280;
+
+/// What to list: a window, a page, and whether sensitive rows show.
+#[derive(Debug, Clone, Copy)]
+pub struct ListAsk {
+    pub window: TimeWindow,
+    pub limit: usize,
+    pub offset: usize,
+    pub include_sensitive: bool,
+}
+
+/// One dialog row in a listing: enough to pick it, never the whole body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DialogItem {
+    pub id: String,
+    pub capture_id: Option<String>,
+    pub source: String,
+    pub created_at: String,
+    pub title: Option<String>,
+    /// Length of the body in characters.
+    pub chars: usize,
+    /// The first [`PREVIEW_CHARS`] characters.
+    pub preview: String,
+}
+
+/// A page of [`DialogItem`]s, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DialogPage {
+    pub items: Vec<DialogItem>,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+    /// Rows in the whole listing; `None` for a dated window, which the
+    /// search answers without a count.
+    pub total: Option<usize>,
+}
+
+/// One dialog row of a capture, whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DialogPart {
+    pub id: String,
+    pub source: String,
+    pub created_at: String,
+    pub chunk_index: Option<i64>,
+    pub content: String,
+}
+
+/// The summary a capture's dialog belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SummaryRef {
+    pub id: String,
+    pub title: Option<String>,
+}
+
+/// A capture's dialog, read whole: its parts in order and its summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DialogRead {
+    pub capture_id: String,
+    pub title: Option<String>,
+    pub parts: Vec<DialogPart>,
+    pub summary: Option<SummaryRef>,
+}
+
+/// The window `since` and `until` name, parsed as search parses them, from
+/// now. A blank bound is unset.
+///
+/// # Errors
+///
+/// A message naming the bound that is none of the accepted forms, or a
+/// window that ends at or before it starts.
+pub fn window(since: Option<&str>, until: Option<&str>) -> std::result::Result<TimeWindow, String> {
+    let bound = |v: Option<&str>| {
+        v.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let raw = RawTimeWindow {
+        since: bound(since),
+        until: bound(until),
+        time_field: None,
+    };
+    TimeWindow::resolve(&raw, chrono::Utc::now())
+}
+
+/// Dialog rows newest first, a page at a time.
+///
+/// # Errors
+///
+/// [`crate::db::StoreError::Invalid`] for a limit below
+/// [`LIST_LIMIT_MIN`], or when the dated listing cannot read the dialog
+/// store (missing beside the database, or past the search deadline);
+/// any other store error as it comes.
+pub fn list(store: &Store<'_>, ask: &ListAsk) -> Result<DialogPage> {
+    let limit = ask.limit.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX);
+    if ask.window.is_unbounded() {
+        return list_all(store, ask, limit);
+    }
+    list_window(store, ask, limit)
+}
+
+fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
+    let page = list_memories(
+        store,
+        &MemoryListInput {
+            scope: Default::default(),
+            category: Some(DIALOG_CATEGORY.to_string()),
+            source: None,
+            tags: None,
+            include_sensitive: ask.include_sensitive,
+            limit,
+            offset: ask.offset,
+            response_format: Default::default(),
+        },
+    )?;
+    Ok(DialogPage {
+        has_more: page.total > page.offset + page.memories.len(),
+        items: page.memories.iter().map(item).collect(),
+        offset: page.offset,
+        limit: page.limit,
+        total: Some(page.total),
+    })
+}
+
+/// The search lists a window with no offset, so ask it for one row past the
+/// page and cut here: the extra row says whether more follow.
+fn list_window(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
+    let input = MemorySearchInput {
+        query: String::new(),
+        category: Some(DIALOG_CATEGORY.to_string()),
+        limit: ask.offset + limit + 1,
+        token_budget: 0,
+        include_sensitive: ask.include_sensitive,
+        window: ask.window,
+        ..Default::default()
+    };
+    let hits = search_memories_deadlined(store, &input, None, Deadline::from_env())?.results;
+    let mut rows: Vec<Memory> = hits
+        .into_iter()
+        .skip(ask.offset)
+        .map(|r| r.memory)
+        .collect();
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
+    Ok(DialogPage {
+        items: rows.iter().map(item).collect(),
+        offset: ask.offset,
+        limit,
+        has_more,
+        total: None,
+    })
+}
+
+/// A capture's dialog, whole, or `None` when nothing shows for it.
+///
+/// Dialog rows are ordered by `chunk_index`, then creation, then id, so an
+/// imported file split into several rows reads in order. Fails closed: a
+/// capture with any hidden dialog row (sensitive without
+/// `include_sensitive`, or quarantined) reads as `None`, so its existence
+/// does not leak and no part is served alone.
+///
+/// # Errors
+///
+/// Any store error, as it comes.
+pub fn read(
+    store: &Store<'_>,
+    capture_id: &str,
+    include_sensitive: bool,
+) -> Result<Option<DialogRead>> {
+    let rows: Vec<Memory> = Curation::new(store)
+        .capture_rows(capture_id)?
+        .into_iter()
+        .filter(|m| m.deleted_at.is_none())
+        .collect();
+    let (mut dialogs, rest): (Vec<Memory>, Vec<Memory>) = rows
+        .into_iter()
+        .partition(|m| m.category == DIALOG_CATEGORY);
+    if dialogs.is_empty() || dialogs.iter().any(|m| hidden(m, include_sensitive)) {
+        return Ok(None);
+    }
+    dialogs.sort_by(|a, b| {
+        (a.chunk_index, &a.created_at, &a.id).cmp(&(b.chunk_index, &b.created_at, &b.id))
+    });
+    let summary = rest
+        .iter()
+        .filter(|m| !hidden(m, include_sensitive))
+        .find(|m| meta_str(m, "type") == Some("summary"))
+        .map(|m| SummaryRef {
+            id: m.id.clone(),
+            title: meta_str(m, "title").map(str::to_string),
+        });
+    let title = summary.as_ref().and_then(|s| s.title.clone()).or_else(|| {
+        dialogs
+            .iter()
+            .find_map(|m| meta_str(m, "title").map(str::to_string))
+    });
+    Ok(Some(DialogRead {
+        capture_id: capture_id.to_string(),
+        title,
+        parts: dialogs.into_iter().map(part).collect(),
+        summary,
+    }))
+}
+
+fn hidden(m: &Memory, include_sensitive: bool) -> bool {
+    (m.sensitive && !include_sensitive) || crate::quarantine::is_quarantined(&m.metadata)
+}
+
+fn meta_str<'m>(m: &'m Memory, key: &str) -> Option<&'m str> {
+    m.metadata.get(key).and_then(|v| v.as_str())
+}
+
+fn item(m: &Memory) -> DialogItem {
+    DialogItem {
+        id: m.id.clone(),
+        capture_id: m.capture_id.clone(),
+        source: m.source.clone(),
+        created_at: m.created_at.clone(),
+        title: meta_str(m, "title").map(str::to_string),
+        chars: m.content.chars().count(),
+        preview: m.content.chars().take(PREVIEW_CHARS).collect(),
+    }
+}
+
+fn part(m: Memory) -> DialogPart {
+    DialogPart {
+        id: m.id,
+        source: m.source,
+        created_at: m.created_at,
+        chunk_index: m.chunk_index,
+        content: m.content,
+    }
+}

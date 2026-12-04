@@ -448,6 +448,60 @@ pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
     }
 }
 
+// ---------------------------------------------------------------------------
+// Dialogs (#1651): read-only browse and reader
+// ---------------------------------------------------------------------------
+
+/// `?include_sensitive=1|true|yes` opts in, as on `GET /api/memories`.
+fn include_sensitive(req: &Request) -> bool {
+    req.query_str("include_sensitive")
+        .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+}
+
+/// `core::dialog_browse::list`: dialog rows newest first, a page at a time,
+/// optionally in a `since`/`until` window parsed as search parses it. A bad
+/// bound, or a dated listing the dialog store cannot answer, is a 400.
+pub fn api_dialogs(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let limit = match int_query(req, "limit", 50) {
+        Ok(v) => v.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX),
+        Err(e) => return e,
+    };
+    let offset = match int_query(req, "offset", 0) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let window = match core::dialog_browse::window(req.query_str("since"), req.query_str("until")) {
+        Ok(w) => w,
+        Err(why) => return err(400, why),
+    };
+    let ask = core::dialog_browse::ListAsk {
+        window,
+        limit,
+        offset,
+        include_sensitive: include_sensitive(req),
+    };
+    match core::dialog_browse::list(store, &ask) {
+        Ok(page) => ok(page),
+        Err(StoreError::Invalid(why)) => err(400, why),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `core::dialog_browse::read`: one capture's dialog, whole and in order.
+/// 404 when nothing shows for the id, hidden rows included.
+pub fn api_dialog(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    match core::dialog_browse::read(store, &params["capture_id"], include_sensitive(req)) {
+        Ok(Some(dialog)) => ok(dialog),
+        Ok(None) => err(404, "Not found"),
+        Err(e) => internal_err(e),
+    }
+}
+
 pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params) -> (u16, Body) {
     let id = &params["memory_id"];
     match queries::get_memory_by_id(store, id) {
@@ -1621,6 +1675,16 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/reminders",
         handler: api_set_reminder,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/dialogs",
+        handler: api_dialogs,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/dialogs/{capture_id}",
+        handler: api_dialog,
     },
     Route {
         methods: &["GET"],

@@ -15,6 +15,7 @@ function App() {
   const savedSearchStore = useSavedSearchStore();
   const projectStore = useProjectStore();
   const ops = useOpsStore();
+  const dialogStore = useDialogStore();
   const [view, setView] = useState("browse");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
@@ -80,6 +81,8 @@ function App() {
   const handleEdit = async data => { if (editMemory) { await store.update(editMemory.id, data); setEditMemory(null); } };
   const handleDelete = async id => { await store.remove(id); setDeleteConfirm(null); };
   const toggleExpand = id => setExpandedIds(prev => { const n=new Set(prev); n.has(id)?n.delete(id):n.add(id); return n; });
+  // A summary's "Dialog" button: the Dialogs view, open on that capture.
+  const openDialog = captureId => { setView("dialogs"); dialogStore.open(captureId); };
   const handleTagClick = tag => { if (!filterTags.includes(tag)) setFilterTags([...filterTags, tag]); };
   const handleWikiNavigate = slug => { wikiStore.openPage(slug); setWikiQuery(""); setWikiSearchResults(null); };
   const handleEntityNavigate = name => { entityStore.openEntity(name); setEntityQuery(""); };
@@ -161,7 +164,7 @@ function App() {
       React.createElement("div",{style:{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}},
         store.loading && React.createElement("span",{style:{color:theme.textMuted}}, React.createElement(Icons.Loader)),
         React.createElement("div",{style:{display:"flex",background:theme.surface,borderRadius:6,border:"1px solid "+theme.border,overflow:"hidden"}},
-          [["browse","Browse"],["stats","Stats"],["wiki","Wiki"],["entities","Entities"],["projects","Projects"],["reminders","Reminders"],["searches","Searches"]].map(([v,l])=>React.createElement("button",{key:v,onClick:()=>setView(v),style:{padding:"10px 14px",minHeight:40,border:"none",fontSize:12,fontFamily:mono,fontWeight:500,cursor:"pointer",background:view===v?theme.accent:"transparent",color:view===v?"#fff":theme.textSecondary,transition:"all 0.15s"}},
+          [["browse","Browse"],["stats","Stats"],["wiki","Wiki"],["entities","Entities"],["projects","Projects"],["reminders","Reminders"],["searches","Searches"],["dialogs","Dialogs"]].map(([v,l])=>React.createElement("button",{key:v,onClick:()=>setView(v),style:{padding:"10px 14px",minHeight:40,border:"none",fontSize:12,fontFamily:mono,fontWeight:500,cursor:"pointer",background:view===v?theme.accent:"transparent",color:view===v?"#fff":theme.textSecondary,transition:"all 0.15s"}},
             l,
             v==="wiki" && wikiStore.status.pending_compile>0 && React.createElement("span",{style:{marginLeft:6,padding:"1px 6px",borderRadius:8,background:view===v?"rgba(255,255,255,0.25)":theme.warningSubtle,color:view===v?"#fff":theme.warning,fontSize:10,fontWeight:700}}, wikiStore.status.pending_compile),
             // Overdue means a reminder came due with nothing running to
@@ -267,7 +270,7 @@ function App() {
           React.createElement("div",{style:{fontSize:12,color:theme.textMuted,fontFamily:mono,marginBottom:12}}, store.memories.length+" "+(store.memories.length===1?"memory":"memories")+(searchQuery||filterCategory||filterTags.length?" matching filters":"")),
           // Cards
           React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:10}},
-            store.memories.map(m=>React.createElement(MemoryCard,{key:m.id,memory:m,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:handleTagClick,onRemind:setRemindMemory,expanded:expandedIds.has(m.id),onToggle:()=>toggleExpand(m.id)})),
+            store.memories.map(m=>React.createElement(MemoryCard,{key:m.id,memory:m,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:handleTagClick,onRemind:setRemindMemory,onOpenDialog:openDialog,expanded:expandedIds.has(m.id),onToggle:()=>toggleExpand(m.id)})),
             store.memories.length===0 && !store.loading && React.createElement("div",{style:{textAlign:"center",padding:"60px 20px",color:theme.textMuted}},
               React.createElement("div",{style:{fontSize:40,marginBottom:12}},"\u2205"),
               React.createElement("div",{style:{fontSize:15,marginBottom:6}},"No memories found"),
@@ -340,6 +343,9 @@ function App() {
           React.createElement("div",{style:{fontSize:15,marginBottom:6}}, entityStore.entities.length===0 ? "No entities yet" : "Select an entity"),
           React.createElement("div",{style:{fontSize:13}}, entityStore.entities.length===0 ? "Entities are created automatically when Claude extracts facts via remind_me_decompose or remind_me_annotate." : "Pick an entity from the list on the left.")
         )) :
+        view==="dialogs" ?
+        // Dialogs view (#1651): read-only browse and reader.
+        React.createElement(DialogsView,{store:dialogStore}) :
         view==="reminders" ?
         // Reminders view — remind_me_list_reminders, with the set/clear half
         // reachable from every card's clock button.
@@ -358,7 +364,7 @@ function App() {
           ),
           reminderStore.error && React.createElement("div",{style:{padding:"10px 14px",borderRadius:6,background:theme.dangerSubtle,border:"1px solid "+theme.danger+"40",color:theme.danger,fontSize:13,fontFamily:mono,marginBottom:12}}, reminderStore.error),
           React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:10}},
-            reminderStore.reminders.map(m=>React.createElement(MemoryCard,{key:m.id,memory:m,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:t=>{setFilterTags([t]);setView("browse")},onRemind:setRemindMemory,expanded:expandedIds.has(m.id),onToggle:()=>toggleExpand(m.id)})),
+            reminderStore.reminders.map(m=>React.createElement(MemoryCard,{key:m.id,memory:m,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:t=>{setFilterTags([t]);setView("browse")},onRemind:setRemindMemory,onOpenDialog:openDialog,expanded:expandedIds.has(m.id),onToggle:()=>toggleExpand(m.id)})),
             reminderStore.reminders.length===0 && !reminderStore.loading && React.createElement("div",{style:{textAlign:"center",padding:"60px 20px",color:theme.textMuted}},
               React.createElement("div",{style:{color:theme.textMuted,marginBottom:12,display:"flex",justifyContent:"center"}}, React.createElement(Icons.Clock)),
               React.createElement("div",{style:{fontSize:15,marginBottom:6}}, reminderStore.when==="overdue" ? "Nothing overdue" : "No reminders set"),
@@ -485,7 +491,7 @@ function App() {
             savedSearchRun.error
               ? React.createElement("div",{style:{padding:"10px 14px",borderRadius:6,background:theme.dangerSubtle,border:"1px solid "+theme.danger+"40",color:theme.danger,fontSize:13,fontFamily:mono}}, savedSearchRun.error)
               : React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:10}},
-                  (savedSearchRun.results||[]).map(r=>React.createElement(MemoryCard,{key:r.memory.id,memory:r.memory,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:t=>{setFilterTags([t]);setView("browse")},onRemind:setRemindMemory,expanded:expandedIds.has(r.memory.id),onToggle:()=>toggleExpand(r.memory.id)})),
+                  (savedSearchRun.results||[]).map(r=>React.createElement(MemoryCard,{key:r.memory.id,memory:r.memory,onEdit:setEditMemory,onDelete:setDeleteConfirm,onTagClick:t=>{setFilterTags([t]);setView("browse")},onRemind:setRemindMemory,onOpenDialog:openDialog,expanded:expandedIds.has(r.memory.id),onToggle:()=>toggleExpand(r.memory.id)})),
                   (savedSearchRun.results||[]).length===0 && React.createElement("div",{style:{fontSize:13,color:theme.textMuted,fontFamily:sans,padding:"8px 2px"}},"Nothing matches this search right now.")
                 )
           )

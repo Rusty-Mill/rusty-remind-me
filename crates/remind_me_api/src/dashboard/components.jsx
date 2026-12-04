@@ -47,7 +47,7 @@ function toLocalInputValue(iso) {
   return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+"T"+pad(d.getHours())+":"+pad(d.getMinutes());
 }
 
-function MemoryCard({memory:m, onEdit, onDelete, onTagClick, onRemind, expanded, onToggle}) {
+function MemoryCard({memory:m, onEdit, onDelete, onTagClick, onRemind, onOpenDialog, expanded, onToggle}) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => { navigator.clipboard.writeText(m.content); setCopied(true); setTimeout(()=>setCopied(false),1500); };
   const isLong = m.content.length > 200;
@@ -66,6 +66,8 @@ function MemoryCard({memory:m, onEdit, onDelete, onTagClick, onRemind, expanded,
       ),
       React.createElement("div", {style:{display:"flex",gap:4}},
         React.createElement("button", {onClick:handleCopy,title:"Copy",style:iconBtn}, copied ? React.createElement(Icons.Check) : React.createElement(Icons.Copy)),
+        // A summary links to its verbatim dialog by capture id (#1651).
+        onOpenDialog && m.capture_id && m.metadata?.type==="summary" && React.createElement("button", {onClick:()=>onOpenDialog(m.capture_id),title:"Open dialog",style:{...iconBtn,fontSize:11,fontFamily:mono,width:"auto",padding:"0 8px"}}, "Dialog"),
         onRemind && React.createElement("button", {onClick:()=>onRemind(m),title:m.remind_at?"Change reminder":"Set reminder",style:{...iconBtn,color:m.remind_at?theme.warning:theme.textSecondary}}, React.createElement(Icons.Clock)),
         React.createElement("button", {onClick:()=>onEdit(m),title:"Edit",style:iconBtn}, React.createElement(Icons.Edit)),
         React.createElement("button", {onClick:()=>onDelete(m.id),title:"Delete",style:{...iconBtn,color:theme.danger}}, React.createElement(Icons.Trash))
@@ -243,6 +245,67 @@ function Modal({open, onClose, title, children, width}) {
         React.createElement("button",{onClick:onClose,style:{...iconBtn,color:theme.textMuted}}, React.createElement(Icons.X))
       ),
       children
+    )
+  );
+}
+
+// Dialogs view (#1651): newest first, a since/until filter, and a read-only
+// reader. Day inputs go to the API as dates, which the server reads as whole
+// days, so "To" includes the day it names.
+function DialogsView({store:d}) {
+  const [since, setSince] = useState(d.since);
+  const [until, setUntil] = useState(d.until);
+  const when = iso => { try { return new Date(iso).toLocaleString(); } catch (e) { return iso; } };
+  const banner = msg => React.createElement("div",{style:{padding:"10px 14px",borderRadius:6,background:theme.dangerSubtle,border:"1px solid "+theme.danger+"40",color:theme.danger,fontSize:13,fontFamily:mono,marginBottom:12}}, msg);
+  const btn = {padding:"8px 14px",minHeight:40,borderRadius:6,border:"1px solid "+theme.border,background:"transparent",color:theme.textSecondary,fontSize:12,fontFamily:mono,cursor:"pointer"};
+
+  if (d.reading || d.readError) {
+    const r = d.reading;
+    return React.createElement("div",null,
+      React.createElement("button",{onClick:d.close,style:{...btn,marginBottom:16}},"← Back to dialogs"),
+      d.readError && banner(d.readError),
+      r && React.createElement("div",null,
+        React.createElement("h2",{style:{fontFamily:sans,fontWeight:700,fontSize:22,margin:"0 0 6px",letterSpacing:"-0.02em"}}, r.title || "Untitled dialog"),
+        React.createElement("div",{style:{fontSize:11,color:theme.textMuted,fontFamily:mono,marginBottom:16}},
+          "capture "+r.capture_id+(r.summary?" · summary "+r.summary.id:"")+" · "+r.parts.length+(r.parts.length===1?" part":" parts")+" · read-only"),
+        r.parts.map(p=>React.createElement("div",{key:p.id,style:{background:theme.surface,border:"1px solid "+theme.border,borderRadius:8,padding:"16px 18px",marginBottom:10}},
+          React.createElement("div",{style:{fontSize:11,color:theme.textMuted,fontFamily:mono,marginBottom:8}}, p.source+" · "+when(p.created_at)+(p.chunk_index!=null?" · chunk "+p.chunk_index:"")),
+          React.createElement("pre",{style:{margin:0,fontFamily:mono,fontSize:13,lineHeight:1.6,color:theme.text,whiteSpace:"pre-wrap",wordBreak:"break-word"}}, p.content)
+        ))
+      )
+    );
+  }
+
+  const items = d.page.items || [];
+  return React.createElement("div",null,
+    React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:12,marginBottom:16,flexWrap:"wrap"}},
+      React.createElement("h2",{style:{fontFamily:sans,fontWeight:700,fontSize:22,margin:0,letterSpacing:"-0.02em"}},"Dialogs"),
+      React.createElement("form",{onSubmit:e=>{e.preventDefault();d.setWindow(since,until)},style:{display:"flex",gap:8,alignItems:"flex-end",flexWrap:"wrap"}},
+        React.createElement("label",null, React.createElement("div",{style:labelSt},"From"), React.createElement("input",{type:"date",value:since,onChange:e=>setSince(e.target.value),style:{...inputSt,width:160}})),
+        React.createElement("label",null, React.createElement("div",{style:labelSt},"To"), React.createElement("input",{type:"date",value:until,onChange:e=>setUntil(e.target.value),style:{...inputSt,width:160}})),
+        React.createElement("button",{type:"submit",style:{...btn,background:theme.accent,color:"#fff",border:"none"}},"Filter"),
+        (d.since||d.until) && React.createElement("button",{type:"button",onClick:()=>{setSince("");setUntil("");d.setWindow("","")},style:btn},"Clear")
+      )
+    ),
+    React.createElement("div",{style:{fontSize:12,color:theme.textMuted,fontFamily:mono,marginBottom:12}},
+      "Newest first"+(d.page.total!=null?" · "+d.page.total+" dialogs":"")+". Open one to read it whole."),
+    d.error && banner(d.error),
+    React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:8}},
+      items.map(it=>React.createElement("button",{key:it.id,onClick:()=>it.capture_id&&d.open(it.capture_id),disabled:!it.capture_id,title:it.capture_id?"Read this dialog":"This row has no capture id",
+        style:{textAlign:"left",background:theme.surface,border:"1px solid "+theme.border,borderRadius:8,padding:"12px 16px",cursor:it.capture_id?"pointer":"default",color:theme.text}},
+        React.createElement("div",{style:{display:"flex",justifyContent:"space-between",gap:12,marginBottom:4}},
+          React.createElement("span",{style:{fontFamily:sans,fontWeight:600,fontSize:14}}, it.title || "Untitled dialog"),
+          React.createElement("span",{style:{fontSize:11,color:theme.textMuted,fontFamily:mono,whiteSpace:"nowrap"}}, it.source+" · "+when(it.created_at))
+        ),
+        React.createElement("div",{style:{fontSize:13,color:theme.textSecondary,fontFamily:sans,whiteSpace:"pre-wrap",wordBreak:"break-word"}}, it.preview+(it.chars>it.preview.length?"…":"")),
+        React.createElement("div",{style:{fontSize:11,color:theme.textMuted,fontFamily:mono,marginTop:4}}, it.chars.toLocaleString()+" chars")
+      )),
+      items.length===0 && !d.loading && !d.error && React.createElement("div",{style:{textAlign:"center",padding:"60px 20px",color:theme.textMuted,fontSize:15}},
+        (d.since||d.until) ? "No dialogs in this range" : "No dialogs yet")
+    ),
+    (d.offset>0 || d.page.has_more) && React.createElement("div",{style:{display:"flex",gap:8,justifyContent:"center",marginTop:16}},
+      React.createElement("button",{disabled:d.offset===0,onClick:()=>d.setOffset(Math.max(0,d.offset-d.pageSize)),style:btn},"← Newer"),
+      React.createElement("button",{disabled:!d.page.has_more,onClick:()=>d.setOffset(d.offset+d.pageSize),style:btn},"Older →")
     )
   );
 }

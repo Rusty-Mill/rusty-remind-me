@@ -369,3 +369,47 @@ function useProjectStore() {
 
   return { byStage, count, invalid, proposals, loading, error, refresh, answer };
 }
+
+// Dialogs (#1651, D214, D215) -- read-only browse over GET /api/dialogs and
+// the reader over GET /api/dialogs/{capture_id}. Nothing here writes (D13).
+function useDialogStore() {
+  const PAGE = 50;
+  const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState({ items: [], has_more: false, total: null });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [reading, setReading] = useState(null); // {capture_id, title, parts, summary}
+  const [readError, setReadError] = useState(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    const qs = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    if (since) qs.set("since", since);
+    if (until) qs.set("until", until);
+    try {
+      const data = await api("/dialogs?" + qs.toString());
+      if (data.error) { setError(data.error); setPage({ items: [], has_more: false, total: null }); }
+      else { setError(null); setPage(data); }
+    } catch (e) { setError("Could not load dialogs: " + e.message); }
+    setLoading(false);
+  }, [since, until, offset]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  // A new window starts from the first page.
+  const setWindow = useCallback((s, u) => { setSince(s); setUntil(u); setOffset(0); }, []);
+
+  const open = useCallback(async (captureId) => {
+    setReading(null); setReadError(null);
+    try {
+      const data = await api("/dialogs/" + encodeURIComponent(captureId));
+      if (data.error) setReadError(data.error === "Not found" ? "No visible dialog for capture " + captureId : data.error);
+      else setReading(data);
+    } catch (e) { setReadError("Could not load the dialog: " + e.message); }
+  }, []);
+  const close = useCallback(() => { setReading(null); setReadError(null); }, []);
+
+  return { since, until, setWindow, offset, setOffset, pageSize: PAGE, page, loading, error, refresh, reading, readError, open, close };
+}
