@@ -237,9 +237,14 @@ fn a_missing_body_is_reported_not_indexed() {
     });
     std::fs::remove_file(index_file(&store_dir(&dir))).unwrap();
     std::fs::remove_dir_all(store_dir(&dir).join("blobs")).unwrap();
+    let id = made.unwrap().dialog_id;
     let report = catch_up(&store_dir(&dir)).unwrap();
-    assert_eq!(report.unreadable, [made.unwrap().dialog_id]);
+    assert_eq!(report.unreadable, std::slice::from_ref(&id));
     assert_eq!(report.indexed, 0);
+    // A full rebuild reports the outcome of its last pass, once.
+    let rebuilt = rebuild(&store_dir(&dir)).unwrap();
+    assert_eq!(rebuilt.unreadable, [id]);
+    assert_eq!(rebuilt.indexed, 0);
 }
 
 #[test]
