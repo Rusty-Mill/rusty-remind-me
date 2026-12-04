@@ -369,3 +369,61 @@ function useProjectStore() {
 
   return { byStage, count, invalid, proposals, loading, error, refresh, answer };
 }
+
+// Dialogs (#1651, D214, D215) -- read-only browse over GET /api/dialogs and
+// the reader over GET /api/dialogs/{capture_id}. Nothing here writes (D13).
+function useDialogStore() {
+  const PAGE = 50;
+  const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState({ items: [], has_more: false, total: null });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [reading, setReading] = useState(null); // {capture_id, title, parts, summary}
+  const [readError, setReadError] = useState(null);
+  // Only the latest listing request may set state: an older one that lands
+  // late would show another range or page under the current controls.
+  const latest = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const ticket = ++latest.current;
+    setLoading(true);
+    const qs = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    // Days are sent as instants at the browser's local midnight: a bare date
+    // would read as a whole-day span, and a From alone would then end with
+    // its own day. To includes its day, so it sends the next midnight.
+    const midnight = (day, plusDays) => { const d = new Date(day + "T00:00"); d.setDate(d.getDate() + plusDays); return d.toISOString(); };
+    if (since) qs.set("since", midnight(since, 0));
+    if (until) qs.set("until", midnight(until, 1));
+    try {
+      const data = await api("/dialogs?" + qs.toString());
+      if (ticket !== latest.current) return;
+      if (data.error) { setError(data.error); setPage({ items: [], has_more: false, total: null }); }
+      else { setError(null); setPage(data); }
+    } catch (e) { if (ticket !== latest.current) return; setError("Could not load dialogs: " + e.message); }
+    setLoading(false);
+  }, [since, until, offset]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  // A new window starts from the first page.
+  const setWindow = useCallback((s, u) => { setSince(s); setUntil(u); setOffset(0); }, []);
+
+  // The same for the reader: only the latest open may fill it, and closing
+  // it voids any open still in flight.
+  const reader = useRef(0);
+  const open = useCallback(async (captureId) => {
+    const ticket = ++reader.current;
+    setReading(null); setReadError(null);
+    try {
+      const data = await api("/dialogs/" + encodeURIComponent(captureId));
+      if (ticket !== reader.current) return;
+      if (data.error) setReadError(data.error === "Not found" ? "No visible dialog for capture " + captureId : data.error);
+      else setReading(data);
+    } catch (e) { if (ticket === reader.current) setReadError("Could not load the dialog: " + e.message); }
+  }, []);
+  const close = useCallback(() => { reader.current++; setReading(null); setReadError(null); }, []);
+
+  return { since, until, setWindow, offset, setOffset, pageSize: PAGE, page, loading, error, refresh, reading, readError, open, close };
+}
