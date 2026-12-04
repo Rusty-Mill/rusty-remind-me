@@ -42,7 +42,7 @@ fn fresh(name: &str) -> (PathBuf, Database) {
 
 fn done(dir: &Path) {
     test_env::remove_var(ARCHIVE_DIR_ENV);
-    test_env::remove_var(SHADOW_ENV);
+    test_env::set_var(SHADOW_ENV, "0");
     test_env::remove_var(MESSAGE_TOOLS_ENV);
     let _ = std::fs::remove_dir_all(dir);
 }

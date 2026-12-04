@@ -44,13 +44,13 @@ fn fresh(name: &str) -> (PathBuf, Database) {
 fn shadowed(db: &Database, text: &str) -> String {
     test_env::set_var(ENV, "1");
     let made = auto_capture(&db.store(), &input(text));
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     made.unwrap().dialog_id
 }
 
 /// Capture `text` with the shadow write off: a dialog in `memories` only.
 fn unshadowed(db: &Database, text: &str) -> String {
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     auto_capture(&db.store(), &input(text)).unwrap().dialog_id
 }
 
@@ -228,7 +228,7 @@ fn quick_pass_timing_on_a_large_store() {
         )
         .unwrap();
     }
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     let started = std::time::Instant::now();
     let report = check(&db.store(), Depth::Quick).unwrap().unwrap();
     println!(

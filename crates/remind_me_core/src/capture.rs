@@ -132,6 +132,11 @@ fn insert_half(
     stamp.apply(&mut row);
     // A session this store has not heard of (written outside the hook)
     // still appears in `sessions`.
+    // The dialog half, in primary mode: the store first, and its failure
+    // fails the capture before any row is written (D76, D211).
+    if !extract {
+        crate::dialog_shadow::append_first(store, &new_dialog(id, capture_id, &row))?;
+    }
     let session = WriteContext {
         project: row.project.clone(),
         session_id: row.session_id.clone(),
@@ -145,17 +150,7 @@ fn insert_half(
     // The dialog half only, by role: the summary half carries the caller's category, which
     // may itself be `dialog`.
     if !extract {
-        crate::dialog_shadow::record(
-            store,
-            &crate::db::dialogs::NewDialog {
-                id,
-                capture_id,
-                session_id: row.session_id.as_deref(),
-                project: row.project.as_deref(),
-                created_at: now_iso,
-                body: content,
-            },
-        );
+        crate::dialog_shadow::record(store, &new_dialog(id, capture_id, &row));
     }
     // The summary half only: a raw dialog is too long and too noisy for
     // the rules to mean anything.
@@ -163,6 +158,23 @@ fn insert_half(
         crate::boundary::index(store, id, content, &[], true, &[], now_iso)?;
     }
     Ok(())
+}
+
+/// The dialog store row for the dialog half `row`, as it is written to
+/// `memories`.
+fn new_dialog<'a>(
+    id: &'a str,
+    capture_id: &'a str,
+    row: &'a NewMemory,
+) -> crate::db::dialogs::NewDialog<'a> {
+    crate::db::dialogs::NewDialog {
+        id,
+        capture_id,
+        session_id: row.session_id.as_deref(),
+        project: row.project.as_deref(),
+        created_at: &row.created_at,
+        body: &row.content,
+    }
 }
 
 /// Store a conversation as a linked dialog/summary pair.

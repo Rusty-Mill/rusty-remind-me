@@ -35,13 +35,13 @@ fn fresh() -> Database {
 fn no_dialog_store_is_none_and_a_shadowed_capture_makes_one() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let db = fresh();
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     capture(&db);
     assert_eq!(status(&db.store()).unwrap(), None);
 
     test_env::set_var(ENV, "1");
     let id = capture(&db);
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     let found = status(&db.store()).unwrap().unwrap();
     assert_eq!(found.total_rows, 1);
     assert_eq!(found.newest.unwrap().id, id);

@@ -10,6 +10,11 @@
 //! - not yet migrated: how many `memories` dialog rows the store lacks. A
 //!   count, never a finding, until the migration (D3) runs.
 //!
+//! In primary mode (D211) the store is written first, so a store row with no
+//! `memories` row is a capture whose second write has not landed: it is
+//! `store_only`, not `no_memory`, and a finding only once it is older than
+//! [`STORE_ONLY_GRACE`] (D213).
+//!
 //! Nothing is repaired, appended or deleted (D80). On node open the quick
 //! pass runs once on a background thread ([`start_for`]) and logs one
 //! summary line; `rusty-remind-me dialogs check [--full]` prints the ids.
@@ -48,12 +53,51 @@ pub struct Report {
     pub drift: Vec<String>,
     /// Live `memories` dialog rows the store does not hold yet.
     pub not_migrated: u64,
+    /// Primary mode: rows with no live `memories` dialog row (D213). Hidden
+    /// from search until the capture reruns; not a finding.
+    #[serde(default)]
+    pub store_only: Vec<String>,
+    /// The `store_only` rows older than [`STORE_ONLY_GRACE`]: a finding.
+    #[serde(default)]
+    pub store_only_stale: Vec<String>,
+}
+
+/// How long a primary-mode store row may wait for its `memories` row before
+/// the check counts it (D213).
+pub const STORE_ONLY_GRACE: chrono::Duration = chrono::Duration::hours(1);
+
+/// What a store row with no `memories` row means.
+#[derive(Clone, Copy, Debug)]
+enum Orphans {
+    /// Shadow or off: `memories` is the record, so it is a finding.
+    NoMemory,
+    /// Primary: the store was written first. Rows created before `stale_before`
+    /// are findings.
+    StoreOnly {
+        stale_before: chrono::DateTime<chrono::Utc>,
+    },
+}
+
+impl Orphans {
+    /// The rule for the current mode, at `now`.
+    fn for_mode(mode: crate::dialog_shadow::Mode, now: chrono::DateTime<chrono::Utc>) -> Self {
+        match mode {
+            crate::dialog_shadow::Mode::Primary => Self::StoreOnly {
+                stale_before: now - STORE_ONLY_GRACE,
+            },
+            _ => Self::NoMemory,
+        }
+    }
 }
 
 impl Report {
     /// Problems found; `not_migrated` is not one.
     pub fn findings(&self) -> usize {
-        self.blob_missing.len() + self.blob_mismatch.len() + self.no_memory.len() + self.drift.len()
+        self.blob_missing.len()
+            + self.blob_mismatch.len()
+            + self.no_memory.len()
+            + self.drift.len()
+            + self.store_only_stale.len()
     }
 }
 
@@ -229,7 +273,8 @@ pub fn check(store: &Store<'_>, depth: Depth) -> Result<Option<Report>> {
         .into_iter()
         .map(|m| (m.id.clone(), m))
         .collect();
-    let report = reconcile(&memories, &dialogs, &blobs, depth, live)?;
+    let orphans = Orphans::for_mode(crate::dialog_shadow::mode(), chrono::Utc::now());
+    let report = reconcile(&memories, &dialogs, &blobs, depth, live, orphans)?;
     RUNS.fetch_add(1, Ordering::Relaxed);
     LAST_FINDINGS.store(report.findings() as u64, Ordering::Relaxed);
     Ok(Some(report))
@@ -243,6 +288,7 @@ fn reconcile(
     blobs: &BlobStore,
     depth: Depth,
     mut live: HashMap<String, Memory>,
+    orphans: Orphans,
 ) -> Result<Report> {
     let mut report = Report::default();
     dialogs.scan(&mut |r| {
@@ -262,7 +308,7 @@ fn reconcile(
                 .filter(|m| m.category == DIALOG_CATEGORY),
         };
         match found {
-            None => report.no_memory.push(r.id),
+            None => orphan(&mut report, orphans, r),
             Some(m) if !matches_stored(&m, &r) => {
                 report.drift.push(r.id);
             }
@@ -274,12 +320,28 @@ fn reconcile(
     Ok(report)
 }
 
+/// File `r`, a store row with no live `memories` dialog row, under `orphans`.
+fn orphan(report: &mut Report, orphans: Orphans, r: DialogRecord) {
+    let Orphans::StoreOnly { stale_before } = orphans else {
+        report.no_memory.push(r.id);
+        return;
+    };
+    // A time that does not parse cannot be shown to be young: it is stale.
+    let young = chrono::DateTime::parse_from_rfc3339(&r.created_at)
+        .is_ok_and(|at| at.with_timezone(&chrono::Utc) >= stale_before);
+    if !young {
+        report.store_only_stale.push(r.id.clone());
+    }
+    report.store_only.push(r.id);
+}
+
 /// One log line for `report`.
 fn summary(path: &Path, report: &Report, millis: u128) -> String {
     format!(
         "rusty-remind-me: dialog store {}: {} rows, {} findings \
-         (blob missing {}, blob mismatch {}, no memory {}, drift {}), \
-         {} not yet migrated, checked in {millis} ms",
+         (blob missing {}, blob mismatch {}, no memory {}, drift {}, \
+         store-only over an hour {}), {} store-only, {} not yet migrated, \
+         checked in {millis} ms",
         path.display(),
         report.rows,
         report.findings(),
@@ -287,6 +349,8 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
         report.blob_mismatch.len(),
         report.no_memory.len(),
         report.drift.len(),
+        report.store_only_stale.len(),
+        report.store_only.len(),
         report.not_migrated,
     )
 }
@@ -362,9 +426,42 @@ mod tests {
             &blobs,
             Depth::Quick,
             HashMap::new(),
+            Orphans::NoMemory,
         )
         .unwrap();
         assert_eq!(report.findings(), 0, "{report:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn orphan_at(created_at: &str, orphans: Orphans) -> Report {
+        let mut report = Report::default();
+        let r = crate::db::dialogs::conformance::record("mem_x", "cap_x", created_at, "body");
+        orphan(&mut report, orphans, r);
+        report
+    }
+
+    #[test]
+    fn an_orphan_is_no_memory_outside_primary() {
+        let report = orphan_at("2026-12-04T00:00:00Z", Orphans::NoMemory);
+        assert_eq!(report.no_memory, ["mem_x"]);
+        assert!(report.store_only.is_empty());
+        assert_eq!(report.findings(), 1);
+    }
+
+    #[test]
+    fn a_young_store_only_row_is_reported_not_found() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let rule = Orphans::for_mode(crate::dialog_shadow::Mode::Primary, now);
+        let young = orphan_at("2026-12-04T11:30:00Z", rule);
+        assert_eq!(young.store_only, ["mem_x"]);
+        assert!(young.no_memory.is_empty());
+        assert_eq!(young.findings(), 0);
+        let old = orphan_at("2026-12-04T10:59:59Z", rule);
+        assert_eq!(old.store_only_stale, ["mem_x"]);
+        assert_eq!(old.findings(), 1);
+        let unparsed = orphan_at("yesterday", rule);
+        assert_eq!(unparsed.findings(), 1);
     }
 }
