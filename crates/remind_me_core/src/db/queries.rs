@@ -1119,7 +1119,7 @@ fn search_ranked(
         .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
     let store_dialogs =
         !filter.exclude_raw && category_admits_dialogs && crate::dialog_index::ranks_dialogs(store);
-    let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_dialog(m));
+    let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_store_dialog(m));
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
     let mut keyword_hits =
         memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip_dialogs)?;
@@ -1205,7 +1205,7 @@ fn search_ranked(
                     // stronger raw hits would take every slot (ADR-0029).
                     && !(filter.exclude_raw && is_raw_category(&m.category))
                     // Primary mode: dialogs rank by keyword only (D212).
-                    && !(store_dialogs && crate::dialog::is_dialog(m));
+                    && !(store_dialogs && crate::dialog::is_store_dialog(m));
                 if !eligible {
                     return false;
                 }

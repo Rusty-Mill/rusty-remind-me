@@ -20,6 +20,15 @@ pub fn is_dialog(memory: &Memory) -> bool {
     memory.category == DIALOG_CATEGORY
 }
 
+/// Whether `memory`'s text lives in the dialog store: a dialog row that is
+/// not a capture's summary half. A summary may carry the caller's category,
+/// `dialog` included, but only the dialog half and its continuations are
+/// appended to the store (`capture::insert_half`), so a summary is searched
+/// and read from `memories` in every mode.
+pub fn is_store_dialog(memory: &Memory) -> bool {
+    is_dialog(memory) && memory.metadata.get("type").and_then(|t| t.as_str()) != Some("summary")
+}
+
 /// Refuse an edit, supersede, merge or delete of a dialog row.
 pub fn refuse_dialog_edit(memory: &Memory) -> Result<()> {
     refuse_category(&memory.id, &memory.category)
