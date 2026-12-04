@@ -292,3 +292,48 @@ fn a_search_that_cannot_return_dialogs_needs_no_index() {
     let found = in_mode("primary", || ids(&db, &facts));
     assert_eq!(found, BTreeSet::from([fact]));
 }
+
+#[test]
+fn dialogs_compete_by_rank_not_by_the_other_index_bm25() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db) = fresh("calibrate");
+    let heavy = "kestrel ".repeat(20);
+    insert_dialog(&db, dialog_row("mem_d1", &format!("user: {heavy}")));
+    insert_dialog(&db, dialog_row("mem_d2", &format!("assistant: {heavy}")));
+    {
+        // The store guard is held only here: a search takes its own.
+        let store = db.store();
+        let memories = Memories::new(&store);
+        for n in 0..6 {
+            memories
+                .insert(&NewMemory {
+                    category: "fact".into(),
+                    ..NewMemory::new(
+                        format!("mem_f{n}"),
+                        "a kestrel once flew past",
+                        "2026-12-01T00:00:00Z",
+                    )
+                })
+                .unwrap();
+        }
+        for n in 0..100 {
+            memories
+                .insert(&NewMemory {
+                    category: "fact".into(),
+                    ..NewMemory::new(
+                        format!("mem_other{n}"),
+                        "lunch plans",
+                        "2026-12-01T00:00:00Z",
+                    )
+                })
+                .unwrap();
+        }
+    }
+    let mut two = input("kestrel", true, false);
+    two.limit = 2;
+    let found = in_mode("primary", || ids(&db, &two));
+    assert!(
+        found.iter().any(|id| id.starts_with("mem_d")),
+        "a dialog makes the cut: {found:?}"
+    );
+}
