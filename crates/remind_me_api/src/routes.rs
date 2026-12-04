@@ -492,8 +492,10 @@ pub fn api_dialogs(
     }
 }
 
-/// `core::dialog_browse::read`: one capture's dialog, whole and in order.
-/// 404 when nothing shows for the id, hidden rows included.
+/// `core::dialog_browse::read`: one capture's visible dialog rows, whole and
+/// in order. Visibility is per row, as in the list: a sensitive row (unless
+/// `include_sensitive`) or a quarantined one is left out without a trace;
+/// 404 when no dialog row of the capture is visible.
 pub fn api_dialog(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
     match core::dialog_browse::read(store, &params["capture_id"], include_sensitive(req)) {
         Ok(Some(dialog)) => ok(dialog),

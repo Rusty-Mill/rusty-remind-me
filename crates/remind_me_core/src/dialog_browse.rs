@@ -7,7 +7,8 @@
 //!   through the search's dated listing, which the dialog store bounds
 //!   (#1650, D172, D175); an unbounded one is the ordinary `memories` list.
 //!   Items carry a short preview, never the body.
-//! - [`read`]: every dialog row of one capture, in order, plus its summary.
+//! - [`read`]: every visible dialog row of one capture, in order, plus its
+//!   summary. Visibility is per row, the same rule as [`list`].
 //!
 //! Nothing here writes, edits or deletes (D13).
 
@@ -76,7 +77,8 @@ pub struct SummaryRef {
     pub title: Option<String>,
 }
 
-/// A capture's dialog, read whole: its parts in order and its summary.
+/// A capture's dialog: its visible parts, each whole and in order, and its
+/// summary when that is visible. Hidden parts are left out without a trace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DialogRead {
     pub capture_id: String,
