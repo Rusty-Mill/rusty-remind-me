@@ -168,6 +168,11 @@ fn answers_must_name_an_existing_global_question() {
         "answers names Q1002, which no question holds"
     );
     assert!(refusal(decide(json!("Q1001"))).contains("must be an array of question refs"));
+    assert_eq!(
+        refusal(decide(json!(["a Q1002"]))),
+        "answers names Q1002, which no question holds",
+        "a project qualifier does not skip the check"
+    );
     // Legacy entries are stored as written.
     let answered = decide(json!(["Q1001", "Q49", "rusty_term Q113"])).unwrap();
     assert_eq!(

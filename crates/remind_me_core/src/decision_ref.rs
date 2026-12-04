@@ -449,9 +449,20 @@ fn normalise_blocking(map: &mut Map<String, Value>) {
     }
 }
 
+/// Split an `answers` entry into its optional project qualifier and its
+/// ref: `"rusty_term Q49"` is `(Some("rusty_term"), "Q49")`, `"Q49"` is
+/// `(None, "Q49")`. The renderer and the write check read entries alike.
+pub(crate) fn answer_ref(entry: &str) -> (Option<&str>, &str) {
+    let entry = entry.trim();
+    match entry.rsplit_once(char::is_whitespace) {
+        Some((project, reference)) => (Some(project.trim()), reference),
+        None => (None, entry),
+    }
+}
+
 /// Refuse a decision whose `answers` names a global question (Q1001 and
-/// up) that no live question holds (D208 (4)). Legacy entries (`Q49`,
-/// `"rusty_term Q49"`) are stored as written.
+/// up) that no live question holds (D208 (4)), qualified or not. Legacy
+/// entries (`Q49`, `"rusty_term Q49"`) are stored as written.
 pub(crate) fn check_answers(store: &Store<'_>, memory_type: &str, metadata: &Value) -> Result<()> {
     if memory_type != DECISION {
         return Ok(());
@@ -462,7 +473,7 @@ pub(crate) fn check_answers(store: &Store<'_>, memory_type: &str, metadata: &Val
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(str::trim)
+        .map(|entry| answer_ref(entry).1)
         .filter(|q| Log::Question.is_global(q))
         .collect();
     if wanted.is_empty() {

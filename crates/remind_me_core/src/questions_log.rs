@@ -155,11 +155,8 @@ fn answers(decision: &Memory, question: &Memory) -> bool {
     let own = decision.project.as_deref().unwrap_or_default();
     let global = held.0 >= Log::Question.start();
     entries.into_iter().any(|entry| {
-        let entry = entry.trim();
-        let (named, reference) = match entry.rsplit_once(char::is_whitespace) {
-            Some((project, reference)) => (project.trim(), reference),
-            None => (own, entry),
-        };
+        let (named, reference) = crate::decision_ref::answer_ref(entry);
+        let named = named.unwrap_or(own);
         if Log::Question.parse(reference) != Some(held.clone()) {
             return false;
         }
