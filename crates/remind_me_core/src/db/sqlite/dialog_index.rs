@@ -98,6 +98,18 @@ impl SqliteDialogIndex {
         filled
     }
 
+    /// Whether SQLite's quick integrity check passes on the file.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the check cannot run.
+    pub fn is_intact(&self) -> Result<bool> {
+        self.conn
+            .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+            .map(|first| first == "ok")
+            .map_err(sqlite_error)
+    }
+
     /// Whether `id` is indexed.
     ///
     /// # Errors

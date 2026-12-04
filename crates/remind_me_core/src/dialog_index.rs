@@ -70,8 +70,9 @@ pub fn catch_up(store_dir: &Path) -> Result<Reindexed> {
 /// Rebuild the index for `store_dir` from nothing, in place and in one
 /// transaction (readers keep the old index until it commits), then catch up
 /// with rows appended meanwhile. The file is never swapped under another
-/// connection. Only a file that is not an index at all is deleted and made
-/// again: no connection can use it anyway.
+/// connection. Only a damaged file (one that does not open, or fails SQLite's
+/// integrity check after a failed refill) is deleted and made again: no
+/// connection can use it anyway, and the index holds nothing the store lacks.
 ///
 /// # Errors
 ///
@@ -80,17 +81,29 @@ pub fn rebuild(store_dir: &Path) -> Result<Reindexed> {
     let file = index_file(store_dir);
     let mut index = match SqliteDialogIndex::open(&file) {
         Ok(index) => index,
+        Err(_) => recreate(&file)?,
+    };
+    let mut report = match index.replace_all(|index| fill(store_dir, index)) {
+        Ok(report) => report,
+        // A store read error, or a sound index that failed: nothing to recover.
+        Err(e) if index.is_intact().unwrap_or(false) => return Err(e),
         Err(_) => {
-            remove_with_sidecars(&file)?;
-            SqliteDialogIndex::open(&file)?
+            drop(index);
+            index = recreate(&file)?;
+            index.replace_all(|index| fill(store_dir, index))?
         }
     };
-    let mut report = index.replace_all(|index| fill(store_dir, index))?;
     let late = fill(store_dir, &mut index)?;
     report.rows = late.rows;
     report.indexed += late.indexed;
     report.rebuilt = true;
     Ok(report)
+}
+
+/// Delete the damaged index `file` and open an empty one in its place.
+fn recreate(file: &Path) -> Result<SqliteDialogIndex> {
+    remove_with_sidecars(file)?;
+    SqliteDialogIndex::open(file)
 }
 
 /// Catch up (or, with `full`, rebuild) the index of the dialog store beside

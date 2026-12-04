@@ -13,7 +13,7 @@ Dated entries, newest first. One entry per merged pull request.
 - Search does not use the index yet; that is the next PR of #1655.
 
 ### Tests
-- `tests/dialog_index_test.rs`: indexed on append in shadow and primary, summaries left out; off indexes nothing; catch-up is idempotent and leaves the store's file byte-identical; catch-up on open fills a missing index; a full rebuild replaces a damaged file, and in place drops what the store does not hold while another connection stays open; a missing body is reported; a damaged body is not indexed until repaired; no store is `None`.
+- `tests/dialog_index_test.rs`: indexed on append in shadow and primary, summaries left out; off indexes nothing; catch-up is idempotent and leaves the store's file byte-identical; catch-up on open fills a missing index; a full rebuild replaces a file that does not open and one whose pages are damaged past the schema, and in place drops what the store does not hold while another connection stays open; a missing body is reported; a damaged body is not indexed until repaired; no store is `None`.
 - Unit: index once per id, `replace_all` commits or leaves the index as it was, any-word match, punctuation-only and zero-limit queries, bm25 order; CLI parsing of `reindex`.
 
 ## 2026-12-04 — Dialog store mode: shadow by default, primary on request (Mill Board #1655, D211, D213, D218)

@@ -169,6 +169,36 @@ fn a_full_rebuild_in_place_drops_what_the_store_does_not_hold() {
 }
 
 #[test]
+fn a_full_rebuild_recovers_an_index_whose_pages_are_damaged() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("pages");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("kappa")).unwrap();
+    });
+    let live = index_file(&store_dir(&dir));
+    {
+        // Enough rows to span pages past the schema, then a clean close.
+        let mut index = SqliteDialogIndex::open(&live).unwrap();
+        for n in 0..2000 {
+            index
+                .add(&format!("mem_pad_{n}"), &"lambda ".repeat(20))
+                .unwrap();
+        }
+    }
+    let mut bytes = std::fs::read(&live).unwrap();
+    assert!(bytes.len() > 4096 * 6, "{}", bytes.len());
+    // Keep the header and schema page; damage everything after them.
+    for b in &mut bytes[4096 * 2..] {
+        *b = 0xA5;
+    }
+    std::fs::write(&live, &bytes).unwrap();
+    let report = rebuild(&store_dir(&dir)).unwrap();
+    assert_eq!((report.rows, report.indexed), (1, 1));
+    assert_eq!(found(&dir, "kappa").len(), 1);
+    assert!(found(&dir, "lambda").is_empty());
+}
+
+#[test]
 fn a_damaged_body_is_not_indexed_until_it_is_repaired() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = fresh("damaged");
