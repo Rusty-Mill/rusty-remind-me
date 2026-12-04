@@ -70,6 +70,7 @@ pub(crate) fn add_memory_reviewing(
     let mut add = PreparedAdd::new(input, fields, review)?;
     let numbering =
         crate::decision_ref::request(kind, add.row.project.as_deref(), &add.row.metadata)?;
+    crate::decision_ref::check_answers(store, kind, &add.row.metadata)?;
     // With `supersedes` or a decision number, one transaction: the number
     // is read and taken, the insert, its index and every retirement land
     // together or not at all, and each target is checked inside it, so no
@@ -200,6 +201,11 @@ impl PreparedAdd {
         };
         if row.category == crate::refine::RUN_CATEGORY {
             crate::refine::validate_run(&row.metadata)?;
+        }
+        if row.memory_type == crate::kinds::MemoryKind::Question.as_str() && row.project.is_none() {
+            return Err(StoreError::Invalid(
+                "a question needs a project".to_string(),
+            ));
         }
         if row.category == crate::models::PERSONA_CATEGORY {
             crate::kinds::validate_new_persona(&row.metadata, &row.written_by)?;
@@ -456,6 +462,17 @@ fn write_update(
         fields.memory_type.as_deref(),
         client_metadata.as_mut(),
     )?;
+    let question = crate::kinds::MemoryKind::Question.as_str();
+    if fields
+        .memory_type
+        .as_deref()
+        .or(stored.memory_type.as_deref())
+        == Some(question)
+    {
+        if let Some(supplied) = client_metadata.as_mut() {
+            crate::decision_ref::normalise(question, supplied);
+        }
+    }
     let metadata = client_metadata.as_ref().unwrap_or(&stored.metadata);
     crate::decision_ref::guard(Some(&stored.metadata), metadata)?;
     fields.validate(metadata, stored.memory_type.as_deref())?;
@@ -483,6 +500,12 @@ fn write_update(
     // so an edit that leaves metadata alone cannot fail on it (pack D86).
     if let Some(supplied) = &client_metadata {
         crate::kinds::validate_occurred_at(supplied)?;
+        let kind = fields
+            .memory_type
+            .as_deref()
+            .or(stored.memory_type.as_deref())
+            .unwrap_or_default();
+        crate::decision_ref::check_answers(store, kind, supplied)?;
     }
     check_persona_edit(stored, input.category.as_deref(), metadata)?;
     // Becoming a decision schedules its follow-up; staying one does not.

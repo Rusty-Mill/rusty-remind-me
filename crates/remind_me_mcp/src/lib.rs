@@ -2993,7 +2993,7 @@ fn handler_table(req_id: Value) -> Value {
                                     "required": ["name"]
                                 }
                             },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "What kind of memory this is; a decision requires metadata.rationale, a dead_end metadata.tried and metadata.why_failed." },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "What kind of memory this is; a decision requires metadata.rationale, a dead_end metadata.tried and metadata.why_failed, a question metadata.blocking (y or n) and a project (metadata.question_ref \"next\" numbers it Q1001 up; a decision answering it lists it in metadata.answers)." },
                             "confidence": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "How far to trust this memory; scales its search ranking." },
                             "valid_from": { "type": "string", "description": "RFC 3339 time the memory starts to hold; omit for always." },
                             "valid_until": { "type": "string", "description": "RFC 3339 time it stops holding; after it the memory ranks last and is marked expired." },
@@ -3054,7 +3054,7 @@ fn handler_table(req_id: Value) -> Value {
                             "metadata": { "type": "object" },
                             "sensitive": { "type": "boolean", "description": "Set or clear the sensitive flag. Omit to leave it unchanged." },
                             "clear_superseded": { "type": "boolean", "default": false, "description": "Clear this memory's superseded_by flag, un-hiding it from search, entity, and subject/predicate lookups. Recovery path for a false-positive contradiction-supersession. Does not affect the memory that did the superseding." },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "Reclassify; a decision requires metadata.rationale (in this call or already stored)." },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "Reclassify; a decision requires metadata.rationale (in this call or already stored)." },
                             "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "How far to trust this memory; scales its search ranking." },
                             "valid_from": { "type": "string", "description": "RFC 3339 time the memory starts to hold." },
                             "valid_until": { "type": "string", "description": "RFC 3339 time it stops holding; after it the memory ranks last and is marked expired." },
@@ -3093,7 +3093,7 @@ fn handler_table(req_id: Value) -> Value {
                             "entity": { "type": "string", "description": "Only memories about this entity, by name or alias: linked to it, or naming it as subject or object. An unknown entity matches nothing." },
                             "topic": { "type": "string", "description": "Only memories in this topic or any topic below it, e.g. Systems Engineering. An unknown topic matches nothing." },
                             "repo": { "type": "string", "description": "Only memories written in this git repository (origin remote, any URL form, e.g. github.com/owner/repo)" },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "Only memories of this type, e.g. decision: the live decisions (superseded ones stay hidden)" },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "Only memories of this type, e.g. decision: the live decisions (superseded ones stay hidden)" },
                             "project": { "type": "string", "description": "Only memories written in this project (case-insensitive)" },
                             "project_status": { "type": "string", "enum": ["active", "dormant", "abandoned"], "description": "Only memories whose project is a registered project (remind_me_project, by name or alias) with this status" },
                             "branch": { "type": "string", "description": "Only memories written on this git branch" },

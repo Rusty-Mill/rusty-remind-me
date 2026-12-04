@@ -412,16 +412,69 @@ fn set_ref(row: &mut NewMemory, log: Log, reference: String) {
 
 /// Put a decision's `tag` and `source` in one shape (D193 (5)): `tag`
 /// without brackets or surrounding space, lowercased; a string
-/// `source_message` folded into `source`. Other keys are kept as they are.
+/// `source_message` folded into `source`. A question's boolean `blocking`
+/// becomes `"y"` or `"n"` (D208 (4)). Other keys are kept as they are.
 pub(crate) fn normalise(memory_type: &str, metadata: &mut Value) {
-    if memory_type != DECISION {
-        return;
-    }
     let Some(map) = metadata.as_object_mut() else {
         return;
     };
+    if memory_type == Log::Question.kind() {
+        normalise_blocking(map);
+        return;
+    }
+    if memory_type != DECISION {
+        return;
+    }
     normalise_tag(map);
     fold_source_message(map);
+}
+
+fn normalise_blocking(map: &mut Map<String, Value>) {
+    if let Some(Value::Bool(blocking)) = map.get("blocking") {
+        let flag = if *blocking { "y" } else { "n" };
+        map.insert("blocking".to_string(), Value::String(flag.to_string()));
+    }
+}
+
+/// Refuse a decision whose `answers` names a global question (Q1001 and
+/// up) that no live question holds (D208 (4)). Legacy entries (`Q49`,
+/// `"rusty_term Q49"`) are stored as written.
+pub(crate) fn check_answers(store: &Store<'_>, memory_type: &str, metadata: &Value) -> Result<()> {
+    if memory_type != DECISION {
+        return Ok(());
+    }
+    let wanted: Vec<&str> = metadata
+        .get("answers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|q| Log::Question.is_global(q))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let held: Vec<(u32, String)> = Memories::new(store)
+        .ever_holding(Log::Question.key())?
+        .iter()
+        .filter(|m| m.deleted_at.is_none())
+        .filter(|m| m.memory_type.as_deref() == Some(Log::Question.kind()))
+        .filter_map(|m| {
+            Log::Question
+                .global_in(&m.metadata)
+                .and_then(|r| Log::Question.parse(r))
+        })
+        .collect();
+    match wanted
+        .into_iter()
+        .find(|q| Log::Question.parse(q).is_none_or(|n| !held.contains(&n)))
+    {
+        Some(missing) => Err(StoreError::Invalid(format!(
+            "answers names {missing}, which no question holds"
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn normalise_tag(map: &mut Map<String, Value>) {
