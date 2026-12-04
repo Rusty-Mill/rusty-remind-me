@@ -1377,9 +1377,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             "daemon" => daemon::command(&args[2..], &db_path)?,
             // The hook-facing session commands (`session.rs`).
-            "session" | "capture-transcript" | "import-sessions" | "context" | "brief" => {
-                session::command(&args[1], &args[2..], &db_path)?
-            }
+            "session"
+            | "capture-transcript"
+            | "import-sessions"
+            | "import-claude-export"
+            | "context"
+            | "brief" => session::command(&args[1], &args[2..], &db_path)?,
             "configure" | "setup" => {
                 let configure_args = match parse_configure_args(&args[2..]) {
                     Ok(parsed) => parsed,
@@ -1991,7 +1994,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             cmd => {
-                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, research, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, context, brief, impact-export, export, decisions", cmd);
+                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, research, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, import-claude-export, context, brief, impact-export, export, decisions", cmd);
                 std::process::exit(1);
             }
         }

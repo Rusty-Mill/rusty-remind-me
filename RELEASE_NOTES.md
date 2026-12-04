@@ -2,6 +2,26 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — Import a claude.ai data export as dialog captures (Mill Board #1652, D216, D217)
+
+### Added
+- `rusty-remind-me import-claude-export PATH` (daemon op `ImportClaudeExport`) captures a claude.ai data export with no model tokens. PATH is the export's `conversations.json` or the unzipped export folder. claude.ai chat and voice run no hooks, so this is their zero-token path (D216).
+  - Each conversation becomes one capture keyed `claude-ai:<conversation uuid>`, with reason `claude-export` and no cwd or project. It uses the folder watcher's capture (`capture_unless_held`, `Replace::IfLonger`), so importing a later export captures new conversations once and adds only the new turns of one that grew (append-only, D13).
+  - The capture writes the usual mechanical summary, which waits in the undecomposed backlog for the routine.
+  - A long conversation is captured in steps, as a hook captures a growing session: a first capture of at most 200,000 transcript bytes (so its dialog is not cut to `MAX_DIALOG_CHARS`), then continuation steps of at most `MAX_TRANSCRIPT_BYTES` each. Only lines that carry a message count toward a step, and the first capture's contiguous source span (lines between its messages included) is also held to `MAX_TRANSCRIPT_BYTES`, so every archived source span stays replayable. A conversation with one message too large for its step is listed in `failed` and nothing of it is stored.
+  - A conversation without a user turn and an assistant reply is counted in `skipped_trivial` and not stored.
+  - A conversation that cannot be stored (no uuid, a store error) is logged to stderr and listed in `failed`; the rest still import, and the command exits 1 after printing when `failed` is not empty.
+  - Prints `{imported, refreshed, unchanged, skipped_trivial, failed}`.
+
+### Not in this change
+- No zip reading: unzip the export first (reading it directly would add a dependency).
+- auto_capture guidance is unchanged and still sends the dialog until this import is proven (D216), so a chat captured both ways exists twice (D217).
+- No MCP tool and no watcher on an export folder.
+
+### Tests
+- Unit (`claude_export`): step cutting; a 600 KB conversation keeps every turn once and re-imports as unchanged; an oversized message is reported with nothing stored; a first import and an identical re-import; a grown conversation gains only its new turns; trivial conversations are skipped; one failed save while the others import; folder or file path, and refusals.
+- CLI: argument parsing and the non-zero exit on any failure.
+
 ## 2026-12-02 — Quarantine and tier-weighted search (Mill Board #1442, D202, D203)
 
 ### Added
