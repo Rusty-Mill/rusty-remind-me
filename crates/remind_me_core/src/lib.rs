@@ -16,6 +16,7 @@ pub mod backup;
 pub mod blobs;
 pub mod boundary;
 pub mod capture;
+pub mod claude_export;
 pub mod clients;
 pub mod clip_import;
 pub mod cloud_backup;

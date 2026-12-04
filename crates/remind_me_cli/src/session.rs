@@ -1,6 +1,7 @@
 //! `session start|end|timeline`, `capture-transcript`, `context` and `brief`:
 //! the subcommands a client's hooks call; and `import-sessions`, the one-time
-//! backfill of the transcripts captured before the hooks were installed. The flags and the JSON they print are
+//! backfill of the transcripts captured before the hooks were installed; and
+//! `import-claude-export`, which captures a claude.ai data export (#1652). The flags and the JSON they print are
 //! the contract the hook scripts are written against; the work is
 //! `remind_me_core::session_ops`, run wherever the store is (the daemon or
 //! this process).
@@ -24,6 +25,8 @@ Usage:
   rusty-remind-me capture-transcript --format messages --session-id ID [--cwd DIR]
                   [--reason R]   (stdin: a JSON array of {role, text})
   rusty-remind-me import-sessions DIR   (a Claude Code `projects` folder)
+  rusty-remind-me import-claude-export PATH   (claude.ai export: conversations.json
+                  or the unzipped export folder)
   rusty-remind-me context [--cwd DIR] [--project P] [--branch B] [--prompt TEXT]
                   [--budget TOKENS] [--hits-only] [--json]
   rusty-remind-me brief PROJECT [--since 7d|12h|RFC3339] [--budget TOKENS] [--json]
@@ -172,6 +175,15 @@ fn plan(command: &str, rest: &[String]) -> Result<Plan, String> {
                 dir: absolute(&dir)?,
             }))
         }
+        "import-claude-export" => {
+            let flags = parse_flags(rest)?;
+            let path = flags.positional.ok_or_else(|| {
+                format!("Error: import-claude-export expects the export's path.\n{USAGE}")
+            })?;
+            Ok(Plan::Json(Op::ImportClaudeExport {
+                path: absolute(&path)?,
+            }))
+        }
         "context" => {
             let flags = parse_flags(rest)?;
             Ok(Plan::Context(
@@ -304,7 +316,8 @@ fn op_of(plan: Plan) -> (Op, Plan) {
     }
 }
 
-/// Run `command` (`session`, `capture-transcript`, `import-sessions`, `context` or `brief`) with its
+/// Run `command` (`session`, `capture-transcript`, `import-sessions`, `import-claude-export`,
+/// `context` or `brief`) with its
 /// arguments, printing the result. Exits 1 with a message on bad arguments.
 pub fn command(
     command: &str,
@@ -320,8 +333,23 @@ pub fn command(
     };
     let (op, planned) = op_of(planned);
     let reply: Value = Store::open(db_path)?.call(op)?;
+    let failed = any_failed(command, &reply);
     println!("{}", render(&planned, reply));
+    if failed {
+        // Every conversation was tried; the report says which failed.
+        std::process::exit(1);
+    }
     Ok(())
+}
+
+/// Whether an `import-claude-export` reply lists a conversation it could
+/// not store: the command then exits non-zero after printing (D217).
+fn any_failed(command: &str, reply: &Value) -> bool {
+    command == "import-claude-export"
+        && reply
+            .get("failed")
+            .and_then(Value::as_array)
+            .is_some_and(|failed| !failed.is_empty())
 }
 
 #[cfg(test)]
@@ -439,6 +467,22 @@ mod tests {
             }
             _ => panic!("expected CaptureTranscript"),
         }
+    }
+
+    #[test]
+    fn import_claude_export_takes_one_path_and_fails_on_any_failure() {
+        match plan("import-claude-export", &args(&["/d/export"])).unwrap() {
+            Plan::Json(Op::ImportClaudeExport { path }) => {
+                assert_eq!(path, std::path::absolute("/d/export").unwrap())
+            }
+            _ => panic!("expected ImportClaudeExport"),
+        }
+        assert!(plan("import-claude-export", &args(&[])).is_err());
+        let ok = serde_json::json!({"imported": 1, "failed": []});
+        let bad = serde_json::json!({"imported": 1, "failed": [{"uuid": "c", "error": "e"}]});
+        assert!(!any_failed("import-claude-export", &ok));
+        assert!(any_failed("import-claude-export", &bad));
+        assert!(!any_failed("import-sessions", &bad));
     }
 
     #[test]
