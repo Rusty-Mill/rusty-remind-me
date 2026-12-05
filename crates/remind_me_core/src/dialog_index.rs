@@ -125,7 +125,9 @@ fn damaged(check: Result<bool>) -> bool {
 }
 
 /// Delete the damaged index `file` and open an empty one in its place, once
-/// no other connection holds it.
+/// no other connection holds it and it is still damaged: `why` may be stale,
+/// since another repair can have replaced the file meanwhile, so the decision
+/// to delete rests only on evidence taken under the exclusive lock.
 fn recreate(file: &Path, why: &StoreError) -> Result<SqliteDialogIndex> {
     let lock = open_dialog_index_lock(file)?;
     match lock.try_lock() {
@@ -140,7 +142,9 @@ fn recreate(file: &Path, why: &StoreError) -> Result<SqliteDialogIndex> {
         }
         Err(std::fs::TryLockError::Error(e)) => return Err(io(&dialog_index_lock(file), &e)),
     }
-    remove_with_sidecars(file)?;
+    if SqliteDialogIndex::is_damaged(file)? {
+        remove_with_sidecars(file)?;
+    }
     drop(lock);
     SqliteDialogIndex::open(file)
 }
@@ -326,6 +330,35 @@ fn remove_if_present(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rrm_recreate_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        index_file(&dir)
+    }
+
+    #[test]
+    fn a_repair_on_stale_evidence_keeps_the_sound_replacement() {
+        let file = scratch("stale");
+        SqliteDialogIndex::open(&file)
+            .unwrap()
+            .add("mem_kept", "omicron")
+            .unwrap();
+        // The damage another repair already fixed.
+        let stale = StoreError::Engine("sqlite: file is not a database".into());
+        let index = recreate(&file, &stale).unwrap();
+        assert!(index.contains("mem_kept").unwrap());
+    }
+
+    #[test]
+    fn a_repair_of_a_file_still_damaged_replaces_it() {
+        let file = scratch("still");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"not an index").unwrap();
+        let why = StoreError::Engine("sqlite: file is not a database".into());
+        let index = recreate(&file, &why).unwrap();
+        assert_eq!(index.count().unwrap(), 0);
+    }
 
     #[test]
     fn only_a_failed_check_is_evidence_of_damage() {
