@@ -52,20 +52,55 @@ button.icon.on{color:var(--mag)}
 .spin{animation:spin 1s linear infinite}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 
-/* The graphite top bar: brand, views, add and import. */
-header.top{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:6px;padding:0 14px;min-height:52px;background:var(--rail);color:var(--rail-ink);flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;margin-right:14px;white-space:nowrap}
+/* The graphite rail (#1686): brand, views, the search box, add and import.
+   It wraps on a phone; nothing in it sets a width wider than the page. */
+header.top{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:6px 12px;padding:0 max(2vw,14px);min-height:52px;background:var(--rail);color:var(--rail-ink);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;margin-right:4px;white-space:nowrap;color:var(--rail-ink);text-decoration:none;min-height:44px}
+.brand i{width:14px;height:14px;border-radius:50%;background:radial-gradient(circle,#fff 0 25%,var(--cyan-fill) 30% 60%,transparent 64%)}
 .brand small{font-weight:400;font-size:12px;color:var(--rail-mute)}
-.views{display:flex;align-self:stretch;gap:2px;flex-wrap:wrap}
-.views button{background:none;border:0;border-radius:0;color:var(--rail-mute);padding:0 11px;font-weight:500;min-height:48px;box-shadow:inset 0 -2px 0 transparent}
-.views button:hover{color:var(--rail-ink)}
-.views button[aria-current=page]{color:var(--rail-ink);box-shadow:inset 0 -2px 0 var(--rail-ink)}
+.views{display:flex;align-self:stretch;flex-wrap:wrap}
+.views a{display:inline-flex;align-items:center;gap:6px;color:var(--rail-mute);text-decoration:none;padding:0 10px;min-height:52px;font-weight:500;box-shadow:inset 0 -3px 0 transparent}
+.views a:hover{color:var(--rail-ink)}
+.views a[aria-current=page]{color:var(--rail-ink);box-shadow:inset 0 -3px 0 var(--cyan-fill);font-weight:600}
+.views a.quiet{margin-left:8px;font-size:13px}
 .badge{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--mag);color:var(--card);font:700 12px/1 var(--num)}
 .badge.warn{background:var(--yellow);color:#15171a}
-.quick{display:flex;gap:6px;margin-left:auto;align-items:center}
+.top label.q{display:flex;align-items:center;gap:8px;margin-left:auto;flex:0 1 280px;background:#2a3036;border-radius:6px;padding:0 4px 0 10px;min-height:36px;color:var(--rail-mute)}
+.top label.q input{background:none;border:0;color:var(--rail-ink);padding:0;min-height:36px;flex:1;min-width:0}
+.top label.q input:focus{outline:0}
+.top label.q:focus-within{outline:2px solid var(--focus);outline-offset:1px}
+.top label.q input::placeholder{color:var(--rail-mute)}
+.top button.kbd{background:none;border:1px solid #4a525c;border-radius:4px;padding:1px 6px;min-height:24px;font:600 12px var(--ui);color:var(--rail-mute);white-space:nowrap}
+.top button.kbd:hover{color:var(--rail-ink);border-color:var(--rail-ink)}
+.quick{display:flex;gap:6px;align-items:center}
 .top button.q{background:none;border-color:var(--rail-line);color:var(--rail-ink)}
 .top button.q:hover{border-color:var(--rail-ink)}
 .top button.primary{background:var(--rail-ink);color:#1b1f23;border-color:var(--rail-ink)}
+
+/* Project chips: the shared project filter, under the rail. */
+.chips-bar{display:flex;align-items:center;gap:6px 14px;padding:10px max(2vw,14px);border-bottom:1px solid var(--line);background:var(--card)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+.pchip{border:1px solid var(--line2);background:var(--card);border-radius:999px;padding:4px 12px;min-height:34px;font-size:14px;white-space:nowrap}
+button.pchip[aria-pressed=true]{background:var(--ink);color:var(--card);border-color:var(--ink);font-weight:600}
+.chips-bar .scope{margin-left:auto;white-space:nowrap}
+
+/* Links that look like buttons, the Admin sub-nav, the command palette. */
+a.btn{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:7px 10px;border:1px solid var(--line2);border-radius:5px;color:var(--ink);text-decoration:none;background:var(--card)}
+a.btn:hover{border-color:var(--ink)}
+.subnav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:16px}
+.subnav a{padding:8px 12px;color:var(--mute);text-decoration:none;font-weight:500;box-shadow:inset 0 -2px 0 transparent}
+.subnav a:hover{color:var(--ink)}
+.subnav a[aria-current=page]{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--ink)}
+h2.title{font-size:22px;font-weight:700;overflow-wrap:anywhere}
+.scrim.top{align-items:flex-start;padding-top:12vh}
+.palette{--w:600px;padding:10px}
+.palette input{font-size:16px;padding:10px 12px}
+.palette ul{list-style:none;margin:8px 0 6px;padding:0;max-height:50vh;overflow-y:auto}
+.palette li{display:flex;gap:10px;align-items:baseline;padding:8px 10px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
+.palette li[aria-selected=true]{background:var(--ink);color:var(--card)}
+.palette li .kind{flex:none;width:58px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.palette li[aria-selected=true] .kind{color:inherit}
+.palette .hint{padding:0 10px}
 
 /* Layout: an optional side list, then the main column. */
 .shell{display:flex;max-width:1240px;margin:0 auto}
@@ -145,7 +180,12 @@ svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(
 .form{display:flex;flex-direction:column;gap:14px}
 
 @media (max-width:760px){
-  header.top{position:static}
+  header.top{position:static;padding-bottom:8px}
+  .views a{min-height:44px}
+  .top label.q{flex:1 1 100%;margin-left:0}
+  .chips-bar{flex-wrap:wrap}
+  .chips{flex-wrap:nowrap;overflow-x:auto;max-width:100%}
+  .chips-bar .scope{margin-left:0}
   .shell{flex-direction:column}
   aside.side{width:100%;height:auto;max-height:40vh;position:static;border-right:0;border-bottom:1px solid var(--line)}
   main{padding:14px 12px 32px}

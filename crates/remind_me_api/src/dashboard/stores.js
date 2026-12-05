@@ -5,8 +5,16 @@
 // and call these. Which endpoint backs a view is answered by this file alone.
 "use strict";
 
+const PROJECT_STORAGE = "remind_me_project";
+let savedProject = "";
+try { savedProject = localStorage.getItem(PROJECT_STORAGE) || ""; } catch (_) { /* storage unavailable */ }
+
 const S = {
-  view: "browse",
+  view: DEFAULT_VIEW, // set from the location hash; see app.js
+  arg: "",           // the route's argument: a wiki slug, entity, capture or memory id, admin page
+  project: savedProject, // the project chip, "" for all; every screen reads it
+  palette: null,     // the open command palette, {q, sel}; see palette.js
+  item: { id: "", memory: null, error: null, loading: false },
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
@@ -41,7 +49,7 @@ async function loadMemories() {
   S.mem.loading = true; render();
   const searching = b.q.trim() !== "";
   try {
-    const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery(b));
+    const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery({ ...b, project: S.project }));
     S.mem.list = data.memories || [];
   } catch (e) { console.error("memories:", e); }
   if (!searching) await loadMemoryPanels();
@@ -60,6 +68,27 @@ function browseChanged() {
   render();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(loadMemories, 250);
+}
+
+/** Pick the project chip ("" for all); kept for later visits. */
+function setProject(name) {
+  S.project = name;
+  try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
+  loadMemories();
+}
+
+let itemTicket = 0;
+/** One memory by id, for `#item-<id>`. Only the latest request may land. */
+async function loadItem(id) {
+  const ticket = ++itemTicket;
+  S.item = { id, memory: null, error: null, loading: true }; render();
+  try {
+    const data = await api("/memories/" + encodeURIComponent(id));
+    if (ticket !== itemTicket) return;
+    S.item = data.error ? { id, memory: null, error: data.error === "Not found" ? "No memory " + id : data.error, loading: false }
+      : { id, memory: data, error: null, loading: false };
+  } catch (e) { if (ticket === itemTicket) S.item = { id, memory: null, error: "Could not load the memory: " + e.message, loading: false }; }
+  render();
 }
 
 async function addMemory(mem) { await api("/memories", { method: "POST", body: mem }); await loadMemories(); }
@@ -101,13 +130,13 @@ function wikiQueryChanged() {
 // so retitling writes a new page rather than renaming one.
 async function writeWikiPage(title, content, logNote) {
   const outcome = await api("/wiki", { method: "POST", body: { title, content, log_note: logNote || undefined } });
-  if (!outcome.error) { await loadWiki(); await openWikiPage(outcome.slug); }
+  if (!outcome.error) { await loadWiki(); go("wiki", outcome.slug); }
   return outcome;
 }
 
 async function deleteWikiPage(slug) {
   const result = await api("/wiki/" + encodeURIComponent(slug), { method: "DELETE" });
-  if (!result.error) { S.wiki.current = null; await loadWiki(); }
+  if (!result.error) { go("wiki"); await loadWiki(); }
   return result;
 }
 
@@ -280,7 +309,6 @@ let readerTicket = 0;
 async function openDialog(captureId) {
   const d = S.dlg;
   const ticket = ++readerTicket;
-  S.view = "dialogs";
   d.reading = null; d.readError = null; render();
   try {
     const data = await api("/dialogs/" + encodeURIComponent(captureId));
