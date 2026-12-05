@@ -179,3 +179,29 @@ fn a_missing_index_is_an_error_not_a_pass() {
     assert!(err.to_string().contains("reindex"), "{err}");
     done(&dir);
 }
+
+#[test]
+fn an_unbuilt_index_file_is_an_error_and_is_left_as_it_was() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = vault("unbuilt");
+    let store_dir = dir.join("remind_me.db.dialogs");
+    for entry in std::fs::read_dir(&store_dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name.starts_with("dialogs-fts") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let index = store_dir.join("dialogs-fts.sqlite3");
+    std::fs::write(&index, b"").unwrap();
+
+    let err = probe(&db.store(), &queries(&["nothing matches this"]), 20).unwrap_err();
+
+    assert!(err.to_string().contains("reindex"), "{err}");
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().len(),
+        0,
+        "never initialized"
+    );
+    done(&dir);
+}

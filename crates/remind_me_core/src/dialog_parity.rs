@@ -14,6 +14,7 @@
 //! the probe runs in `shadow` before the switch.
 
 use crate::db::memories::{KeywordFilter, Memories};
+use crate::db::sqlite::SqliteDialogIndex;
 use crate::db::{Result, Store, StoreError};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,8 @@ impl Report {
 ///
 /// [`StoreError::Invalid`] for no queries or a `limit` outside
 /// 1..=[`MAX_LIMIT`], when there is no dialog store beside the database, and
-/// when the store has no index (`dialogs reindex` builds it): a path that
+/// when the store has no built index (`dialogs reindex` builds it; the
+/// probe opens it read only and never creates it): a path that
 /// cannot be compared is never a pass. The store's error when either index
 /// cannot be read.
 pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Report> {
@@ -84,12 +86,14 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
             "the parity probe needs the dialog store beside the database, and there is none".into(),
         ));
     }
+    // Read only: an absent or unbuilt index is an error, never created here.
+    let index = crate::dialog_index::open_built(store)?;
     let mut report = Report {
         limit,
         ..Report::default()
     };
     for query in queries {
-        let parity = compare(store, query, limit)?;
+        let parity = compare(&index, store, query, limit)?;
         match (parity.same_ids, parity.same_order) {
             (false, _) => report.differing += 1,
             (true, false) => report.order_differs += 1,
@@ -104,10 +108,15 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
 }
 
 /// `query` on both paths.
-fn compare(store: &Store<'_>, query: &str, limit: usize) -> Result<QueryParity> {
+fn compare(
+    index: &SqliteDialogIndex,
+    store: &Store<'_>,
+    query: &str,
+    limit: usize,
+) -> Result<QueryParity> {
     let memories = from_memories(store, query, limit)?;
     let all = |_: &Memory| true;
-    let store_ids: Vec<String> = crate::dialog_index::ranked_hits(store, query, limit, &all)?
+    let store_ids: Vec<String> = crate::dialog_index::ranked_in(index, store, query, limit, &all)?
         .into_iter()
         .map(|(m, _)| m.id)
         .collect();
