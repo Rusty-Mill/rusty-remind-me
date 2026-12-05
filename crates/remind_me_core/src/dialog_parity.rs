@@ -68,7 +68,9 @@ impl Report {
 /// reindex` builds it); the store's error when either index cannot be read.
 pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Report> {
     if queries.is_empty() {
-        return Err(StoreError::Invalid("the parity probe needs at least one query".into()));
+        return Err(StoreError::Invalid(
+            "the parity probe needs at least one query".into(),
+        ));
     }
     if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(StoreError::Invalid(format!(

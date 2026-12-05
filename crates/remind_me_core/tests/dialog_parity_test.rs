@@ -56,7 +56,10 @@ fn queries(list: &[&str]) -> Vec<String> {
 /// A shadow vault of three dialogs, its index built.
 fn vault(name: &str) -> (PathBuf, Database) {
     let (dir, db) = fresh(name);
-    capture(&db, "user: the walrus migration plan\nassistant: walrus first");
+    capture(
+        &db,
+        "user: the walrus migration plan\nassistant: walrus first",
+    );
     capture(&db, "user: walrus again\nassistant: and the heron cutover");
     capture(&db, "user: heron notes\nassistant: noted");
     remind_me_core::dialog_index::reindex(&db.store(), true).unwrap();
@@ -68,7 +71,12 @@ fn both_paths_agree_on_a_shadow_vault() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = vault("agree");
 
-    let report = probe(&db.store(), &queries(&["walrus", "heron cutover", "absent"]), 20).unwrap();
+    let report = probe(
+        &db.store(),
+        &queries(&["walrus", "heron cutover", "absent"]),
+        20,
+    )
+    .unwrap();
 
     assert_eq!(report.findings(), 0, "{report:?}");
     assert_eq!(report.queries[0].memories.len(), 2);
@@ -89,7 +97,11 @@ fn a_dialog_whose_texts_differ_fails_and_names_its_query() {
             category: DIALOG_CATEGORY.into(),
             capture_id: Some("cap_split".into()),
             metadata: serde_json::json!({"type": "dialog", "capture_id": "cap_split"}),
-            ..NewMemory::new("mem_split", "only memories says osprey", "2026-12-01T00:00:00Z")
+            ..NewMemory::new(
+                "mem_split",
+                "only memories says osprey",
+                "2026-12-01T00:00:00Z",
+            )
         })
         .unwrap();
     let store_dir = dir.join("remind_me.db.dialogs");
