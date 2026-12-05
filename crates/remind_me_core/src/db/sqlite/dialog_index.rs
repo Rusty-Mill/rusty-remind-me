@@ -7,7 +7,7 @@
 
 use super::sqlite_error;
 use crate::db::{Result, StoreError};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 use std::fs::File;
 use std::path::Path;
 
@@ -133,6 +133,43 @@ impl SqliteDialogIndex {
             Err(e) if is_damage(&e) => Ok(Opened::Damaged(sqlite_error(e))),
             Err(e) => Err(sqlite_error(e)),
         }
+    }
+
+    /// Open an index that is already built, read only: never creates the
+    /// file or its schema, for a check that must not change what it reads.
+    /// It still takes the shared lock file beside the index (creating it if
+    /// absent), and SQLite may touch its own `-wal`/`-shm` sidecars.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when the file lacks the index tables;
+    /// [`StoreError::Engine`] if it cannot be opened.
+    pub fn open_built(file: &Path) -> Result<Self> {
+        let user = open_lock(file)?;
+        user.lock_shared().map_err(|e| {
+            StoreError::Engine(format!("dialog index: {}: {e}", lock_path(file).display()))
+        })?;
+        let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sqlite_error)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(sqlite_error)?;
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('docs', 'bodies')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_error)?;
+        if tables != 2 {
+            return Err(StoreError::Invalid(format!(
+                "{} is not a built dialog index: run `rusty-remind-me dialogs reindex --full`",
+                file.display()
+            )));
+        }
+        Ok(Self {
+            conn: Some(conn),
+            _user: user,
+        })
     }
 
     fn connect(file: &Path) -> rusqlite::Result<Connection> {
