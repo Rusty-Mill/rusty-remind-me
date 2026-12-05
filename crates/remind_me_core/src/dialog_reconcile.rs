@@ -68,6 +68,10 @@ pub struct Report {
     /// finding.
     #[serde(default)]
     pub store_only_covered: Vec<String>,
+    /// Primary mode: live non-dialog memories whose `capture_id` names no
+    /// dialog in the store (D76's after-switch check, D132 (1)). A finding.
+    #[serde(default)]
+    pub unresolved_capture: Vec<String>,
 }
 
 /// How long a primary-mode store row may wait for its `memories` row before
@@ -148,6 +152,7 @@ impl Report {
             + self.no_memory.len()
             + self.drift.len()
             + self.store_only_stale.len()
+            + self.unresolved_capture.len()
     }
 }
 
@@ -324,7 +329,10 @@ pub fn check(store: &Store<'_>, depth: Depth) -> Result<Option<Report>> {
         .map(|m| (m.id.clone(), m))
         .collect();
     let orphans = Orphans::for_mode(crate::dialog_shadow::mode(), chrono::Utc::now());
-    let report = reconcile(&memories, &dialogs, &blobs, depth, live, orphans)?;
+    let mut report = reconcile(&memories, &dialogs, &blobs, depth, live, orphans)?;
+    if matches!(orphans, Orphans::StoreOnly { .. }) {
+        report.unresolved_capture = unresolved_captures(&memories, &dialogs)?;
+    }
     RUNS.fetch_add(1, Ordering::Relaxed);
     LAST_FINDINGS.store(report.findings() as u64, Ordering::Relaxed);
     Ok(Some(report))
@@ -371,6 +379,41 @@ fn reconcile(
     Ok(report)
 }
 
+/// Live non-dialog memories whose `capture_id` names no dialog in `dialogs`,
+/// by id, sorted.
+fn unresolved_captures(memories: &Memories<'_>, dialogs: &SqliteDialogs) -> Result<Vec<String>> {
+    let mut captures = std::collections::HashSet::new();
+    dialogs.scan(&mut |r| {
+        captures.insert(r.capture_id);
+        Ok(())
+    })?;
+    unresolved_among(memories, dialogs, &captures)
+}
+
+/// Live non-dialog rows whose capture is neither in `scanned` nor, on a
+/// recheck, in the store.
+fn unresolved_among(
+    memories: &Memories<'_>,
+    dialogs: &SqliteDialogs,
+    scanned: &std::collections::HashSet<String>,
+) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for m in memories.exportable(false, None, &[])? {
+        let Some(capture) = m.capture_id.as_deref() else {
+            continue;
+        };
+        if m.category == DIALOG_CATEGORY || scanned.contains(capture) {
+            continue;
+        }
+        // Recheck: a capture committed after the scan is not unresolved.
+        if dialogs.for_capture(capture)?.is_empty() {
+            ids.push(m.id);
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// File `r`, a store row with no live `memories` dialog row, under `orphans`.
 fn orphan(report: &mut Report, orphans: Orphans, cover: &Cover, r: DialogRecord) {
     let Orphans::StoreOnly { stale_before } = orphans else {
@@ -395,7 +438,8 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
     format!(
         "rusty-remind-me: dialog store {}: {} rows, {} findings \
          (blob missing {}, blob mismatch {}, no memory {}, drift {}, \
-         store-only over an hour {}), {} store-only ({} covered), {} not yet migrated, \
+         store-only over an hour {}, unresolved capture {}), {} store-only ({} covered), \
+         {} not yet migrated, \
          checked in {millis} ms",
         path.display(),
         report.rows,
@@ -405,6 +449,7 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
         report.no_memory.len(),
         report.drift.len(),
         report.store_only_stale.len(),
+        report.unresolved_capture.len(),
         report.store_only.len(),
         report.store_only_covered.len(),
         report.not_migrated,
@@ -486,6 +531,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.findings(), 0, "{report:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_capture_committed_after_the_scan_is_not_unresolved() {
+        let dir =
+            std::env::temp_dir().join(format!("unresolved_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Database::open(dir.join("remind_me.db")).unwrap();
+        let input = crate::AutoCaptureInput {
+            conversation: "user: hi\nassistant: hello".into(),
+            summary: "A greeting.".into(),
+            title: String::new(),
+            tags: vec![],
+            category: "conversation".into(),
+            metadata: serde_json::json!({}),
+            project: None,
+        };
+        let made = crate::capture::auto_capture(&db.store(), &input).unwrap();
+        let store_dir = dir.join("dialogs");
+        let mut log = DialogLog::new(
+            SqliteDialogs::open(&store_dir).unwrap(),
+            BlobStore::new(store_dir.join("blobs")),
+        );
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let unresolved = |log: &DialogLog<SqliteDialogs>| {
+            // An empty set stands for a scan taken before the capture committed.
+            unresolved_among(&memories, log.store(), &Default::default()).unwrap()
+        };
+        assert_eq!(unresolved(&log), vec![made.summary_id.clone()]);
+        log.record(&NewDialog {
+            id: &made.dialog_id,
+            capture_id: &made.capture_id,
+            session_id: None,
+            project: None,
+            created_at: "2026-12-04T00:00:00Z",
+            body: "user: hi",
+        })
+        .unwrap();
+        assert!(unresolved(&log).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

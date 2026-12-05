@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — Primary mode reads dialog text from the store; after-switch check (Mill Board #1655, D76, D211)
+
+### Changed
+- In `primary`, every capture read (`get_capture`, and through it decompose, skeleton and the transcript recapture bookkeeping) takes a dialog row's text from the dialog store by id, checked against its hash (`dialog_read::body_from_store`). The `memories` row still supplies the title, tags, sensitivity and links. A dialog the store does not hold is an error, never the `memories` text. `shadow` and `off` read `memories` as before.
+- `dialogs check` and the check on open, in `primary`: `unresolved_capture` lists live non-dialog memories whose `capture_id` names no dialog in the store (D76's after-switch check), and counts as a finding.
+
+### Not in this change
+- The rebuild check (`dialogs rebuild-check`, D133) still takes `memories` as its source in every mode; moving it to the store in primary is a follow-up.
+- A dialog fetched by id (`remind_me_get`) or shown in a search hit still carries the `memories` text; that only differs after the S2 strip, which has its own PR and go (Q61, D219).
+
+### Tests
+- `tests/dialog_primary_test.rs`: primary reads the store's text and shadow the `memories` text for the same row; a dialog missing from the store is refused in primary; an unresolved `capture_id` is a finding in primary only; switching shadow, primary, shadow, primary loses and duplicates nothing (store count, one store row per capture, reads in both modes, full check clean in both).
+
 ## 2026-12-04 — Primary mode ranks dialogs from the dialog store's index (Mill Board #1655, D81, D212)
 
 ### Changed

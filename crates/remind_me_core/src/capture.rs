@@ -278,9 +278,13 @@ pub fn auto_capture_stamped(
 /// that has lost a half, or gained a third row through sync, should be visible
 /// rather than silently half-reported.
 pub fn get_capture(store: &Store<'_>, capture_id: &str) -> Result<Option<Capture>> {
-    let rows = Curation::new(store).capture_rows(capture_id)?;
+    let mut rows = Curation::new(store).capture_rows(capture_id)?;
     if rows.is_empty() {
         return Ok(None);
+    }
+    // Primary mode: the dialog rows' text is the dialog store's (D211).
+    for row in &mut rows {
+        crate::dialog_read::body_from_store(store, row)?;
     }
 
     let kind_of = |memory: &Memory| -> Option<String> {
