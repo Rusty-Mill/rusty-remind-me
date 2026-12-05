@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — Parity probe for the dialog store switch (Mill Board #1655, D228)
+
+### Added
+- `rusty-remind-me dialogs parity --queries FILE [--limit N]` is read only and goes through the running daemon. Each query in FILE (one per line; blank lines and `#` comments skipped) runs against dialogs on both read paths: the `memories` keyword index, which `shadow` ranks, and the dialog store's keyword index, which `primary` ranks. Both sides see every dialog whose text the store keeps, so the probe compares the indexes, not visibility. The design's pass rule applies: the same dialog ids in each side's top N (default 20, at most 100). The report lists both sides per query and counts `differing` (findings, exit 1), `order_differs` (reported only, since the two indexes score different corpora) and `empty` (no hit on either side, so a pass that shows nothing is visible). It runs in any mode, so it can run in `shadow` before the cutover. A missing dialog index is an error.
+
+### Tests
+- `tests/dialog_parity_test.rs`: both paths agree on a shadow vault; a dialog whose `memories` text and store text differ fails and names its queries; no queries or a bad limit is refused; a missing index is an error. CLI: flag parsing and the query file format.
+
 ## 2026-12-04 — Primary mode reads dialog text from the store; after-switch check (Mill Board #1655, D76, D211)
 
 ### Changed

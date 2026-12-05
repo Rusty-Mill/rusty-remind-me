@@ -132,7 +132,7 @@ is left untouched (D225).
 | Go | Command | Pass rule |
 |---|---|---|
 | S1 on | `dialogs backfill`, `dialogs check`, `dialogs reindex --full` | `would_append 0`, zero findings, FTS rows = store rows |
-| S1 on | parity probe | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), on a copy |
+| S1 on | `dialogs parity --queries FILE` (D228) | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), read only |
 | S2 run | `dialogs check --full`, then `dialogs strip` | Zero findings; zero refusals; `strip_digest` passed to `--apply` |
 
 ## Build plan (Nano's go on S1 given, D218)

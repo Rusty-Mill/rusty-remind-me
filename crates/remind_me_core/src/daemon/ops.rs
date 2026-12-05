@@ -169,6 +169,12 @@ pub enum Op {
         scratch: Option<PathBuf>,
         keep: bool,
     },
+    /// Compare dialog keyword hits on both read paths; see
+    /// [`crate::dialog_parity`]. Read only.
+    DialogsParity {
+        queries: Vec<String>,
+        limit: usize,
+    },
     /// Dry run of the dialog backfill; see [`crate::dialog_backfill`].
     /// `export_dir` absolute: original chat exports for files with no
     /// archive.
@@ -497,6 +503,9 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         } => Err("dialogs backfill with an export folder needs the database, not a store".into()),
         Op::DialogsBackfillApply { .. } => {
             Err("dialogs backfill --apply needs the database, not a store".into())
+        }
+        Op::DialogsParity { queries, limit } => {
+            to_value(crate::dialog_parity::probe(store, queries, *limit))
         }
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,
