@@ -731,6 +731,16 @@ impl MemoryStore for SqliteTables {
         )?))
     }
 
+    fn ever_holding(&self, key: &str) -> Result<Vec<Memory>> {
+        // CASE keeps `json_type` off metadata that is not JSON, which holds
+        // no key, as `MemoryRow::metadata_value` reads it.
+        Ok(memories(self.rows(
+            "CASE WHEN json_valid(metadata) THEN json_type(metadata, ?1) END = 'text'",
+            "created_at, id",
+            &[text(&format!("$.\"{key}\""))],
+        )?))
+    }
+
     fn with_predicate_prefix(&self, prefix: &str) -> Result<Vec<Memory>> {
         let prefix = prefix.to_lowercase();
         let rows = self.rows(
