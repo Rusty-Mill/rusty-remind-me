@@ -179,8 +179,9 @@ impl SqliteDialogIndex {
     }
 
     /// Commit `filled`'s transaction, or roll it back on an error. If that
-    /// fails, roll back so the connection never stays inside it, and report
-    /// both errors.
+    /// fails, roll back once more and report both errors, `filled`'s own
+    /// included; if the second rollback fails too, the error says the
+    /// transaction is still open.
     fn end<T>(&mut self, filled: Result<T>) -> Result<T> {
         let verb = if filled.is_ok() { "COMMIT" } else { "ROLLBACK" };
         let Err(e) = self.conn.execute_batch(verb) else {
