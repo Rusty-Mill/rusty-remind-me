@@ -2,6 +2,31 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — The S2 strip and its rollback: `dialogs strip` and `dialogs restore-bodies` (Mill Board #1655, S2b, D219, D225, D229, D231)
+
+### Added
+- `dialogs strip` (dry run, the default): for every live store dialog it reads the store blob and checks that it exists, has the row's size, hashes to the row's hash and equals the `memories` text. It reports `would_strip`, `would_free_bytes`, `already_stubbed`, the refusals (`no_store_row`, `blob_missing`, `blob_mismatch`, `body_differs`) and `strip_digest` (sha256 over the sorted id and hash of the rows to strip). Any refusal is a finding.
+- `dialogs strip --apply --strip-digest HEX`: refuses unless the mode is `primary`, the plan has no findings and the digest matches, and refuses off Unix (`NotUnix`), where a directory entry cannot be synced. It then takes an engine backup (`pre-strip-<UTC>`), publishes the strip marker durably under the capture write gate (a synced `.partial` renamed into place, then the directory synced; a failed directory sync takes a new marker back, and an earlier marker is never removed), and strips in batches of 256. Each batch re-checks every row's blob inside its transaction, writes the row as a stub (empty text, `dialog_store: true`, `stripped_at`) and deletes its vectors; any failure rolls the batch back and stops the run. At the end every planned row is checked to be a stub with a sound blob.
+- `dialogs restore-bodies [--apply]` (dry run by default): writes each stub's text back from the store, checked by hash, and removes the marker once no stub is left. This is the rollback; restoring the pre-strip backup is the last resort.
+- `Memories::set_dialog_body`, the only write that changes a dialog row's text: it refuses anything but a store dialog, writes no revision and leaves `updated_at` alone (D231).
+
+### Changed
+- After a strip (the marker exists), the database refuses to open in `shadow` or `off`; run `dialogs restore-bodies --apply` in `primary` first (D229).
+- In `primary`, the paged HTTP search (`GET /api/memories/search`) takes dialogs from the dialog store's index, as ranked search does, so a stripped dialog is still found by its body. Its filters (category, tags, entity, quarantine) apply to those dialogs too, and `total` counts them. The two lists alternate: `memories` hits in their order, and dialogs best first. The index gives ids only. Each dialog is checked by its filter columns (id, category, metadata, subject, object, liveness), one at a time, and only the dialogs on the requested page are read whole (`MemoryStore::keyword_page_with`). SQLite reads just those columns; the engine can only hand out whole records, so it drops each one for its key at once.
+- After a strip, new captures and transcript continuations write their `memories` row as a stub; the text lives in the dialog store only (D231).
+
+### Not in this change
+- Running the strip on the host needs its own go, after a week of clean daily `dialogs check --full` in `primary` (D226). Cloud backup uploads only the engine backup, not the dialog package (Q63), and old revisions may still hold dialog text (Q64); both are open.
+- `restore-bodies` restores every stub; the design's `--ids FILE` is not built (the rollback is all or nothing).
+
+### Tests
+- `tests/dialog_strip_test.rs`:
+  - strip, then every read unchanged, a rerun plans nothing, restore dry run then apply brings the text back;
+  - a wrong digest, or a mode other than `primary`, is refused before anything is written;
+  - a missing or corrupt blob is refused in the dry run and the apply, and its text is kept;
+  - after a strip the database opens in `primary` only, new captures are stubs, and a restore lets `shadow` open.
+- `dialog_strip::tests`: `set_dialog_body` writes store dialogs only, leaves `updated_at`, and edits stay refused.
+
 ## 2026-12-05 — Primary mode shows every dialog's text from the store; checks know stubs (Mill Board #1655, S2a, D219, D231)
 
 ### Changed

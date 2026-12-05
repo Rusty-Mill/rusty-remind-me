@@ -1643,8 +1643,25 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
     }
 
     let phrases = crate::fts::query_phrases(&input.query);
-    let (total, mut memories) =
-        Memories::new(store).keyword_page(&phrases, &filter, limit, offset)?;
+    let admits_dialogs = filter
+        .category
+        .as_deref()
+        .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
+    // In primary, dialogs come from the dialog store's index, as in ranked
+    // search (D81, D212), so a stripped dialog is still found by its body.
+    let dialogs =
+        if !phrases.is_empty() && admits_dialogs && crate::dialog_index::ranks_dialogs(store) {
+            Some(crate::dialog_index::matching_ids(store, &input.query)?)
+        } else {
+            None
+        };
+    let (total, mut memories) = Memories::new(store).keyword_page_with(
+        &phrases,
+        &filter,
+        dialogs.as_deref(),
+        limit,
+        offset,
+    )?;
     crate::dialog_read::bodies_from_store(store, &mut memories)?;
 
     let count = memories.len();

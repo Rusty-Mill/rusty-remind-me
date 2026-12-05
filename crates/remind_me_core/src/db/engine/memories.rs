@@ -19,8 +19,8 @@ use crate::db::derived::Origin;
 use crate::db::feedback::Importance;
 use crate::db::history::Tracked;
 use crate::db::memories::{
-    tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit, MemoryStore,
-    NewMemory, PageFilter, SyncView, Triple,
+    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
+    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::Result;
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
@@ -681,6 +681,21 @@ pub(crate) fn set_merged(
         row.access_count = access_count;
         row.tags = tags_json(tags);
         row.updated_at = updated_at.to_string();
+        Ok(())
+    })
+}
+
+pub(crate) fn set_dialog_body(
+    tables: &mut EngineTables,
+    id: &str,
+    content: &str,
+    metadata: &Value,
+) -> Result<()> {
+    update(tables, id, Origin::Local, |row| {
+        // Checked in the committing write, not a read before it (#1616).
+        crate::dialog::refuse_unless_store_dialog(&row.id, &row.category, &row.metadata)?;
+        row.content = content.to_string();
+        row.metadata = metadata.to_string();
         Ok(())
     })
 }
@@ -1359,12 +1374,13 @@ pub(crate) fn quarantined_ids(tables: &EngineTables) -> Result<HashSet<String>> 
         .collect())
 }
 
-/// What `Memories::keyword_page` selects. `linked` holds the ids of the
-/// memories linked to the filter's entity, read from SQLite.
+/// What `Memories::keyword_page_with` selects. `linked` holds the ids of
+/// the memories linked to the filter's entity, read from SQLite.
 pub(crate) fn keyword_page(
     tables: &EngineTables,
     phrases: &[String],
     filter: &PageFilter,
+    dialogs: Option<&[String]>,
     linked: &HashSet<String>,
     limit: usize,
     offset: usize,
@@ -1380,34 +1396,18 @@ pub(crate) fn keyword_page(
             .map(|(row, _)| row)
             .collect()
     };
-    // `lower()` folds ASCII only, as SQLite's built-in does.
-    let names = |row: &MemoryRow, canonical: &str| {
-        let is = |v: &Option<String>| {
-            v.as_ref()
-                .is_some_and(|v| v.to_ascii_lowercase() == canonical)
-        };
-        is(&row.subject) || is(&row.object)
-    };
-    let matching: Vec<MemoryRow> = candidates
-        .into_iter()
-        .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
-        .filter(|row| filter.include_quarantined || !row.quarantined())
-        .filter(|row| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id)))
-        .filter(|row| {
-            filter
-                .entity
-                .as_ref()
-                .is_none_or(|scope| linked.contains(&row.id) || names(row, &scope.canonical))
-        })
-        .collect();
-    let total = matching.len();
-    let page = matching
+    let tagged = |key: &PageKey| filter.tags.iter().all(|tag| core.tags.has(tag, &key.id));
+    let keep = |key: &PageKey| filter.keeps(key, linked) && tagged(key);
+    // The engine hands out whole records only: each is dropped for its key
+    // at once, so at most one dialog's text is held while counting.
+    let keys = dialogs
+        .unwrap_or_default()
         .iter()
-        .skip(offset)
-        .take(limit)
-        .map(MemoryRow::to_memory)
-        .collect();
-    Ok((total, page))
+        .filter_map(|id| row(core, id))
+        .filter(MemoryRow::is_live)
+        .map(|row| PageKey::of(&row));
+    let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+    Ok((total, hydrate(page, &mut |id| Ok(row(core, id)))?))
 }
 
 /// What `Memories::unannotated_page` selects: live, unsuperseded memories
@@ -1505,6 +1505,10 @@ impl MemoryStore for EngineTables {
 
     fn set_vitality(&mut self, id: &str, vitality: f64, status: &str) -> Result<()> {
         set_vitality(self, id, vitality, status)
+    }
+
+    fn set_dialog_body(&mut self, id: &str, content: &str, metadata: &Value) -> Result<()> {
+        set_dialog_body(self, id, content, metadata)
     }
 
     fn access_inputs(&self, ids: &[String]) -> Result<Vec<AccessInputs>> {
@@ -1654,11 +1658,22 @@ impl MemoryStore for EngineTables {
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)> {
+        self.keyword_page_with(phrases, filter, None, limit, offset)
+    }
+
+    fn keyword_page_with(
+        &self,
+        phrases: &[String],
+        filter: &PageFilter,
+        dialogs: Option<&[String]>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Memory>)> {
         let linked = match &filter.entity {
             Some(scope) => super::graph::linked_ids(self, &scope.id)?,
             None => HashSet::new(),
         };
-        keyword_page(self, phrases, filter, &linked, limit, offset)
+        keyword_page(self, phrases, filter, dialogs, &linked, limit, offset)
     }
 
     fn unannotated_page(&self, limit: usize) -> Result<(usize, Vec<UnannotatedMemory>)> {

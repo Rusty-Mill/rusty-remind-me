@@ -1373,7 +1373,7 @@ fn append_continuation(
     // the first row's session fields, so a continuation is attributed
     // where its record is.
     let provenance = crate::context::default_provenance().auto();
-    let row = NewMemory {
+    let mut row = NewMemory {
         category: crate::models::DIALOG_CATEGORY.to_string(),
         tags,
         source: first.source.clone(),
@@ -1410,6 +1410,11 @@ fn append_continuation(
                 body: &row.content,
             },
         )?;
+        // After a strip, `memories` keeps a stub (D231): nothing to embed.
+        if crate::dialog_strip::insert_dialog_row(store, &mut row, &now)? {
+            return Ok((id, String::new()));
+        }
+        return Ok((id, content));
     }
     Memories::new(store).insert(&row)?;
     Ok((id, content))

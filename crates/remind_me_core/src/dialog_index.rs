@@ -225,8 +225,40 @@ pub fn ranked_hits(
     limit: usize,
     admit: &dyn Fn(&crate::models::Memory) -> bool,
 ) -> Result<Vec<(crate::models::Memory, f64)>> {
-    let Some(dir) = store_dir(store).filter(|_| limit > 0) else {
+    if limit == 0 {
         return Ok(Vec::new());
+    }
+    let Some(index) = open_for_search(store)? else {
+        return Ok(Vec::new());
+    };
+    ranked_in(&index, store, query, limit, admit)
+}
+
+/// The ids of every indexed dialog matching `query`, best first (bm25,
+/// then id): what a paged search counts and pages over. Ids only; whether
+/// `memories` shows each one is the caller's to decide. No dialog store
+/// means no ids.
+///
+/// # Errors
+///
+/// As [`ranked_hits`].
+pub fn matching_ids(store: &Store<'_>, query: &str) -> Result<Vec<String>> {
+    let Some(index) = open_for_search(store)? else {
+        return Ok(Vec::new());
+    };
+    // No query matches more rows than the index holds.
+    let rows = usize::try_from(index.count()?).unwrap_or(usize::MAX);
+    Ok(index
+        .search(query, rows)?
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect())
+}
+
+/// The index beside `store`'s database, or `None` with no dialog store.
+fn open_for_search(store: &Store<'_>) -> Result<Option<SqliteDialogIndex>> {
+    let Some(dir) = store_dir(store) else {
+        return Ok(None);
     };
     let file = index_file(&dir);
     if !file.is_file() {
@@ -235,8 +267,7 @@ pub fn ranked_hits(
             file.display()
         )));
     }
-    let index = SqliteDialogIndex::open(&file)?;
-    ranked_in(&index, store, query, limit, admit)
+    SqliteDialogIndex::open(&file).map(Some)
 }
 
 /// The index of the dialog store beside `store`'s database, opened read only

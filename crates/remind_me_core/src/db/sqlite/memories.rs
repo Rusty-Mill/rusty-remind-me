@@ -14,8 +14,8 @@ use crate::db::engine::memories::{
 };
 use crate::db::engine::outbox::now_iso;
 use crate::db::memories::{
-    tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit, MemoryStore,
-    NewMemory, PageFilter, SyncView, Triple,
+    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
+    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::{Result, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
@@ -319,6 +319,27 @@ impl SqliteTables {
         stored(&self.conn, id)
     }
 
+    /// The filter columns of the live row `id`, without its text.
+    fn page_key(&self, id: &str) -> Result<Option<PageKey>> {
+        self.conn
+            .prepare_cached(
+                "SELECT id, category, metadata, subject, object FROM memories \
+                 WHERE id = ?1 AND deleted_at IS NULL AND superseded_by IS NULL",
+            )
+            .map_err(sqlite_error)?
+            .query_row([id], |r| {
+                Ok(PageKey {
+                    id: r.get(0)?,
+                    category: r.get(1)?,
+                    metadata: r.get(2)?,
+                    subject: r.get(3)?,
+                    object: r.get(4)?,
+                })
+            })
+            .optional()
+            .map_err(sqlite_error)
+    }
+
     /// Live rows matching any of `phrases`, best BM25 first, ties by id.
     fn ranked(&self, phrases: &[String]) -> Result<Vec<(MemoryRow, f64)>> {
         let sql = format!(
@@ -572,6 +593,15 @@ impl MemoryStore for SqliteTables {
             row.access_count = access_count;
             row.tags = tags_json(tags);
             row.updated_at = updated_at.to_string();
+            Ok(())
+        })
+    }
+
+    fn set_dialog_body(&mut self, id: &str, content: &str, metadata: &Value) -> Result<()> {
+        self.update_memory(id, Origin::Local, |row| {
+            crate::dialog::refuse_unless_store_dialog(&row.id, &row.category, &row.metadata)?;
+            row.content = content.to_string();
+            row.metadata = metadata.to_string();
             Ok(())
         })
     }
@@ -918,6 +948,17 @@ impl MemoryStore for SqliteTables {
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)> {
+        self.keyword_page_with(phrases, filter, None, limit, offset)
+    }
+
+    fn keyword_page_with(
+        &self,
+        phrases: &[String],
+        filter: &PageFilter,
+        dialogs: Option<&[String]>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Memory>)> {
         let linked = match &filter.entity {
             Some(scope) => self.linked_ids(&scope.id)?,
             None => HashSet::new(),
@@ -942,27 +983,28 @@ impl MemoryStore for SqliteTables {
                 Some(self.ids(&clause, &bind)?.into_iter().collect())
             }
         };
-        // `lower()` folds ASCII only, as SQLite's built-in does.
-        let names = |row: &MemoryRow, canonical: &str| {
-            let is = |v: &Option<String>| {
-                v.as_ref()
-                    .is_some_and(|v| v.to_ascii_lowercase() == canonical)
-            };
-            is(&row.subject) || is(&row.object)
+        let keep = |key: &PageKey| {
+            filter.keeps(key, &linked) && tagged.as_ref().is_none_or(|t| t.contains(&key.id))
         };
-        let matching: Vec<MemoryRow> = candidates
-            .into_iter()
-            .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
-            .filter(|row| filter.include_quarantined || !row.quarantined())
-            .filter(|row| tagged.as_ref().is_none_or(|t| t.contains(&row.id)))
-            .filter(|row| {
-                filter
-                    .entity
-                    .as_ref()
-                    .is_none_or(|scope| linked.contains(&row.id) || names(row, &scope.canonical))
+        // Keys only, one row at a time: a dialog's text is read once it is
+        // on the page. A key that cannot be read stops the page.
+        let mut failed = None;
+        let keys = dialogs
+            .unwrap_or_default()
+            .iter()
+            .map_while(|id| match self.page_key(id) {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    failed = Some(e);
+                    None
+                }
             })
-            .collect();
-        Ok(page(matching, limit, offset))
+            .flatten();
+        let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        Ok((total, hydrate(page, &mut |id| self.row(id))?))
     }
 
     fn unannotated_page(&self, limit: usize) -> Result<(usize, Vec<UnannotatedMemory>)> {

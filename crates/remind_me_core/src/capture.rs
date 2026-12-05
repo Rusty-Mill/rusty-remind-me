@@ -146,7 +146,13 @@ fn insert_half(
         cwd: row.cwd.clone(),
     };
     crate::episodes::ensure_session(store, &session)?;
-    Memories::new(store).insert(&row)?;
+    if extract {
+        Memories::new(store).insert(&row)?;
+    } else {
+        // After a strip, the store holds the text and `memories` a stub
+        // (D231), so no text grows back there.
+        crate::dialog_strip::insert_dialog_row(store, &mut row, now_iso)?;
+    }
     // The dialog half only, by role: the summary half carries the caller's category, which
     // may itself be `dialog`.
     if !extract {
