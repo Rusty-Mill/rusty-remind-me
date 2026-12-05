@@ -508,7 +508,7 @@ pub fn api_dialog(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Param
 
 pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params) -> (u16, Body) {
     let id = &params["memory_id"];
-    match queries::get_memory_by_id(store, id) {
+    match queries::read_memory_by_id(store, id) {
         Ok(Some(memory)) => {
             let version = remind_me_core::version::of_memory(&memory);
             with_version(memory, version)

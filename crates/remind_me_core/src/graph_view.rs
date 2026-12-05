@@ -170,12 +170,10 @@ pub fn topic_members(
     };
     let admitted = newest_admitted(&memories, ids, filter)?;
     let limit = limit.clamp(1, MEMBERS_LIMIT_MAX);
-    let members: Vec<MemberSummary> = admitted
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(MemberSummary::of)
-        .collect();
+    let mut page: Vec<Memory> = admitted.iter().skip(offset).take(limit).cloned().collect();
+    // A dialog's text comes from the dialog store in primary (#1655, S2a).
+    crate::dialog_read::bodies_from_store(store, page.iter_mut()).map_err(store_err)?;
+    let members: Vec<MemberSummary> = page.iter().map(MemberSummary::of).collect();
     Ok(MembersPage {
         topic: name.as_str().to_string(),
         below,
@@ -340,6 +338,20 @@ impl Builder {
 
     fn full(&self) -> bool {
         self.nodes.len() >= self.cap
+    }
+
+    /// Add memory `m` as a node at `at` hops, like [`Self::node`], reading
+    /// its text ([`memory_node`]) only when it will be shown: a memory the
+    /// cap leaves out is never read, so it cannot fail the graph.
+    fn memory(&mut self, store: &Store<'_>, m: &Memory, at: u32) -> Result<bool, GraphError> {
+        if self.has(&m.id) {
+            return Ok(true);
+        }
+        if self.full() {
+            self.truncated = true;
+            return Ok(false);
+        }
+        Ok(self.node(memory_node(store, m, at)?))
     }
 
     /// Add `node` unless it is already there; `false` when the cap refused it.
@@ -526,7 +538,7 @@ impl Ctx<'_, '_> {
             .map_err(store_err)?
             .filter(|m| self.filter.admits(m))
             .ok_or_else(unknown)?;
-        b.node(memory_node(&memory, 0));
+        b.memory(self.store, &memory, 0)?;
         let linked = Entities::new(self.store)
             .entities_of(std::slice::from_ref(&memory.id))
             .map_err(store_err)?;
@@ -640,7 +652,7 @@ impl Ctx<'_, '_> {
         at: u32,
     ) -> Result<(), GraphError> {
         for m in newest_admitted(&self.memories, ids, self.filter)? {
-            if !b.node(memory_node(&m, at)) {
+            if !b.memory(self.store, &m, at)? {
                 break;
             }
             link.join(b, anchor, &m.id);
@@ -705,16 +717,20 @@ impl Link {
     }
 }
 
-fn memory_node(m: &Memory, at: u32) -> Node {
-    let summary = MemberSummary::of(m);
-    Node {
+/// `m` as a node, its label from the text a reader is shown: a dialog's
+/// from the dialog store in primary (#1655, S2a).
+fn memory_node(store: &Store<'_>, m: &Memory, at: u32) -> Result<Node, GraphError> {
+    let mut shown = m.clone();
+    crate::dialog_read::body_from_store(store, &mut shown).map_err(store_err)?;
+    let summary = MemberSummary::of(&shown);
+    Ok(Node {
         id: m.id.clone(),
         kind: NodeKind::Memory,
         label: summary.snippet.clone(),
         count: 1,
         depth: at,
         memory: Some(summary),
-    }
+    })
 }
 
 #[cfg(test)]

@@ -786,6 +786,14 @@ fn pending_sources(
     let from = Cursor::watermark(watermark);
     let mut pending =
         Memories::new(store).live_created_after(&from.created_at, from.id.as_deref(), limit)?;
+    for source in pending
+        .iter_mut()
+        .filter(|m| m.category == crate::models::DIALOG_CATEGORY)
+    {
+        if let Some(text) = crate::dialog_read::text_by_id(store, &source.id)? {
+            source.content = text;
+        }
+    }
     let fits = fitting(&pending, COMPILE_BRIEF_CHARS);
     let deferred = pending.len() - fits;
     pending.truncate(fits);

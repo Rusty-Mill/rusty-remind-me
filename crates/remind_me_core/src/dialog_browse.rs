@@ -223,6 +223,7 @@ pub fn read(
     dialogs.sort_by(|a, b| {
         (a.chunk_index, &a.created_at, &a.id).cmp(&(b.chunk_index, &b.created_at, &b.id))
     });
+    crate::dialog_read::bodies_from_store(store, &mut dialogs)?;
     let summary = rest
         .iter()
         .find(|m| meta_str(m, "type") == Some("summary"))

@@ -29,6 +29,16 @@ pub fn is_store_dialog(memory: &Memory) -> bool {
     is_dialog(memory) && memory.metadata.get("type").and_then(|t| t.as_str()) != Some("summary")
 }
 
+/// Metadata key the S2 strip sets on a `memories` dialog row whose text was
+/// emptied: the text lives only in the dialog store (D219, D229).
+pub const STUB_KEY: &str = "dialog_store";
+
+/// Whether `memory` is a body-less stub (D219): its text is in the dialog
+/// store only, so its own `content` is never compared or appended.
+pub fn is_stub(memory: &Memory) -> bool {
+    memory.metadata.get(STUB_KEY).and_then(|v| v.as_bool()) == Some(true)
+}
+
 /// Refuse an edit, supersede, merge or delete of a dialog row.
 pub fn refuse_dialog_edit(memory: &Memory) -> Result<()> {
     refuse_category(&memory.id, &memory.category)

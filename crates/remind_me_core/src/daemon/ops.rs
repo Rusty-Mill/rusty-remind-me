@@ -425,7 +425,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::Search { input } => to_value(queries::search_memories(store, input)),
         Op::Add { input } => to_value(queries::add_memory(store, input.clone())),
         Op::List { input } => to_value(queries::list_memories(store, input)),
-        Op::Get { id } => to_value(queries::get_memory_by_id(store, id)),
+        Op::Get { id } => to_value(queries::read_memory_by_id(store, id)),
         Op::UpsertEntity { input } => to_value(
             crate::topic::refuse_topic_name(&input.name)
                 .and_then(|()| entity::upsert_entity(store, input)),

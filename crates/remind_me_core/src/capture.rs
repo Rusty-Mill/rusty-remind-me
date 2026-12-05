@@ -560,18 +560,21 @@ pub fn undecomposed_batch(
     });
     let settled_before = settled_before.as_deref();
     let total = curation.count_undecomposed(settled_before)?;
-    let memories: Vec<UndecomposedCapture> = curation
-        .undecomposed(batch_size, settled_before)?
-        .into_iter()
-        .map(|row| UndecomposedCapture {
+    let mut memories = Vec::new();
+    for row in curation.undecomposed(batch_size, settled_before)? {
+        let content = match row.category == DIALOG_CATEGORY {
+            true => crate::dialog_read::text_by_id(store, &row.id)?.unwrap_or(row.content),
+            false => row.content,
+        };
+        memories.push(UndecomposedCapture {
             id: row.id,
             capture_id: row.capture_id,
-            content_snippet: row.content.chars().take(500).collect(),
+            content_snippet: content.chars().take(500).collect(),
             category: row.category,
             tags: row.tags,
             capture_revision: row.revision,
-        })
-        .collect();
+        });
+    }
 
     Ok(DecomposeBatchResult {
         memories,
