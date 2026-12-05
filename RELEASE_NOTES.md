@@ -2,6 +2,28 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — Primary mode shows every dialog's text from the store; checks know stubs (Mill Board #1655, S2a, D219, D231)
+
+### Changed
+- In `primary`, every reader that shows or exports a dialog's text takes it from the dialog store, read by id and checked against its hash (`dialog_read::bodies_from_store`, which opens the store once per call):
+  - `remind_me_get` (`memory_id` and `memory_ids`) and `GET /api/memories/{id}`, through the new `queries::read_memory_by_id`; write paths keep `get_memory_by_id`;
+  - `list_memories`, paginated search, and ranked search: dialog hits get their text before rerank and the token budget, and every shown result is filled before the cut;
+  - dated listings, dialog browse (list and read), the session timeline, the export records, the decompose batch snippet, and pending wiki sources.
+- A missing or bad blob is an error, never empty text. `shadow` and `off` read `memories` as before.
+- A `memories` dialog row with `metadata.dialog_store: true` is a body-less stub (D219), detected by `dialog::is_stub`. `dialogs check` matches a stub against its store row by the store's body hash, and the cover check takes no hash from its empty text. `dialogs backfill` never appends a stub: one the store lacks is listed in the new `stub_missing` field, which counts as a finding.
+
+### Not in this change
+- Nothing writes stubs yet. The strip, `restore-bodies`, the startup refusal and stub captures come in the S2b PR, and running the strip needs its own go (D219, D226).
+
+### Tests
+- `tests/dialog_stub_test.rs` uses a hand-made stub:
+  - get and list show the store text, while the write path still sees the stub;
+  - search finds the stub through the store index and shows its text;
+  - browse, export and the decompose batch carry the text;
+  - a stub whose blob is gone is an error;
+  - the full check takes a stub as matching its store row;
+  - a stub the store lacks is a backfill finding and is never appended.
+
 ## 2026-12-05 — Rebuild check reads the dialog store in primary mode (Mill Board #1655, D133, D224, D227)
 
 ### Changed

@@ -114,7 +114,10 @@ impl Cover {
     fn of<'a>(rows: impl IntoIterator<Item = &'a Memory>) -> Self {
         let mut cover = Self::default();
         for m in rows {
-            cover.hashes.insert(content_key(m.content.as_bytes()));
+            // A stub's text is the store's, under its own id: no hash here.
+            if !crate::dialog::is_stub(m) {
+                cover.hashes.insert(content_key(m.content.as_bytes()));
+            }
             let (Some(session), Some(at)) = (&m.session_id, parse_time(&m.created_at)) else {
                 continue;
             };
@@ -204,6 +207,12 @@ pub(crate) fn matches_stored(m: &Memory, r: &DialogRecord) -> bool {
     let mut expected = as_record(m);
     if m.capture_id.is_none() && r.capture_id.starts_with(MINTED_PREFIX) {
         expected.capture_id.clone_from(&r.capture_id);
+    }
+    // A stub keeps no text: the store's body is the record, and its blob is
+    // checked against its hash on its own (D229).
+    if crate::dialog::is_stub(m) {
+        expected.body_hash.clone_from(&r.body_hash);
+        expected.body_bytes = r.body_bytes;
     }
     expected.canonical_hash() == r.canonical_hash()
 }

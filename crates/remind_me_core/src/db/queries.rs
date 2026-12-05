@@ -298,6 +298,22 @@ pub fn get_memory_by_id(store: &Store<'_>, id: &str) -> Result<Option<Memory>> {
     Memories::new(store).get_live(id)
 }
 
+/// [`get_memory_by_id`] for a caller that shows the memory: a dialog's text
+/// comes from the dialog store in primary mode
+/// ([`crate::dialog_read::body_from_store`]). Write paths keep
+/// [`get_memory_by_id`].
+///
+/// # Errors
+///
+/// The store's error, or the dialog store's when it cannot give the text.
+pub fn read_memory_by_id(store: &Store<'_>, id: &str) -> Result<Option<Memory>> {
+    let Some(mut memory) = get_memory_by_id(store, id)? else {
+        return Ok(None);
+    };
+    crate::dialog_read::body_from_store(store, &mut memory)?;
+    Ok(Some(memory))
+}
+
 /// List memories newest-first, filtered by category, source and/or tags.
 ///
 /// A `limit` below [`LIST_LIMIT_MIN`] is refused as [`StoreError::Invalid`]:
@@ -322,7 +338,8 @@ pub fn list_memories(store: &Store<'_>, input: &MemoryListInput) -> Result<Memor
         tags: input.tags.clone().unwrap_or_default(),
         scope: input.scope.resolve(store)?,
     };
-    let (total, memories) = Memories::new(store).list_page(&filter, limit, input.offset)?;
+    let (total, mut memories) = Memories::new(store).list_page(&filter, limit, input.offset)?;
+    crate::dialog_read::bodies_from_store(store, &mut memories)?;
 
     Ok(MemoryListResult {
         count: memories.len(),
@@ -1156,6 +1173,7 @@ fn search_ranked(
                 &trust,
             );
             listed.truncate(input.limit);
+            crate::dialog_read::bodies_from_store(store, listed.iter_mut().map(|r| &mut r.memory))?;
             listed
         };
         if listed.is_empty() && filter.exclude_raw && !input.window.is_unbounded() {
@@ -1193,8 +1211,10 @@ fn search_ranked(
                 && !skip(m)
                 && filter.vital_enough(m, now)
         };
-        let dialog_hits =
+        let mut dialog_hits =
             crate::dialog_index::ranked_hits(store, &input.query, input.limit * 2, &admit)?;
+        // Rerank, snippets and the token budget read the text (D231).
+        crate::dialog_read::bodies_from_store(store, dialog_hits.iter_mut().map(|(m, _)| m))?;
         keyword_hits = interleave_by_rank(keyword_hits, dialog_hits, input.limit * 2);
     }
     let mut keyword_memories = Vec::new();
@@ -1385,6 +1405,8 @@ fn search_ranked(
         );
     }
     ranked.truncate(input.limit);
+    // Every dialog shown, however it was reached, carries the store's text.
+    crate::dialog_read::bodies_from_store(store, ranked.iter_mut().map(|r| &mut r.memory))?;
 
     if ranked.is_empty() && filter.exclude_raw {
         return raw_fallback(store, input, embedder, deadline, timing, skip, time_buckets);
@@ -1621,7 +1643,9 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
     }
 
     let phrases = crate::fts::query_phrases(&input.query);
-    let (total, memories) = Memories::new(store).keyword_page(&phrases, &filter, limit, offset)?;
+    let (total, mut memories) =
+        Memories::new(store).keyword_page(&phrases, &filter, limit, offset)?;
+    crate::dialog_read::bodies_from_store(store, &mut memories)?;
 
     let count = memories.len();
     Ok(SearchPageResult {
