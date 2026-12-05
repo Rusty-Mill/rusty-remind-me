@@ -276,7 +276,7 @@ fn changed_source<'a>(
     sources: &'a [Source],
 ) -> crate::db::Result<Option<&'a str>> {
     for source in sources {
-        let now = crate::db::queries::get_memory_by_id(store, &source.id)?;
+        let now = crate::db::queries::read_memory_by_id(store, &source.id)?;
         if now.is_some_and(|memory| memory.content != source.content) {
             return Ok(Some(&source.id));
         }
