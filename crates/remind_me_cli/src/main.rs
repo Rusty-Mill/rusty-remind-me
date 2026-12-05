@@ -11,6 +11,7 @@ use remind_me_api::ApiServer;
 use remind_me_core::daemon::ops::{Op, TopicAction};
 use remind_me_core::dialog_apply::Applied as BackfillApplied;
 use remind_me_core::dialog_backfill::Report as BackfillReport;
+use remind_me_core::dialog_parity::Report as ParityReport;
 use remind_me_core::dialog_rebuild::Report as RebuildReport;
 use remind_me_core::dialog_reconcile::Report as DialogReport;
 use remind_me_core::dialog_status::Status as DialogStatus;
@@ -2021,6 +2022,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&done)?);
                         done.findings()
                     }
+                    DialogsVerb::Parity { queries, limit } => {
+                        let queries = read_queries(&queries)?;
+                        let report: ParityReport =
+                            daemon_plan(&mut store, Op::DialogsParity { queries, limit })?;
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                        report.findings()
+                    }
                     DialogsVerb::RebuildCheck { scratch, keep } => {
                         // The daemon may run elsewhere: give it an absolute path.
                         let scratch = scratch.map(std::path::absolute).transpose()?;
@@ -2103,6 +2111,7 @@ const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
                              dialogs strip [--apply --strip-digest HEX] | \
                              dialogs restore-bodies [--apply] | \
+                             dialogs parity --queries FILE [--limit N] | \
                              dialogs backfill [--export-dir DIR] \
                              [--apply --append-digest HEX] | \
                              dialogs package-verify PACKAGE | \
@@ -2159,6 +2168,9 @@ enum DialogsVerb {
     StripApply { strip_digest: String },
     /// `restore-bodies [--apply]`: write stubs' text back from the store.
     RestoreBodies { apply: bool },
+    /// `parity --queries FILE [--limit N]`: compare dialog keyword hits on
+    /// both read paths (D228).
+    Parity { queries: PathBuf, limit: usize },
     /// `rebuild-check [--scratch DIR] [--keep]`.
     RebuildCheck {
         scratch: Option<PathBuf>,
@@ -2197,6 +2209,7 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
         }
         ("restore-bodies", []) => Ok(DialogsVerb::RestoreBodies { apply: false }),
         ("restore-bodies", [a]) if a == "--apply" => Ok(DialogsVerb::RestoreBodies { apply: true }),
+        ("parity", _) => parse_parity_flags(rest).ok_or_else(usage),
         ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
         ("package-verify", [package]) if !package.starts_with("--") => {
             Ok(DialogsVerb::PackageVerify {
@@ -2294,6 +2307,40 @@ fn parse_rebuild_flags(mut rest: &[String]) -> Option<DialogsVerb> {
     Some(DialogsVerb::RebuildCheck { scratch, keep })
 }
 
+/// `--queries FILE [--limit N]`, each at most once, in any order.
+fn parse_parity_flags(mut rest: &[String]) -> Option<DialogsVerb> {
+    let (mut queries, mut limit) = (None, None);
+    while let Some((flag, tail)) = rest.split_first() {
+        let (value, tail) = tail.split_first().filter(|(v, _)| !v.starts_with("--"))?;
+        rest = tail;
+        match flag.as_str() {
+            "--queries" if queries.is_none() => queries = Some(PathBuf::from(value)),
+            "--limit" if limit.is_none() => limit = Some(value.parse().ok()?),
+            _ => return None,
+        }
+    }
+    Some(DialogsVerb::Parity {
+        queries: queries?,
+        limit: limit.unwrap_or(remind_me_core::dialog_parity::DEFAULT_LIMIT),
+    })
+}
+
+/// The queries in `file`: one per line; blank lines and `#` comments are
+/// skipped.
+fn read_queries(file: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let text =
+        std::fs::read_to_string(file).map_err(|e| format!("queries {}: {e}", file.display()))?;
+    Ok(parse_queries(&text))
+}
+
+fn parse_queries(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2332,6 +2379,41 @@ mod tests {
             parse_dialogs_args(&args(&["restore-bodies", "--apply"])),
             Ok(DialogsVerb::RestoreBodies { apply: true })
         );
+    }
+
+    #[test]
+    fn dialogs_parity_needs_queries_and_takes_a_limit_once() {
+        let parity = |queries: &str, limit| {
+            Ok(DialogsVerb::Parity {
+                queries: PathBuf::from(queries),
+                limit,
+            })
+        };
+        assert_eq!(
+            parse_dialogs_args(&args(&["parity", "--queries", "q.txt"])),
+            parity("q.txt", 20)
+        );
+        assert_eq!(
+            parse_dialogs_args(&args(&["parity", "--limit", "5", "--queries", "q"])),
+            parity("q", 5)
+        );
+        for bad in [
+            &["parity"][..],
+            &["parity", "--limit", "5"],
+            &["parity", "--queries"],
+            &["parity", "--queries", "--limit", "5"],
+            &["parity", "--queries", "a", "--queries", "b"],
+            &["parity", "--queries", "a", "--limit", "x"],
+            &["parity", "--queries", "a", "--full"],
+        ] {
+            assert!(parse_dialogs_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_query_file_skips_blank_lines_and_comments() {
+        let text = "# golden queries\n\ndialog store\n  cutover  \n";
+        assert_eq!(parse_queries(text), vec!["dialog store", "cutover"]);
     }
 
     fn args(raw: &[&str]) -> Vec<String> {
