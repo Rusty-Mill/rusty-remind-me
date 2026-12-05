@@ -19,8 +19,8 @@ use crate::db::derived::Origin;
 use crate::db::feedback::Importance;
 use crate::db::history::Tracked;
 use crate::db::memories::{
-    merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit,
-    MemoryStore, NewMemory, PageFilter, SyncView, Triple,
+    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
+    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::Result;
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
@@ -126,11 +126,7 @@ impl MemoryRow {
     /// Whether this row's text lives in the dialog store, as
     /// [`crate::dialog::is_store_dialog`] decides it for a [`Memory`].
     pub(crate) fn is_store_dialog(&self) -> bool {
-        self.category == crate::models::DIALOG_CATEGORY
-            && serde_json::from_str::<serde_json::Value>(&self.metadata)
-                .ok()
-                .and_then(|m| m.get("type")?.as_str().map(|t| t == "summary"))
-                != Some(true)
+        crate::db::memories::is_store_dialog(&self.category, &self.metadata)
     }
 
     /// Whether this row passes a search or list's project/branch/session/
@@ -1406,20 +1402,18 @@ pub(crate) fn keyword_page(
             .map(|(row, _)| row)
             .collect()
     };
-    let tagged = |row: &MemoryRow| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id));
-    let keep = |row: &MemoryRow| filter.keeps(row, linked) && tagged(row);
-    let stored = dialogs
+    let tagged = |key: &PageKey| filter.tags.iter().all(|tag| core.tags.has(tag, &key.id));
+    let keep = |key: &PageKey| filter.keeps(key, linked) && tagged(key);
+    // The engine hands out whole records only: each is dropped for its key
+    // at once, so at most one dialog's text is held while counting.
+    let keys = dialogs
         .unwrap_or_default()
         .iter()
-        .filter_map(|id| row(core, id));
-    Ok(merged_page(
-        candidates,
-        stored,
-        dialogs.is_some(),
-        &keep,
-        limit,
-        offset,
-    ))
+        .filter_map(|id| row(core, id))
+        .filter(MemoryRow::is_live)
+        .map(|row| PageKey::of(&row));
+    let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+    Ok((total, hydrate(page, &mut |id| Ok(row(core, id)))?))
 }
 
 /// What `Memories::unannotated_page` selects: live, unsuperseded memories

@@ -12,7 +12,7 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Changed
 - After a strip (the marker exists), the database refuses to open in `shadow` or `off`; run `dialogs restore-bodies --apply` in `primary` first (D229).
-- In `primary`, the paged HTTP search (`GET /api/memories/search`) takes dialogs from the dialog store's index, as ranked search does, so a stripped dialog is still found by its body. Its filters (category, tags, entity, quarantine) apply to those dialogs too, and `total` counts them. The two lists alternate: `memories` hits in their order, and dialogs best first. The index gives ids only; each dialog row is checked one at a time, and only the requested page becomes full records (`MemoryStore::keyword_page_with`).
+- In `primary`, the paged HTTP search (`GET /api/memories/search`) takes dialogs from the dialog store's index, as ranked search does, so a stripped dialog is still found by its body. Its filters (category, tags, entity, quarantine) apply to those dialogs too, and `total` counts them. The two lists alternate: `memories` hits in their order, and dialogs best first. The index gives ids only. Each dialog is checked by its filter columns (id, category, metadata, subject, object, liveness), one at a time, and only the dialogs on the requested page are read whole (`MemoryStore::keyword_page_with`). SQLite reads just those columns; the engine can only hand out whole records, so it drops each one for its key at once.
 - After a strip, new captures and transcript continuations write their `memories` row as a stub; the text lives in the dialog store only (D231).
 
 ### Not in this change

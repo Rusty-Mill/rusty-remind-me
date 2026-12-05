@@ -14,8 +14,8 @@ use crate::db::engine::memories::{
 };
 use crate::db::engine::outbox::now_iso;
 use crate::db::memories::{
-    merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit,
-    MemoryStore, NewMemory, PageFilter, SyncView, Triple,
+    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
+    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::{Result, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
@@ -317,6 +317,27 @@ impl SqliteTables {
 
     pub(super) fn row(&self, id: &str) -> Result<Option<MemoryRow>> {
         stored(&self.conn, id)
+    }
+
+    /// The filter columns of the live row `id`, without its text.
+    fn page_key(&self, id: &str) -> Result<Option<PageKey>> {
+        self.conn
+            .prepare_cached(
+                "SELECT id, category, metadata, subject, object FROM memories \
+                 WHERE id = ?1 AND deleted_at IS NULL AND superseded_by IS NULL",
+            )
+            .map_err(sqlite_error)?
+            .query_row([id], |r| {
+                Ok(PageKey {
+                    id: r.get(0)?,
+                    category: r.get(1)?,
+                    metadata: r.get(2)?,
+                    subject: r.get(3)?,
+                    object: r.get(4)?,
+                })
+            })
+            .optional()
+            .map_err(sqlite_error)
     }
 
     /// Live rows matching any of `phrases`, best BM25 first, ties by id.
@@ -962,24 +983,28 @@ impl MemoryStore for SqliteTables {
                 Some(self.ids(&clause, &bind)?.into_iter().collect())
             }
         };
-        let keep = |row: &MemoryRow| {
-            filter.keeps(row, &linked) && tagged.as_ref().is_none_or(|t| t.contains(&row.id))
+        let keep = |key: &PageKey| {
+            filter.keeps(key, &linked) && tagged.as_ref().is_none_or(|t| t.contains(&key.id))
         };
-        // One row at a time; a row that cannot be read stops the page.
+        // Keys only, one row at a time: a dialog's text is read once it is
+        // on the page. A key that cannot be read stops the page.
         let mut failed = None;
-        let stored = dialogs
+        let keys = dialogs
             .unwrap_or_default()
             .iter()
-            .map_while(|id| match self.row(id) {
-                Ok(row) => Some(row),
+            .map_while(|id| match self.page_key(id) {
+                Ok(key) => Some(key),
                 Err(e) => {
                     failed = Some(e);
                     None
                 }
             })
             .flatten();
-        let page = merged_page(candidates, stored, dialogs.is_some(), &keep, limit, offset);
-        failed.map_or(Ok(page), Err)
+        let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        Ok((total, hydrate(page, &mut |id| self.row(id))?))
     }
 
     fn unannotated_page(&self, limit: usize) -> Result<(usize, Vec<UnannotatedMemory>)> {
