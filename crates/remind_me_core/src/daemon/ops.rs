@@ -157,6 +157,11 @@ pub enum Op {
     /// The newest and oldest dialog and the row count; see
     /// [`crate::dialog_status`].
     DialogsStatus,
+    /// Catch up the dialog keyword index, or with `full` rebuild it; see
+    /// [`crate::dialog_index`].
+    DialogsReindex {
+        full: bool,
+    },
     /// Rebuild every dialog into a scratch store and compare; see
     /// [`crate::dialog_rebuild`]. `scratch` absolute, or `None` for the
     /// default beside the database.
@@ -485,6 +490,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             to_value(crate::dialog_reconcile::check(store, depth))
         }
         Op::DialogsStatus => to_value(crate::dialog_status::status(store)),
+        Op::DialogsReindex { full } => to_value(crate::dialog_index::reindex(store, *full)),
         Op::DialogsBackfill { export_dir: None } => to_value(crate::dialog_backfill::plan(store)),
         Op::DialogsBackfill {
             export_dir: Some(_),

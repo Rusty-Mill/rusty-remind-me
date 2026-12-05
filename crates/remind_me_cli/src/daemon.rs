@@ -102,6 +102,7 @@ fn run(db_path: &Path, endpoint: Endpoint) -> Result<()> {
     // One read-only pass over the dialog store, if there is one (D132);
     // detached, since it never writes and must not hold up the daemon.
     let _dialog_check = remind_me_core::dialog_reconcile::start_for(&db.store());
+    let _dialog_index = remind_me_core::dialog_index::start_for(&db.store());
     let compactor =
         remind_me_core::compaction::start_compactor(Arc::clone(&db)).unwrap_or_else(|e| {
             eprintln!("rusty-remind-me daemon: {e}");

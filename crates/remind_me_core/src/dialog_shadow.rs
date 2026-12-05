@@ -181,7 +181,9 @@ fn append(store: &Store<'_>, dialog: &NewDialog<'_>) -> Result<()> {
     };
     let log =
         SqliteDialogs::open(&dir).map(|s| DialogLog::new(s, BlobStore::new(dir.join("blobs"))));
-    log?.record(dialog).map(|_| ())
+    log?.record(dialog)?;
+    crate::dialog_index::after_append(&dir, dialog.id, dialog.body);
+    Ok(())
 }
 
 #[cfg(test)]
