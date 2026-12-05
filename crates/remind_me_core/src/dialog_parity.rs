@@ -64,8 +64,10 @@ impl Report {
 /// # Errors
 ///
 /// [`StoreError::Invalid`] for no queries or a `limit` outside
-/// 1..=[`MAX_LIMIT`], and when the dialog store has no index (`dialogs
-/// reindex` builds it); the store's error when either index cannot be read.
+/// 1..=[`MAX_LIMIT`], when there is no dialog store beside the database, and
+/// when the store has no index (`dialogs reindex` builds it): a path that
+/// cannot be compared is never a pass. The store's error when either index
+/// cannot be read.
 pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Report> {
     if queries.is_empty() {
         return Err(StoreError::Invalid(
@@ -76,6 +78,11 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
         return Err(StoreError::Invalid(format!(
             "the parity limit must be 1 to {MAX_LIMIT}, not {limit}"
         )));
+    }
+    if crate::dialog_reconcile::store_file(store).is_none() {
+        return Err(StoreError::Invalid(
+            "the parity probe needs the dialog store beside the database, and there is none".into(),
+        ));
     }
     let mut report = Report {
         limit,

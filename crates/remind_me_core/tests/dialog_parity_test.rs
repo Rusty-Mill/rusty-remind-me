@@ -149,6 +149,19 @@ fn no_queries_or_a_bad_limit_is_refused() {
 }
 
 #[test]
+fn no_dialog_store_is_an_error_not_a_pass() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("nostore");
+    test_env::set_var(MODE_ENV, "off");
+    capture(&db, "user: an unmatched word\nassistant: ok");
+
+    let err = probe(&db.store(), &queries(&["absent"]), 20).unwrap_err();
+
+    assert!(err.to_string().contains("dialog store"), "{err}");
+    done(&dir);
+}
+
+#[test]
 fn a_missing_index_is_an_error_not_a_pass() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = vault("noindex");
