@@ -255,19 +255,22 @@ fn no_dialog_store_is_none() {
     assert!(!store_dir(&dir).exists());
 }
 
-/// The bytes of the index file and each sidecar that exists, by path.
-fn index_files(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+/// What a rebuild must not change: the bytes of the index file and its
+/// write-ahead log, and whether its shared-memory file exists. The `-shm`
+/// file's bytes are left out: SQLite rewrites them whenever any connection
+/// reads, as on Windows.
+fn index_files(dir: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
     let live = index_file(&store_dir(dir));
-    ["", "-wal", "-shm"]
-        .iter()
-        .map(|suffix| {
-            let mut name = live.as_os_str().to_owned();
-            name.push(suffix);
-            let path = PathBuf::from(name);
-            let bytes = std::fs::read(&path).ok();
-            (path, bytes)
-        })
-        .collect()
+    let sidecar = |suffix: &str| {
+        let mut name = live.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    (
+        std::fs::read(&live).ok(),
+        std::fs::read(sidecar("-wal")).ok(),
+        sidecar("-shm").exists(),
+    )
 }
 
 #[test]
@@ -339,4 +342,34 @@ fn a_damaged_index_another_connection_holds_is_left_for_offline_recovery() {
     drop(user);
     let report = rebuild(&store_dir(&dir)).unwrap();
     assert_eq!((report.rows, report.indexed), (1, 1));
+}
+
+#[test]
+fn a_failed_refill_rolls_back_and_frees_the_connection() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("rollback");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("pi")).unwrap();
+    });
+    let mut index = SqliteDialogIndex::open(&index_file(&store_dir(&dir))).unwrap();
+    let failed = index.replace_all(|index| {
+        index.add("mem_half", "rho")?;
+        Err::<(), _>(remind_me_core::db::StoreError::Invalid(
+            "refill failed".into(),
+        ))
+    });
+    assert_eq!(failed.unwrap_err().to_string(), "refill failed");
+    assert_eq!(
+        index.search("pi", 10).unwrap().len(),
+        1,
+        "the old index stands"
+    );
+    assert!(
+        index.search("rho", 10).unwrap().is_empty(),
+        "nothing half-written"
+    );
+    // No transaction is left open: another write commits on its own.
+    assert!(index.add("mem_after", "sigma").unwrap());
+    let other = SqliteDialogIndex::open(&index_file(&store_dir(&dir))).unwrap();
+    assert_eq!(other.search("sigma", 10).unwrap().len(), 1);
 }
