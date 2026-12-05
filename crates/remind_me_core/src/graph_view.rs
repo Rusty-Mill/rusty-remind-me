@@ -15,11 +15,11 @@
 use crate::db::entities::Entities;
 use crate::db::memories::Memories;
 use crate::db::Store;
-use crate::entity::{resolve_entity, traverse_entities};
+use crate::entity::resolve_entity;
 use crate::models::Memory;
 use crate::time_window::TimeWindow;
 use crate::topic::{self, Parent, Status, TopicName, TopicTree};
-use crate::topic_curate::{level_rows, subtree_ids};
+use crate::topic_curate::subtree_ids;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -466,12 +466,17 @@ impl Ctx<'_, '_> {
         if at > depth {
             return Ok(());
         }
-        let rows =
-            level_rows(self.tree, &self.memories, parent, false).map_err(GraphError::Store)?;
+        let mut rows = Vec::new();
+        for t in self.tree.children(parent) {
+            if t.status != Status::Retired {
+                rows.push(self.topic_node(&t.name, at)?);
+            }
+        }
+        rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
         let mut added = Vec::new();
-        for row in rows {
-            let id = row.topic.clone();
-            if !b.node(topic_node(&row.topic, &row.label, row.total, at)) {
+        for node in rows {
+            let id = node.id.clone();
+            if !b.node(node) {
                 break;
             }
             b.edge(from, &id, "contains");
@@ -487,10 +492,7 @@ impl Ctx<'_, '_> {
     fn topic(&self, b: &mut Builder, raw: &str, depth: u32) -> Result<String, GraphError> {
         let name = known_topic(self.tree, raw)?;
         let id = name.as_str().to_string();
-        let total = subtree_ids(self.tree, &self.memories, &name)
-            .map_err(GraphError::Store)?
-            .len();
-        b.node(topic_node(&id, name.label(), total, 0));
+        b.node(self.topic_node(&name, 0)?);
         self.subtopics(b, &id, &Parent::Topic(name.clone()), 1, depth)?;
         let entity_id = self
             .tree
@@ -532,11 +534,8 @@ impl Ctx<'_, '_> {
         for entity_id in linked {
             let added = match self.topic_of(&entity_id) {
                 Some(t) => {
-                    let total = subtree_ids(self.tree, &self.memories, &t)
-                        .map_err(GraphError::Store)?
-                        .len();
                     let id = t.as_str().to_string();
-                    let added = b.node(topic_node(&id, t.label(), total, 1));
+                    let added = b.node(self.topic_node(&t, 1)?);
                     Link::Member.join(b, &id, &memory.id);
                     added
                 }
@@ -576,27 +575,58 @@ impl Ctx<'_, '_> {
         if hops == 0 {
             return Ok(());
         }
-        let room = b.cap.saturating_sub(b.nodes.len()).max(1);
-        let edges = traverse_entities(self.store, seeds, hops, None, room).map_err(store_err)?;
-        for edge in edges {
-            let at = base + edge.hop;
-            let ends = [
-                (&edge.subject_entity_id, &edge.subject_name),
-                (&edge.object_entity_id, &edge.object_name),
-            ];
-            for (id, name) in ends {
-                if b.has(id) || self.topic_of(id).is_some() {
-                    continue;
-                }
-                b.node(self.entity_node(id, name, at)?);
+        let mut frontier = seeds.to_vec();
+        for hop in 1..=hops {
+            if frontier.is_empty() {
+                break;
             }
-            b.edge(
-                &edge.subject_entity_id,
-                &edge.object_entity_id,
-                &edge.relation,
-            );
+            let found = Entities::new(self.store)
+                .relations_touching(&frontier, None, hop)
+                .map_err(store_err)?;
+            let mut next = Vec::new();
+            for (_, edge) in found {
+                let at = base + hop;
+                let from = self.end(
+                    b,
+                    &edge.subject_entity_id,
+                    &edge.subject_name,
+                    at,
+                    &mut next,
+                )?;
+                let to = self.end(b, &edge.object_entity_id, &edge.object_name, at, &mut next)?;
+                if let (Some(from), Some(to)) = (from, to) {
+                    b.edge(&from, &to, &edge.relation);
+                }
+            }
+            frontier = next;
         }
         Ok(())
+    }
+
+    /// One end of a relation as a node id, adding its node when new: a
+    /// topic as its topic node (never walked through), any other entity as
+    /// an entity node that joins `next`. `None` when the cap refused it.
+    fn end(
+        &self,
+        b: &mut Builder,
+        entity_id: &str,
+        name: &str,
+        at: u32,
+        next: &mut Vec<String>,
+    ) -> Result<Option<String>, GraphError> {
+        if let Some(t) = self.topic_of(entity_id) {
+            let id = t.as_str().to_string();
+            let kept = b.has(&id) || b.node(self.topic_node(&t, at)?);
+            return Ok(kept.then_some(id));
+        }
+        if b.has(entity_id) {
+            return Ok(Some(entity_id.to_string()));
+        }
+        if !b.node(self.entity_node(entity_id, name, at)?) {
+            return Ok(None);
+        }
+        next.push(entity_id.to_string());
+        Ok(Some(entity_id.to_string()))
     }
 
     /// The memories `ids` names that the filter admits, newest first, as
@@ -619,9 +649,7 @@ impl Ctx<'_, '_> {
     }
 
     fn entity_node(&self, id: &str, name: &str, at: u32) -> Result<Node, GraphError> {
-        let count = Entities::new(self.store)
-            .linked_memory_count(id)
-            .map_err(store_err)?;
+        let count = self.visible_count(self.memories.linked_ids(id).map_err(store_err)?)?;
         Ok(Node {
             id: id.to_string(),
             kind: NodeKind::Entity,
@@ -630,6 +658,27 @@ impl Ctx<'_, '_> {
             depth: at,
             memory: None,
         })
+    }
+
+    /// A topic's node; its count is the visible memories in its subtree.
+    fn topic_node(&self, name: &TopicName, at: u32) -> Result<Node, GraphError> {
+        let ids = subtree_ids(self.tree, &self.memories, name).map_err(GraphError::Store)?;
+        Ok(Node {
+            id: name.as_str().to_string(),
+            kind: NodeKind::Topic,
+            label: name.label().to_string(),
+            count: self.visible_count(ids)?,
+            depth: at,
+            memory: None,
+        })
+    }
+
+    /// How many of `ids` an ordinary listing shows: the same exclusions as
+    /// every memory node, but none of the caller's filters.
+    fn visible_count(&self, ids: HashSet<String>) -> Result<usize, GraphError> {
+        let ids: Vec<String> = ids.into_iter().collect();
+        let found = self.memories.get_many(&ids).map_err(store_err)?;
+        Ok(found.iter().filter(|m| visible(m)).count())
     }
 
     /// The live topic whose entity is `entity_id`, if any.
@@ -653,17 +702,6 @@ impl Link {
             Self::Member => b.edge(anchor, memory_id, "member"),
             Self::Mentions => b.edge(memory_id, anchor, "mentions"),
         }
-    }
-}
-
-fn topic_node(id: &str, label: &str, total: usize, at: u32) -> Node {
-    Node {
-        id: id.to_string(),
-        kind: NodeKind::Topic,
-        label: label.to_string(),
-        count: total,
-        depth: at,
-        memory: None,
     }
 }
 
@@ -998,6 +1036,76 @@ mod tests {
             focus_graph(&store, &Focus::Memory("mem_missing".into()), 1, 50, &all()),
             Err(GraphError::UnknownFocus(_))
         ));
+    }
+
+    #[test]
+    fn a_relation_walk_cut_by_the_cap_says_so() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let a = entity(&store, "A");
+        for other in ["B", "C"] {
+            let id = entity(&store, other);
+            upsert_entity_relation(&store, &a, "knows", &id).unwrap();
+        }
+        let g = focus_graph(&store, &Focus::Entity("A".into()), 1, 2, &all()).unwrap();
+        assert_eq!(g.nodes.len(), 2);
+        assert!(g.truncated, "C was left out");
+        let whole = focus_graph(&store, &Focus::Entity("A".into()), 1, 3, &all()).unwrap();
+        assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn counts_leave_out_hidden_memories() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        make(&store, "Engineering", "root");
+        let tool = entity(&store, "Rust");
+        for (n, sensitive) in [(0, true), (1, false)] {
+            let id = format!("mem_count_{n}");
+            let mut row = NewMemory::new(id.clone(), "x", "2026-12-01T00:00:00+00:00");
+            row.sensitive = sensitive;
+            Memories::new(&store).insert(&row).unwrap();
+            link_memory_entity(
+                &store,
+                &id,
+                &TopicName::parse("Engineering").unwrap().entity_id(),
+            )
+            .unwrap();
+            link_memory_entity(&store, &id, &tool).unwrap();
+        }
+        let root = focus_graph(&store, &Focus::Root, 1, 50, &all()).unwrap();
+        assert_eq!(root.nodes[1].count, 1);
+        let topic =
+            focus_graph(&store, &Focus::Topic("Engineering".into()), 1, 50, &all()).unwrap();
+        assert_eq!(topic.nodes[0].count, 1);
+        let rust = focus_graph(&store, &Focus::Entity("Rust".into()), 1, 50, &all()).unwrap();
+        assert_eq!(rust.nodes[0].count, 1);
+    }
+
+    #[test]
+    fn a_relation_to_a_topic_shows_the_topic_and_stops_there() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        make(&store, "Systems", "root");
+        let topic_entity = TopicName::parse("Systems").unwrap().entity_id();
+        let a = entity(&store, "A");
+        let b = entity(&store, "B");
+        upsert_entity_relation(&store, &a, "studies", &topic_entity).unwrap();
+        upsert_entity_relation(&store, &topic_entity, "includes", &b).unwrap();
+
+        let g = focus_graph(&store, &Focus::Entity("A".into()), 2, 50, &all()).unwrap();
+        assert_eq!(
+            ids(&g),
+            [("A", NodeKind::Entity, 0), ("Systems", NodeKind::Topic, 1)]
+        );
+        assert_eq!(
+            g.edges,
+            [Edge {
+                from: a,
+                to: "topic:Systems".into(),
+                relation: "studies".into(),
+            }]
+        );
     }
 
     #[test]
