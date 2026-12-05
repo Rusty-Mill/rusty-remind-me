@@ -103,6 +103,15 @@ fn strip_then_restore_round_trips_and_reads_never_change() {
     assert_eq!(read.content, before, "reads come from the store");
     let again = plan(&db.store()).unwrap();
     assert_eq!((again.would_strip, again.already_stubbed), (0, 2));
+    let checked = remind_me_core::dialog_reconcile::check(
+        &db.store(),
+        remind_me_core::dialog_reconcile::Depth::Full,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(checked.findings(), 0, "{checked:?}");
+    let rebuilt = remind_me_core::dialog_rebuild::check(&db.store(), None, false).unwrap();
+    assert_eq!(rebuilt.findings(), 0, "{rebuilt:?}");
 
     let counted = restore(&db, false).unwrap();
     assert_eq!((counted.stubs, counted.restored), (2, 2));
