@@ -82,7 +82,8 @@ fn the_dashboard_fonts_are_served_from_the_binary() {
 #[test]
 fn the_dashboard_sources_are_served_in_dependency_order() {
     let (server, root) = server("dashboard-source-order");
-    let page = get(&server, "/").body;
+    // A Windows checkout embeds the sources with CRLF line ends.
+    let page = get(&server, "/").body.replace("\r\n", "\n");
 
     // Pure logic first, the shell (which boots the page) last.
     let expected = [
@@ -187,7 +188,8 @@ fn every_command_endpoint_the_dashboard_calls_is_a_real_route() {
 #[test]
 fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
     let (server, root) = authed_server("dashboard-write-endpoints");
-    let page = get(&server, "/").body;
+    // A Windows checkout embeds the sources with CRLF line ends.
+    let page = get(&server, "/").body.replace("\r\n", "\n");
 
     for literal in ["\"/wiki\"", "\"/wiki/compile\"", "\"/wiki/\""] {
         assert!(
