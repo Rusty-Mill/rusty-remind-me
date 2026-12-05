@@ -77,6 +77,7 @@ fn blob_of(db: &Database, dir: &Path, id: &str) -> PathBuf {
 }
 
 /// The ids a paged HTTP search for `query` returns, and its `total`.
+#[cfg(unix)]
 fn paged(
     db: &Database,
     query: &str,
