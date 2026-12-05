@@ -12,6 +12,7 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Changed
 - After a strip (the marker exists), the database refuses to open in `shadow` or `off`; run `dialogs restore-bodies --apply` in `primary` first (D229).
+- In `primary`, the paged HTTP search (`GET /api/memories/search`) takes dialogs from the dialog store's index, as ranked search does, so a stripped dialog is still found by its body. Its filters (category, tags, entity, quarantine) apply to those dialogs too, and `total` counts them. The two lists alternate: `memories` hits in their order, and dialogs best first.
 - After a strip, new captures and transcript continuations write their `memories` row as a stub; the text lives in the dialog store only (D231).
 
 ### Not in this change

@@ -76,6 +76,31 @@ fn blob_of(db: &Database, dir: &Path, id: &str) -> PathBuf {
     remind_me_core::blobs::BlobStore::new(store_dir(dir).join("blobs")).path(&hash)
 }
 
+/// The ids a paged HTTP search for `query` returns, and its `total`.
+fn paged(
+    db: &Database,
+    query: &str,
+    category: Option<&str>,
+    tags: &[&str],
+) -> (usize, Vec<String>) {
+    let page = queries::search_paginated(
+        &db.store(),
+        &remind_me_core::SearchPageInput {
+            query: query.into(),
+            category: category.map(Into::into),
+            tags: Some(tags.iter().map(|t| t.to_string()).collect()),
+            entity: None,
+            limit: 10,
+            offset: 0,
+        },
+    )
+    .unwrap();
+    (
+        page.total,
+        page.memories.into_iter().map(|m| m.id).collect(),
+    )
+}
+
 #[cfg(unix)]
 #[test]
 fn strip_then_restore_round_trips_and_reads_never_change() {
@@ -102,6 +127,12 @@ fn strip_then_restore_round_trips_and_reads_never_change() {
         .unwrap()
         .unwrap();
     assert_eq!(read.content, before, "reads come from the store");
+    // A paged search still finds a stripped dialog by its body, through the
+    // store's index, and its filters still apply.
+    assert_eq!(paged(&db, "heron", None, &[]), (1, vec![a.clone()]));
+    assert_eq!(paged(&db, "heron", Some("dialog"), &[]).0, 1);
+    assert_eq!(paged(&db, "heron", Some("fact"), &[]).0, 0);
+    assert_eq!(paged(&db, "heron", None, &["absent-tag"]).0, 0);
     let again = plan(&db.store()).unwrap();
     assert_eq!((again.would_strip, again.already_stubbed), (0, 2));
     let checked = remind_me_core::dialog_reconcile::check(

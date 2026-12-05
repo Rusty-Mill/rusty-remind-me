@@ -1643,8 +1643,16 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
     }
 
     let phrases = crate::fts::query_phrases(&input.query);
+    let admits_dialogs = filter
+        .category
+        .as_deref()
+        .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
     let (total, mut memories) =
-        Memories::new(store).keyword_page(&phrases, &filter, limit, offset)?;
+        if !phrases.is_empty() && admits_dialogs && crate::dialog_index::ranks_dialogs(store) {
+            store_dialog_page(store, &input.query, &phrases, &filter, limit, offset)?
+        } else {
+            Memories::new(store).keyword_page(&phrases, &filter, limit, offset)?
+        };
     crate::dialog_read::bodies_from_store(store, &mut memories)?;
 
     let count = memories.len();
@@ -1657,6 +1665,75 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
         memories,
         message: None,
     })
+}
+
+/// A paged search in primary mode: dialogs come from the dialog store's
+/// index, as in ranked search (D81, D212), so a stripped dialog's body still
+/// finds it. The other hits keep `memories`' order; the two lists alternate,
+/// and `total` counts both. `filter` applies to every dialog as it does in
+/// `keyword_page`.
+fn store_dialog_page(
+    store: &Store<'_>,
+    query: &str,
+    phrases: &[String],
+    filter: &PageFilter,
+    limit: usize,
+    offset: usize,
+) -> Result<(usize, Vec<Memory>)> {
+    let memories = Memories::new(store);
+    let (_, all) = memories.keyword_page(phrases, filter, usize::MAX, 0)?;
+    let others: Vec<Memory> = all
+        .into_iter()
+        .filter(|m| !crate::dialog::is_store_dialog(m))
+        .collect();
+    let linked = match &filter.entity {
+        Some(scope) => memories.linked_ids(&scope.id)?,
+        None => std::collections::HashSet::new(),
+    };
+    let admit = |m: &Memory| page_admits(filter, &linked, m);
+    let dialogs = crate::dialog_index::all_hits(store, query, &admit)?;
+    let merged = alternate(others, dialogs.into_iter().map(|(m, _)| m).collect());
+    let total = merged.len();
+    Ok((total, merged.into_iter().skip(offset).take(limit).collect()))
+}
+
+/// Whether `filter` keeps `memory`, as `keyword_page` decides it.
+fn page_admits(
+    filter: &PageFilter,
+    linked: &std::collections::HashSet<String>,
+    memory: &Memory,
+) -> bool {
+    // `lower()` folds ASCII only, as `keyword_page` compares.
+    let names = |canonical: &str| {
+        [&memory.subject, &memory.object]
+            .into_iter()
+            .flatten()
+            .any(|v| v.to_ascii_lowercase() == canonical)
+    };
+    filter
+        .category
+        .as_ref()
+        .is_none_or(|c| &memory.category == c)
+        && (filter.include_quarantined || !crate::quarantine::is_quarantined(&memory.metadata))
+        && filter.tags.iter().all(|t| memory.tags.contains(t))
+        && filter
+            .entity
+            .as_ref()
+            .is_none_or(|scope| linked.contains(&memory.id) || names(&scope.canonical))
+}
+
+/// `first` and `second` taken one from each in turn, first leading.
+fn alternate(first: Vec<Memory>, second: Vec<Memory>) -> Vec<Memory> {
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let (mut a, mut b) = (first.into_iter(), second.into_iter());
+    loop {
+        let (x, y) = (a.next(), b.next());
+        if x.is_none() && y.is_none() {
+            return merged;
+        }
+        merged.extend(x);
+        merged.extend(y);
+    }
 }
 
 /// Search, reinforce co-retrieval, and attach whichever expansions were asked
