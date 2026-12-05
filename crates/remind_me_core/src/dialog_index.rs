@@ -236,6 +236,45 @@ pub fn ranked_hits(
         )));
     }
     let index = SqliteDialogIndex::open(&file)?;
+    ranked_in(&index, store, query, limit, admit)
+}
+
+/// The index of the dialog store beside `store`'s database, opened read only
+/// and never created ([`SqliteDialogIndex::open_built`]), for a check.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] when there is no dialog store, no index file, or
+/// the file is not a built index; [`StoreError`] if it cannot be opened.
+pub fn open_built(store: &Store<'_>) -> Result<SqliteDialogIndex> {
+    let dir = store_dir(store).ok_or_else(|| {
+        StoreError::Invalid("there is no dialog store beside the database".into())
+    })?;
+    let file = index_file(&dir);
+    if !file.is_file() {
+        return Err(StoreError::Invalid(format!(
+            "no dialog index at {}: run `rusty-remind-me dialogs reindex`",
+            file.display()
+        )));
+    }
+    SqliteDialogIndex::open_built(&file)
+}
+
+/// [`ranked_hits`] on an index already open.
+///
+/// # Errors
+///
+/// [`StoreError`] if the index or `memories` cannot be read.
+pub fn ranked_in(
+    index: &SqliteDialogIndex,
+    store: &Store<'_>,
+    query: &str,
+    limit: usize,
+    admit: &dyn Fn(&crate::models::Memory) -> bool,
+) -> Result<Vec<(crate::models::Memory, f64)>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let memories = crate::db::memories::Memories::new(store);
     // Room for hits `memories` hides; widened until `limit` are admitted or
     // the matches run out, so hidden rows never crowd out visible ones.

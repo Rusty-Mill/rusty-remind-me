@@ -44,6 +44,7 @@ pub mod dialog_drill;
 pub mod dialog_exports;
 pub mod dialog_index;
 pub mod dialog_listing;
+pub mod dialog_parity;
 pub mod dialog_read;
 pub mod dialog_rebuild;
 pub mod dialog_reconcile;

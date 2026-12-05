@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — Parity probe for the dialog store switch (Mill Board #1655, D228)
+
+### Added
+- `rusty-remind-me dialogs parity --queries FILE [--limit N]` is read only and goes through the running daemon. Each query in FILE (one per line; blank lines and `#` comments skipped) runs against dialogs on both read paths: the `memories` keyword index, which `shadow` ranks, and the dialog store's keyword index, which `primary` ranks. Both sides see every dialog whose text the store keeps, so the probe compares the indexes, not visibility. The design's pass rule applies: the same dialog ids in each side's top N (default 20, at most 100). The report lists both sides per query and counts `differing` (findings, exit 1), `order_differs` (reported only, since the two indexes score different corpora) and `empty` (no hit on either side). A run where every query is empty is a finding too: it shows nothing. The per-query lists name dialog ids (sensitive and quarantined ones included) and carry the query text, so they stay with the operator; share the counts only. It runs in any mode, so it can run in `shadow` before the cutover. It opens the dialog index read only and never creates it or its schema: a missing or unbuilt index is an error. Read only covers dialog data and the index schema, not the shared lock file beside the index or SQLite's own sidecar files.
+
+### Tests
+- `tests/dialog_parity_test.rs`: both paths agree on a shadow vault; a dialog whose `memories` text and store text differ fails and names its queries; no queries or a bad limit is refused; a missing index, or an unbuilt index file (left as it was), is an error; a run where every query is empty is a finding. CLI: flag parsing and the query file format.
+
 ## 2026-12-05 — Explore graph reads: topic members and the focus-node graph (Mill Board #1315, D223)
 
 ### Added
