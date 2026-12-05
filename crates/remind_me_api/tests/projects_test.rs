@@ -177,5 +177,8 @@ fn a_new_project_anchor_proposal_names_every_claim_and_the_dashboard_shows_them(
     // The pending lane renders the bundled claims, not only the anchor.
     let page = get(&server, "/").body;
     assert!(page.contains("p.with_stage") && page.contains("p.with_status"));
-    assert!(page.contains("proposalClaims(p).map"));
+    assert!(
+        page.contains("const claims = proposalClaims(pr)")
+            && page.contains("claims.map(([pred, val]")
+    );
 }

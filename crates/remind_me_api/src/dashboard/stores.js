@@ -1,0 +1,295 @@
+// Dashboard: the state and the loaders that fill it, one group per API
+// surface.
+//
+// Every loader writes into `S` and asks for a render; views only read `S`
+// and call these. Which endpoint backs a view is answered by this file alone.
+"use strict";
+
+const S = {
+  view: "browse",
+  version: "",
+  modal: null,   // the open form or confirm, {kind, ...}; see forms.js
+  keyAsk: null,  // the API-key form, above any modal while a request waits
+  mem: { list: [], stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
+  browse: { q: "", category: "", tags: [], expanded: new Set() },
+  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null },
+  ent: { list: [], total: 0, current: null, related: [], loading: true, q: "" },
+  rem: { list: [], when: "upcoming", overdue: 0, loading: true, error: null },
+  ss: { list: [], loading: true, error: null, run: null, running: "" },
+  proj: { byStage: {}, count: 0, invalid: [], proposals: [], loading: true, error: null },
+  ops: { digest: null, status: null, running: false, error: null },
+  dlg: { since: "", until: "", draftSince: "", draftUntil: "", offset: 0, page: { items: [], has_more: false, total: null }, loading: false, error: null, reading: null, readError: null },
+};
+const DIALOG_PAGE = 50;
+
+// Issue #211: the serving build, from /health rather than /api/stats because
+// /health needs no key, so it shows even while the key is wrong. A failure
+// renders nothing rather than an error in the chrome.
+function loadVersion() {
+  fetch(window.location.origin + "/health")
+    .then(r => r.json())
+    .then(d => { if (d && d.version) { S.version = d.version; render(); } })
+    .catch(() => {});
+}
+
+// --- Memories ---------------------------------------------------------------
+
+/** The list for the current Browse filters, or a search when a query is set,
+ * plus the stats, vitality and trend panels. */
+async function loadMemories() {
+  const b = S.browse;
+  S.mem.loading = true; render();
+  const searching = b.q.trim() !== "";
+  try {
+    const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery(b));
+    S.mem.list = data.memories || [];
+  } catch (e) { console.error("memories:", e); }
+  if (!searching) await loadMemoryPanels();
+  S.mem.loading = false; render();
+}
+
+async function loadMemoryPanels() {
+  for (const [key, path] of [["stats", "/stats"], ["vitality", "/vitality"], ["trend", "/analytics/trend"]]) {
+    try { S.mem[key] = await api(path); } catch (e) { console.error(path, e); }
+  }
+}
+
+let searchTimer = 0;
+/** Browse filters changed: reload after a short pause, so typing is one fetch. */
+function browseChanged() {
+  render();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadMemories, 250);
+}
+
+async function addMemory(mem) { await api("/memories", { method: "POST", body: mem }); await loadMemories(); }
+async function updateMemory(id, updates) { await api("/memories/" + id, { method: "PUT", body: updates }); await loadMemories(); }
+async function removeMemory(id) { await api("/memories/" + id, { method: "DELETE" }); await loadMemories(); }
+
+// --- Wiki -------------------------------------------------------------------
+
+async function loadWiki() {
+  S.wiki.loading = true; render();
+  try { S.wiki.pages = (await api("/wiki")).pages || []; } catch (e) { console.error("wiki pages:", e); }
+  try { S.wiki.status = await api("/wiki/status"); } catch (e) { console.error("wiki status:", e); }
+  S.wiki.loading = false; render();
+}
+
+async function openWikiPage(slug) {
+  try {
+    const data = await api("/wiki/" + encodeURIComponent(slug));
+    S.wiki.current = data.error ? null : data;
+  } catch (e) { console.error("wiki page:", e); S.wiki.current = null; }
+  render();
+}
+
+let wikiTimer = 0;
+/** The wiki filter box: search after a pause; empty shows every page. */
+function wikiQueryChanged() {
+  render();
+  clearTimeout(wikiTimer);
+  wikiTimer = setTimeout(async () => {
+    const q = S.wiki.q.trim();
+    if (!q) { S.wiki.results = null; render(); return; }
+    try { S.wiki.results = (await api("/wiki/search?" + new URLSearchParams({ q, limit: "20" }))).results || []; }
+    catch (e) { console.error("wiki search:", e); S.wiki.results = []; }
+    render();
+  }, 250);
+}
+
+// Create or replace a page. The slug is derived from the title server-side,
+// so retitling writes a new page rather than renaming one.
+async function writeWikiPage(title, content, logNote) {
+  const outcome = await api("/wiki", { method: "POST", body: { title, content, log_note: logNote || undefined } });
+  if (!outcome.error) { await loadWiki(); await openWikiPage(outcome.slug); }
+  return outcome;
+}
+
+async function deleteWikiPage(slug) {
+  const result = await api("/wiki/" + encodeURIComponent(slug), { method: "DELETE" });
+  if (!result.error) { S.wiki.current = null; await loadWiki(); }
+  return result;
+}
+
+// Phase one with no arguments, phase two with mark_integrated: the same
+// two-call shape remind_me_wiki_compile has. Phase two passes the brief's
+// `through`, so it marks exactly the sources that brief showed.
+async function compileWiki(markIntegrated, through) {
+  const outcome = await api("/wiki/compile", { method: "POST", body: markIntegrated ? { mark_integrated: true, through } : {} });
+  if (markIntegrated && !outcome.error) await loadWiki();
+  return outcome;
+}
+
+async function readWikiSchema() {
+  const data = await api("/wiki/schema");
+  return data.error ? "" : (data.schema || "");
+}
+
+// --- Entities ---------------------------------------------------------------
+
+async function loadEntities() {
+  S.ent.loading = true; render();
+  try {
+    const data = await api("/entities?limit=100");
+    S.ent.list = data.entities || [];
+    S.ent.total = data.total || 0;
+  } catch (e) { console.error("entities:", e); }
+  S.ent.loading = false; render();
+}
+
+/** An entity's profile and its one-hop neighbours, self excluded. */
+async function openEntity(name) {
+  try {
+    const profile = await api("/entity?" + new URLSearchParams({ name }));
+    S.ent.current = profile.error ? null : profile;
+    S.ent.related = [];
+    if (S.ent.current) {
+      const trav = await api("/entity/traverse?" + new URLSearchParams({ name, hops: "1" }));
+      S.ent.related = trav.error ? [] : (trav.entities || []).filter(e => e.id !== profile.entity.id);
+    }
+  } catch (e) { console.error("entity:", e); S.ent.current = null; S.ent.related = []; }
+  render();
+}
+
+// --- Reminders --------------------------------------------------------------
+// The same core functions remind_me_set_reminder and remind_me_list_reminders
+// call. The overdue count is loaded with every window because the header
+// badge shows it from any view.
+
+async function loadReminders() {
+  S.rem.loading = true; render();
+  try {
+    const data = await api("/reminders?when=" + encodeURIComponent(S.rem.when) + "&limit=100");
+    if (data.error) S.rem.error = data.error; else { S.rem.error = null; S.rem.list = data.memories || []; }
+  } catch (e) { S.rem.error = "Could not load reminders: " + e.message; }
+  try { S.rem.overdue = ((await api("/reminders?when=overdue&limit=100")).memories || []).length; } catch (_) { /* the badge is not worth a banner */ }
+  S.rem.loading = false; render();
+}
+
+/** Returns the raw SetReminderOutcome, so the form can say why a time was
+ * refused. A set or clear changes the memory row, so Browse reloads too. */
+async function setReminder(memoryId, remindAt) {
+  const outcome = await api("/reminders", { method: "POST", body: { memory_id: memoryId, remind_at: remindAt || null } });
+  if (outcome.outcome === "set" || outcome.outcome === "cleared") { await loadReminders(); loadMemories(); }
+  return outcome;
+}
+
+// --- Saved searches ---------------------------------------------------------
+
+async function loadSavedSearches() {
+  S.ss.loading = true; render();
+  try {
+    const data = await api("/saved-searches");
+    if (data.error) S.ss.error = data.error; else { S.ss.error = null; S.ss.list = data.saved_searches || []; }
+  } catch (e) { S.ss.error = "Could not load saved searches: " + e.message; }
+  S.ss.loading = false; render();
+}
+
+async function saveSearch(input) {
+  const saved = await api("/saved-searches", { method: "POST", body: input });
+  if (!saved.error) await loadSavedSearches();
+  return saved;
+}
+
+async function runSavedSearch(name) {
+  S.ss.running = name; render();
+  const result = await api("/saved-searches/" + encodeURIComponent(name) + "/run");
+  S.ss.running = "";
+  S.ss.run = result && result.error ? { name, error: result.error } : result;
+  render();
+}
+
+async function deleteSavedSearch(name) {
+  const result = await api("/saved-searches/" + encodeURIComponent(name), { method: "DELETE" });
+  if (!result.error) await loadSavedSearches();
+  if (S.ss.run && S.ss.run.name === name) S.ss.run = null;
+  render();
+  return result;
+}
+
+// --- Digest and server status -----------------------------------------------
+// Not loaded with the page: a digest builds a vitality report and a sync
+// status each call, and most visits never open it. No window parameter, so
+// "recent" means what the MCP tool and the scheduled digest mean.
+
+async function runDigest() {
+  const o = S.ops;
+  o.running = true; o.error = null; render();
+  try {
+    const d = await api("/digest");
+    if (d.error) o.error = d.error; else o.digest = d;
+    const s = await api("/status");
+    if (!s.error) o.status = s;
+  } catch (e) { o.error = "Could not run the digest: " + e.message; }
+  o.running = false; render();
+}
+
+// --- Projects (ADR-0027) ----------------------------------------------------
+// The same project_tool::call remind_me_project makes. Nothing changes a
+// project's stage until someone answers a proposal.
+
+async function loadProjects() {
+  const p = S.proj;
+  p.loading = true; p.error = null; render();
+  try {
+    const listed = await api("/projects");
+    if (listed.error) p.error = listed.error;
+    else { p.byStage = listed.by_stage || {}; p.count = listed.count || 0; p.invalid = listed.invalid || []; }
+    const open = await api("/projects?action=proposals");
+    p.proposals = open.error ? [] : (open.proposals || []);
+  } catch (e) { p.error = "Could not load projects: " + e.message; }
+  p.loading = false; render();
+}
+
+/** Confirm or reject a proposal, then reload so the lane drops it. */
+async function answerProposal(action, key) {
+  S.proj.error = null;
+  try {
+    const result = await api("/projects", { method: "POST", body: { action, key } });
+    if (result.error) { S.proj.error = result.error; render(); return; }
+    await loadProjects();
+  } catch (e) { S.proj.error = "Could not " + action + " the proposal: " + e.message; render(); }
+}
+
+// --- Dialogs (#1651, D214, D215): read-only browse and reader ---------------
+
+let dialogTicket = 0;
+/** The current page of dialogs. Only the latest request may land: an older
+ * one arriving late would show another range under the current controls. */
+async function loadDialogs() {
+  const d = S.dlg;
+  const ticket = ++dialogTicket;
+  d.loading = true; render();
+  const qs = new URLSearchParams({ limit: String(DIALOG_PAGE), offset: String(d.offset) });
+  if (d.since) qs.set("since", localMidnight(d.since, 0));
+  if (d.until) qs.set("until", localMidnight(d.until, 1));
+  try {
+    const data = await api("/dialogs?" + qs.toString());
+    if (ticket !== dialogTicket) return;
+    if (data.error) { d.error = data.error; d.page = { items: [], has_more: false, total: null }; }
+    else { d.error = null; d.page = data; }
+  } catch (e) { if (ticket !== dialogTicket) return; d.error = "Could not load dialogs: " + e.message; }
+  d.loading = false; render();
+}
+
+/** A new date window starts from the first page. */
+function setDialogWindow(since, until) { Object.assign(S.dlg, { since, until, offset: 0 }); loadDialogs(); }
+function setDialogOffset(offset) { S.dlg.offset = offset; loadDialogs(); }
+
+let readerTicket = 0;
+async function openDialog(captureId) {
+  const d = S.dlg;
+  const ticket = ++readerTicket;
+  S.view = "dialogs";
+  d.reading = null; d.readError = null; render();
+  try {
+    const data = await api("/dialogs/" + encodeURIComponent(captureId));
+    if (ticket !== readerTicket) return;
+    if (data.error) d.readError = data.error === "Not found" ? "No visible dialog for capture " + captureId : data.error;
+    else d.reading = data;
+  } catch (e) { if (ticket === readerTicket) d.readError = "Could not load the dialog: " + e.message; }
+  render();
+}
+
+/** Closing the reader voids any open still in flight. */
+function closeDialog() { readerTicket++; S.dlg.reading = null; S.dlg.readError = null; render(); }

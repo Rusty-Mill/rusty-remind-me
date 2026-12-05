@@ -140,13 +140,14 @@ pub fn raw_request_with_origin(
     head
 }
 
-/// The full parsed response: status, every header (lowercased name), and the
-/// raw body text.
+/// The full parsed response: status, every header (lowercased name), the
+/// body as text and its exact bytes (for binary bodies such as fonts).
 pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub headers: std::collections::HashMap<String, String>,
     pub body: String,
+    pub raw_body: Vec<u8>,
 }
 
 impl Response {
@@ -180,11 +181,16 @@ pub fn parse_response(raw: &[u8]) -> Response {
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
         .collect();
     let content_type = headers.get("content-type").cloned().unwrap_or_default();
+    let body_at = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw.len(), |at| at + 4);
     Response {
         status,
         content_type,
         headers,
         body: body.to_string(),
+        raw_body: raw[body_at..].to_vec(),
     }
 }
 

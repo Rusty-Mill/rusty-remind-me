@@ -161,52 +161,58 @@ pub fn api_versions(
 // Dashboard (#78)
 // ---------------------------------------------------------------------------
 
-/// The dashboard's source, in dependency order.
+/// The dashboard's scripts, in dependency order (ADR-0042).
 ///
-/// This began as a single vendored `App.jsx`, which had grown to 1,664 lines
-/// and 41 top-level definitions holding the fetch layer, the icon set, every
-/// store, every form and the whole shell in one scope. Splitting it is a pure
-/// move — the same definitions, reordered only to put the shared style tokens
-/// beside the theme they are built from.
+/// Plain JavaScript, no framework, no build step and no CDN (D221): the page
+/// is served whole from the binary and works offline. Each entry is emitted
+/// as its own classic `<script>` block; those share one global scope and run
+/// in document order, so **the order of this array is load-bearing**. A file
+/// may use anything declared by a file above it at load time, and anything
+/// at all once the last file has run. Pure logic first (no DOM, unit-tested
+/// under Node), then the rendering core, the fetch layer, state, screens,
+/// forms, and the shell, which boots the page.
 ///
-/// **The order of this array is load-bearing.** There is no bundler and no
-/// module system here: each entry is emitted as its own
-/// `<script type="text/babel">` block, and those share one global scope and
-/// execute in document order. A file may therefore reference anything declared
-/// by a file above it and nothing below it, which is why the shell comes last
-/// and the theme comes first.
-///
-/// Kept as separate `<script>` blocks rather than concatenated into one: a
-/// syntax error or a runtime throw then names the file it came from, instead
-/// of an offset into a 1,600-line paste.
+/// Separate blocks rather than one concatenation, so a syntax error or a
+/// throw names the file it came from.
 const DASHBOARD_SOURCES: &[(&str, &str)] = &[
-    ("theme.jsx", include_str!("dashboard/theme.jsx")),
-    ("api.jsx", include_str!("dashboard/api.jsx")),
-    ("stores.jsx", include_str!("dashboard/stores.jsx")),
-    ("icons.jsx", include_str!("dashboard/icons.jsx")),
-    ("components.jsx", include_str!("dashboard/components.jsx")),
-    ("forms.jsx", include_str!("dashboard/forms.jsx")),
-    ("app.jsx", include_str!("dashboard/app.jsx")),
+    ("logic.js", include_str!("dashboard/logic.js")),
+    ("dom.js", include_str!("dashboard/dom.js")),
+    ("api.js", include_str!("dashboard/api.js")),
+    ("stores.js", include_str!("dashboard/stores.js")),
+    ("views.js", include_str!("dashboard/views.js")),
+    ("forms.js", include_str!("dashboard/forms.js")),
+    ("app.js", include_str!("dashboard/app.js")),
 ];
 
-/// Every source above as its own Babel script block, each labelled with the
-/// file it came from so a browser-console stack trace points at a real path.
+/// The tokens and every rule the scripts' class names refer to.
+const DASHBOARD_CSS: &str = include_str!("dashboard/dashboard.css");
+
+/// The page's typefaces (SIL OFL 1.1, licences beside them in
+/// `dashboard/fonts/`), copied from Mill Board and served from the binary
+/// so the page asks no other host for anything.
+const DASHBOARD_FONTS: &[(&str, &[u8])] = &[
+    (
+        "hanken-grotesk.woff2",
+        include_bytes!("dashboard/fonts/hanken-grotesk.woff2"),
+    ),
+    (
+        "barlow-condensed-700.woff2",
+        include_bytes!("dashboard/fonts/barlow-condensed-700.woff2"),
+    ),
+];
+
+/// Every source above as its own script block, labelled with the file it
+/// came from so a console stack trace points at a real path.
 fn dashboard_scripts() -> String {
     DASHBOARD_SOURCES
         .iter()
-        .map(|(name, source)| {
-            format!("<script type=\"text/babel\" data-file=\"{name}\">\n{source}\n</script>")
-        })
+        .map(|(name, source)| format!("<script data-file=\"{name}\">\n{source}\n</script>"))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// The reference's own `_build_dashboard_html()` wrapper: pinned CDN
-/// React/ReactDOM/Babel builds (with the reference's own Subresource
-/// Integrity hashes, HY-04 — a compromised or substituted CDN response cannot
-/// execute), then the dashboard's own sources as `text/babel` blocks.
-/// Requires network access to unpkg.com on first load, same limitation as the
-/// reference: neither vendors the CDN assets themselves.
+/// The whole page: styles, two mount points (the page, and the modal layer
+/// above it), then the scripts. Nothing loads from another origin.
 fn dashboard_html() -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -214,31 +220,19 @@ fn dashboard_html() -> String {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Remind Me — Memory Dashboard</title>
+<title>Remind Me</title>
 <style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{ background: #0a0a0f; color: #e4e4ed; font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif; }}
-  @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
-  ::-webkit-scrollbar {{ width: 6px; }}
-  ::-webkit-scrollbar-track {{ background: transparent; }}
-  ::-webkit-scrollbar-thumb {{ background: #2a2a3a; border-radius: 3px; }}
-  ::selection {{ background: rgba(99,102,241,0.25); }}
+{css}
 </style>
 </head>
 <body>
-<div id="root"></div>
-<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"
-        integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
-        crossorigin="anonymous"></script>
-<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
-        integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
-        crossorigin="anonymous"></script>
-<script src="https://unpkg.com/@babel/standalone@7.29.7/babel.min.js"
-        integrity="sha384-ezQ6HS3FLspd9te19o2McUV6FAK091+GG7KO54f/R8DKgCDi7fULhapNrd5LY+vG"
-        crossorigin="anonymous"></script>
+<div id="app"></div>
+<div id="modal"></div>
+<noscript>The dashboard needs JavaScript.</noscript>
 {scripts}
 </body>
 </html>"#,
+        css = DASHBOARD_CSS,
         scripts = dashboard_scripts()
     )
 }
@@ -254,6 +248,27 @@ pub fn dashboard(_conn: &Store<'_>, _wiki: &Wiki, _req: &Request, _params: &Para
             payload: dashboard_html(),
         },
     )
+}
+
+/// `GET /ui/fonts/{file}`: one of [`DASHBOARD_FONTS`], cacheable for a year
+/// because its bytes only change with the binary. Outside `/api/`, so no key.
+pub fn dashboard_font(
+    _conn: &Store<'_>,
+    _wiki: &Wiki,
+    _req: &Request,
+    params: &Params,
+) -> (u16, Body) {
+    let name = params.get("file").map(String::as_str).unwrap_or_default();
+    match DASHBOARD_FONTS.iter().find(|(file, _)| *file == name) {
+        Some((_, bytes)) => (
+            200,
+            Body::Bytes {
+                content_type: "font/woff2",
+                payload: bytes,
+            },
+        ),
+        None => (404, Body::Json(json!({ "error": "Not Found" }))),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1709,6 +1724,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["GET"],
         pattern: "/",
         handler: dashboard,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/ui/fonts/{file}",
+        handler: dashboard_font,
     },
     Route {
         methods: &["GET"],

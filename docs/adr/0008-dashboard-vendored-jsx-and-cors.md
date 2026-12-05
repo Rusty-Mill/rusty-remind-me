@@ -1,6 +1,7 @@
 # ADR-0008: Serve the dashboard by vendoring `App.jsx` verbatim; CORS matches the reference exactly
 
-Status: Accepted
+Status: Accepted; the vendored-JSX and CDN part is superseded by
+[ADR-0042](0042-dashboard-plain-js-from-the-binary.md) (2026-12-05). The CORS part stands.
 Date: 2026-07-30
 
 ## Context

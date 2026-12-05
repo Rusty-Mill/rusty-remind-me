@@ -83,7 +83,7 @@ pub fn top_projects(counts: BTreeMap<String, i64>, limit: usize) -> Vec<ProjectC
 ///
 /// `tags` is alphabetical here (via `BTreeMap`), same as `categories` and
 /// `sources` above — the dashboard's own "Top Tags" chart re-sorts by count
-/// client-side (`App.jsx`: `Object.entries(stats.tags).sort((a,b)=>b[1]-a[1])`),
+/// client-side (the dashboard's `logic.js` `topTags`),
 /// so wire order is not load-bearing for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardStats {
