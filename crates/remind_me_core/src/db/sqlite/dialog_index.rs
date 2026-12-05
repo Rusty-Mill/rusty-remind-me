@@ -73,6 +73,16 @@ pub fn open_lock(file: &Path) -> Result<File> {
         .map_err(|e| io(&path, e))
 }
 
+/// SQLite's quick integrity check on `conn`: `false` only on positive
+/// evidence, an error when the check cannot run.
+fn quick_check(conn: &Connection) -> Result<bool> {
+    match conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)) {
+        Ok(first) => Ok(first == "ok"),
+        Err(e) if is_damage(&e) => Ok(false),
+        Err(e) => Err(sqlite_error(e)),
+    }
+}
+
 /// Whether `e` is SQLite's positive evidence of a damaged file.
 fn is_damage(e: &rusqlite::Error) -> bool {
     matches!(
@@ -155,15 +165,40 @@ impl SqliteDialogIndex {
     /// [`StoreError::Engine`] if the transaction fails, or `fill`'s error.
     pub fn replace_all<T>(&mut self, fill: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.conn
-            .execute_batch(
-                "BEGIN IMMEDIATE; DELETE FROM docs; \
-                 INSERT INTO bodies (bodies) VALUES ('delete-all');",
-            )
+            .execute_batch("BEGIN IMMEDIATE")
             .map_err(sqlite_error)?;
-        let filled = fill(self);
-        let end = if filled.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        self.conn.execute_batch(end).map_err(sqlite_error)?;
-        filled
+        let cleared = self
+            .conn
+            .execute_batch("DELETE FROM docs; INSERT INTO bodies (bodies) VALUES ('delete-all');")
+            .map_err(sqlite_error);
+        let filled = match cleared {
+            Ok(()) => fill(self),
+            Err(e) => Err(e),
+        };
+        self.end(filled)
+    }
+
+    /// Commit `filled`'s transaction, or roll it back on an error. If that
+    /// fails, roll back so the connection never stays inside it, and report
+    /// both errors.
+    fn end<T>(&mut self, filled: Result<T>) -> Result<T> {
+        let verb = if filled.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        let Err(e) = self.conn.execute_batch(verb) else {
+            return filled;
+        };
+        let still_open = !self.conn.is_autocommit() && self.conn.execute_batch("ROLLBACK").is_err();
+        let after = filled
+            .err()
+            .map(|f| format!(", after: {f}"))
+            .unwrap_or_default();
+        let stuck = if still_open {
+            "; the transaction is still open"
+        } else {
+            ""
+        };
+        Err(StoreError::Engine(format!(
+            "dialog index: {verb} failed: {e}{after}{stuck}"
+        )))
     }
 
     /// Whether SQLite's quick integrity check passes on the file. `false`
@@ -174,12 +209,20 @@ impl SqliteDialogIndex {
     /// [`StoreError::Engine`] if the check cannot run for any other reason
     /// (busy, locked, I/O): inconclusive.
     pub fn is_intact(&self) -> Result<bool> {
-        match self
-            .conn
-            .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        {
-            Ok(first) => Ok(first == "ok"),
-            Err(e) if is_damage(&e) => Ok(false),
+        quick_check(&self.conn)
+    }
+
+    /// Whether `file` is damaged now, by SQLite's own evidence: it does not
+    /// open as a database, or its integrity check fails. Takes no lock: the
+    /// caller holds [`lock_path`] exclusive while it acts on the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if neither can be told (busy, locked, I/O).
+    pub fn is_damaged(file: &Path) -> Result<bool> {
+        match Self::connect(file) {
+            Ok(conn) => quick_check(&conn).map(|intact| !intact),
+            Err(e) if is_damage(&e) => Ok(true),
             Err(e) => Err(sqlite_error(e)),
         }
     }
