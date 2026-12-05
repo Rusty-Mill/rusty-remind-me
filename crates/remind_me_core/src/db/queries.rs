@@ -70,6 +70,7 @@ pub(crate) fn add_memory_reviewing(
     let mut add = PreparedAdd::new(input, fields, review)?;
     let numbering =
         crate::decision_ref::request(kind, add.row.project.as_deref(), &add.row.metadata)?;
+    crate::decision_ref::check_answers(store, kind, &add.row.metadata)?;
     // With `supersedes` or a decision number, one transaction: the number
     // is read and taken, the insert, its index and every retirement land
     // together or not at all, and each target is checked inside it, so no
@@ -131,6 +132,7 @@ impl PreparedAdd {
         input.metadata =
             crate::consolidation::keep_evidence(std::mem::take(&mut input.metadata), None);
         fields.validate(&input.metadata, None)?;
+        crate::decision_ref::guard(None, &input.metadata)?;
         crate::kinds::validate_occurred_at(&input.metadata)?;
         crate::project::refuse_reserved_predicate(input.predicate.as_deref())?;
         crate::topic::refuse_topic_entities(&input.entities)?;
@@ -199,6 +201,11 @@ impl PreparedAdd {
         };
         if row.category == crate::refine::RUN_CATEGORY {
             crate::refine::validate_run(&row.metadata)?;
+        }
+        if row.memory_type == crate::kinds::MemoryKind::Question.as_str() && row.project.is_none() {
+            return Err(StoreError::Invalid(
+                "a question needs a project".to_string(),
+            ));
         }
         if row.category == crate::models::PERSONA_CATEGORY {
             crate::kinds::validate_new_persona(&row.metadata, &row.written_by)?;
@@ -437,7 +444,7 @@ fn write_update(
     // Replacing metadata keeps the system-owned evidence count (#354), so an
     // edit can neither clobber it nor reset it under an already boosted
     // `base_weight`.
-    let client_metadata = input
+    let mut client_metadata = input
         .metadata
         .clone()
         .map(|m| crate::consolidation::keep_evidence(m, Some(&stored.metadata)))
@@ -447,8 +454,29 @@ fn write_update(
         })
         .transpose()
         .map_err(StoreError::Invalid)?;
+    // An issued global ref and its row's kind survive every update (D207);
+    // no update gives a row one (D208 (2)); a numbered row is rechecked
+    // as a numbered add is (D209).
+    crate::decision_ref::keep_on_update(
+        stored,
+        fields.memory_type.as_deref(),
+        client_metadata.as_mut(),
+    )?;
+    let question = crate::kinds::MemoryKind::Question.as_str();
+    if fields
+        .memory_type
+        .as_deref()
+        .or(stored.memory_type.as_deref())
+        == Some(question)
+    {
+        if let Some(supplied) = client_metadata.as_mut() {
+            crate::decision_ref::normalise(question, supplied);
+        }
+    }
     let metadata = client_metadata.as_ref().unwrap_or(&stored.metadata);
+    crate::decision_ref::guard(Some(&stored.metadata), metadata)?;
     fields.validate(metadata, stored.memory_type.as_deref())?;
+    let project = crate::decision_ref::recheck_on_update(store, stored, metadata, project)?;
     if client_metadata.is_some() || fields.memory_type.is_some() {
         let kind = fields
             .memory_type
@@ -472,6 +500,17 @@ fn write_update(
     // so an edit that leaves metadata alone cannot fail on it (pack D86).
     if let Some(supplied) = &client_metadata {
         crate::kinds::validate_occurred_at(supplied)?;
+    }
+    // A row becoming a decision brings its stored `answers` into the log,
+    // so they are checked too (D208 (4)).
+    let kind = fields
+        .memory_type
+        .as_deref()
+        .or(stored.memory_type.as_deref())
+        .unwrap_or_default();
+    let becomes_decision = kind == "decision" && stored.memory_type.as_deref() != Some(kind);
+    if client_metadata.is_some() || becomes_decision {
+        crate::decision_ref::check_answers(store, kind, metadata)?;
     }
     check_persona_edit(stored, input.category.as_deref(), metadata)?;
     // Becoming a decision schedules its follow-up; staying one does not.
@@ -811,6 +850,26 @@ pub fn reclassify_memories(store: &Store<'_>, input: &ReclassifyInput) -> Result
         {
             refused.push(classification.memory_id.clone());
             continue;
+        }
+        // A row holding a global number keeps its type (D207, D209), so
+        // the number stays in its log.
+        if crate::decision_ref::holds_global(&stored)
+            && stored.memory_type.as_deref() != Some(classification.memory_type.as_str())
+        {
+            refused.push(classification.memory_id.clone());
+            continue;
+        }
+        // Becoming a decision brings its stored `answers` into the log.
+        let becomes_decision = classification.memory_type == "decision"
+            && stored.memory_type.as_deref() != Some("decision");
+        if becomes_decision {
+            match crate::decision_ref::check_answers(store, "decision", &stored.metadata) {
+                Err(StoreError::Invalid(_)) => {
+                    refused.push(classification.memory_id.clone());
+                    continue;
+                }
+                other => other?,
+            }
         }
         // Becoming a decision schedules its follow-up; staying one does not.
         let metadata = if stored.memory_type.as_deref() == Some("decision") {

@@ -7,7 +7,8 @@
 
 use super::sqlite_error;
 use crate::db::{Result, StoreError};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
+use std::fs::File;
 use std::path::Path;
 
 /// The index file inside a dialog store directory.
@@ -30,6 +31,54 @@ pub struct IndexHit {
 /// A keyword index over dialog bodies, in one SQLite file.
 pub struct SqliteDialogIndex {
     conn: Connection,
+    /// The shared hold on [`lock_path`] for as long as the connection lives.
+    _user: File,
+}
+
+/// What opening an index file found.
+pub enum Opened {
+    /// A usable index.
+    Sound(SqliteDialogIndex),
+    /// SQLite reports the file damaged (corrupt, or not a database): the
+    /// error, for the caller to recover from or report.
+    Damaged(StoreError),
+}
+
+/// The lock file beside the index `file`. Every connection holds it shared;
+/// only recovery from damage, which deletes the file, takes it exclusive.
+pub fn lock_path(file: &Path) -> std::path::PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".lock");
+    name.into()
+}
+
+/// Open (or create) `file`'s lock file.
+///
+/// # Errors
+///
+/// [`StoreError::Engine`] if the directory or file cannot be made.
+pub fn open_lock(file: &Path) -> Result<File> {
+    let io = |path: &Path, e: std::io::Error| {
+        StoreError::Engine(format!("dialog index: {}: {e}", path.display()))
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    }
+    let path = lock_path(file);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io(&path, e))
+}
+
+/// Whether `e` is SQLite's positive evidence of a damaged file.
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
 }
 
 impl SqliteDialogIndex {
@@ -40,18 +89,37 @@ impl SqliteDialogIndex {
     ///
     /// [`StoreError::Engine`] if the file cannot be opened or is not an index.
     pub fn open(file: &Path) -> Result<Self> {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| StoreError::Engine(format!("dialog index: {}: {e}", dir.display())))?;
+        match Self::open_checked(file)? {
+            Opened::Sound(index) => Ok(index),
+            Opened::Damaged(e) => Err(e),
         }
-        let conn = Connection::open(file).map_err(sqlite_error)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(sqlite_error)?;
+    }
+
+    /// [`Self::open`], telling a damaged file apart from a failure to open it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the file cannot be opened for any other
+    /// reason (busy, locked, I/O): nothing about its state is known.
+    pub fn open_checked(file: &Path) -> Result<Opened> {
+        let user = open_lock(file)?;
+        user.lock_shared().map_err(|e| {
+            StoreError::Engine(format!("dialog index: {}: {e}", lock_path(file).display()))
+        })?;
+        match Self::connect(file) {
+            Ok(conn) => Ok(Opened::Sound(Self { conn, _user: user })),
+            Err(e) if is_damage(&e) => Ok(Opened::Damaged(sqlite_error(e))),
+            Err(e) => Err(sqlite_error(e)),
+        }
+    }
+
+    fn connect(file: &Path) -> rusqlite::Result<Connection> {
+        let conn = Connection::open(file)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // Derived: a lost tail is caught up from the store, so NORMAL is enough.
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-            .map_err(sqlite_error)?;
-        conn.execute_batch(SCHEMA).map_err(sqlite_error)?;
-        Ok(Self { conn })
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(conn)
     }
 
     /// Index `body` under `id`. `false` when `id` is already indexed: a
@@ -98,16 +166,22 @@ impl SqliteDialogIndex {
         filled
     }
 
-    /// Whether SQLite's quick integrity check passes on the file.
+    /// Whether SQLite's quick integrity check passes on the file. `false`
+    /// only on positive evidence: a failed check, or a corrupt-file error.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Engine`] if the check cannot run.
+    /// [`StoreError::Engine`] if the check cannot run for any other reason
+    /// (busy, locked, I/O): inconclusive.
     pub fn is_intact(&self) -> Result<bool> {
-        self.conn
+        match self
+            .conn
             .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-            .map(|first| first == "ok")
-            .map_err(sqlite_error)
+        {
+            Ok(first) => Ok(first == "ok"),
+            Err(e) if is_damage(&e) => Ok(false),
+            Err(e) => Err(sqlite_error(e)),
+        }
     }
 
     /// Whether `id` is indexed.

@@ -20,13 +20,13 @@ Dated entries, newest first. One entry per merged pull request.
 ### Added
 - `dialog_index`: a contentless FTS5 keyword index over dialog bodies in a derived file, `<database file name>.dialogs/dialogs-fts.sqlite3`. The dialog store's own file and schema are unchanged (D3); the index only reads the store and can be deleted and rebuilt at any time.
 - Filled after each append to the store (shadow and primary); a failed index write is logged and counted, never fails the capture. Caught up from the store once per node open on a background thread (not in `off`).
-- `rusty-remind-me dialogs reindex [--full]` (daemon op `DialogsReindex`): catches up, or with `--full` empties and refills the index in place in one transaction (readers keep the old index until it commits; the file is never swapped under an open connection), then catches up with rows appended meanwhile. Prints `{rows, indexed, already, unreadable, rebuilt}`; exits non-zero when a body blob is missing, does not match its row's hash and size, or is not UTF-8 (`dialogs check` reports the blob itself). A damaged body is never indexed, so a later pass indexes the repaired one.
+- `rusty-remind-me dialogs reindex [--full]` (daemon op `DialogsReindex`): catches up, or with `--full` empties and refills the index in place in one transaction (readers keep the old index until it commits; the file is never swapped under an open connection), then catches up with rows appended meanwhile. Prints `{rows, indexed, already, unreadable, rebuilt}`; exits non-zero when a body blob is missing, does not match its row's hash and size, or is not UTF-8 (`dialogs check` reports the blob itself). A damaged body is never indexed, so a later pass indexes the repaired one. Only an index file SQLite reports damaged (not a database, corrupt, or failing the integrity check after a failed refill) is deleted and made again, and only while no other connection holds it; every index connection holds `dialogs-fts.sqlite3.lock` shared and recovery takes it exclusive. A damaged index in use is reported as needing offline recovery. A busy, locked or I/O failure, or a check that cannot run, leaves the index and its sidecars untouched.
 
 ### Not in this change
 - Search does not use the index yet; that is the next PR of #1655.
 
 ### Tests
-- `tests/dialog_index_test.rs`: indexed on append in shadow and primary, summaries left out; off indexes nothing; catch-up is idempotent and leaves the store's file byte-identical; catch-up on open fills a missing index; a full rebuild replaces a file that does not open and one whose pages are damaged past the schema, and in place drops what the store does not hold while another connection stays open; a missing body is reported; a damaged body is not indexed until repaired; no store is `None`.
+- `tests/dialog_index_test.rs`: indexed on append in shadow and primary, summaries left out; off indexes nothing; catch-up is idempotent and leaves the store's file byte-identical; catch-up on open fills a missing index; a full rebuild replaces a file that does not open and one whose pages are damaged past the schema, leaves the index and sidecars untouched when its open meets a lock or its refill finds the index busy, leaves a damaged index another connection holds for offline recovery, and in place drops what the store does not hold while another connection stays open; a missing body is reported; a damaged body is not indexed until repaired; no store is `None`.
 - Unit: index once per id, `replace_all` commits or leaves the index as it was, any-word match, punctuation-only and zero-limit queries, bm25 order; CLI parsing of `reindex`.
 
 ## 2026-12-04 — Dialog store mode: shadow by default, primary on request (Mill Board #1655, D211, D213, D218)
@@ -42,6 +42,65 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - `tests/dialog_shadow_test.rs`: the settings read as documented; shadow by default; off by either setting; primary writes the store and `memories` and checks clean, first capture and continuation; a store failure fails the capture and leaves no rows, first capture and continuation; store-only rows in primary versus `no_memory` in shadow.
 - Unit: mode parsing; the store-only grace boundary and an unparsable time.
+
+## 2026-12-04 — One global log for decisions and questions (Mill Board #1674, D205, D207 to D210)
+
+### Changed
+- `decision_ref: "next"` takes the next **global** number, D1001 and up, one sequence for every project. It scans every row that holds a `decision_ref`, whatever its type or state, tombstones included, so neither a retype nor a resolve frees a number. A store holding only legacy D443 issues D1001. ADR-0041 has the details.
+- Only `next` issues a global number. Any write that would give a row a `decision_ref` or `question_ref` of 1001 or above that it did not already hold is refused, on any type: add, import, distill, update, normalise and the import fill. A hand-picked number below 1001 is a legacy number, checked per project as before.
+- A numbered write is checked. Its project must be registered (`remind_me_project`), and the row is stored under the project's canonical name. A numbered decision also needs `tag` stated, default or agreed (after normalising), and a non-empty `source`. Legacy and unnumbered writes are not checked.
+- An update keeps an issued global ref (D207). Leaving it out of replaced metadata keeps it. Clearing it, changing it or retyping the row is refused. An update of a numbered row reruns the checks above (D209). `remind_me_reclassify` and REST bulk reclassify list a numbered row as refused instead of retyping it.
+- `decisions import` accepts a global ref only when a stored decision in the same project already holds it, and then only fills that row. Any other global ref is reported as "global number not issued by the server". Global refs are never renamed or prefixed. A link to a global number held in another project is reported as ambiguous. Refs of any width parse, so D10000 and up round-trip. `decisions normalize` never proposes a global ref or a retype around one.
+- Exported DECISIONS.md files gain one header line: "D1001 and up are global; lower numbers are this project's legacy numbers." Every generated pack reads as stale until it is regenerated.
+
+### Added
+- `memory_type: question`. It needs `metadata.blocking` (`"y"` or `"n"`; a bool is normalised) and a project. `question_ref: "next"` numbers it from Q1001. It can only be resolved `abandoned`, and it never goes dormant.
+- `metadata.answers` on a decision lists the questions it answers. An entry of Q1001 or above must name a live question.
+- Export templates `questions` (an OPEN_QUESTIONS.md list: open, then answered, then abandoned, each state derived from live decisions) and `decisions_jsonl` (one JSON object per decision row, non-live rows included with `live: false`). Both are available through MCP `remind_me_export_memories` and `rusty-remind-me export --template`.
+- `REMIND_ME_GLOBAL_REFS=paused` is the rollback. It refuses `next` with "global numbering is paused; save without a ref" and leaves the guard in force. Any value other than `on` or `paused` also refuses `next`.
+
+### Not in this change
+- Legacy backfill (Q55), `--fold` and unlinked-superseded passes (Q56), cross-project supersession (Q54), a high-water mark against reuse after a hard delete (Q49), `next` on update (Q48), the LEL stamp, and the order in which packs switch.
+- The pre-cutover check that no legacy log has reached 1001 is a read-only run before deploy, not code here.
+
+### Tests
+- `tests/decision_ref_test.rs`: one sequence across projects; legacy D443 only gives D1001; D999 plus D1001 gives D1002; a retyped global row still blocks reuse; explicit global refs refused on add with nothing written; unregistered project, bad tag and empty source refused; canonical project stored; update keeps, refuses clearing, changing and retyping, and rechecks; reclassify refuses only numbered rows.
+- `tests/decisions_backfill_test.rs`: import matches an issued number only in its own project; a fill is a numbered write; repeated global refs are never renamed or prefixed; cross-project links are held; normalise never proposes a global ref.
+- `tests/question_test.rs`, the forwarded-call test in remind_me_mcp, `tests/decisions_log_test.rs` (questions list states, `decisions_jsonl` rows), unit tests for the allocator, guard, pause switch and update rules, and a store conformance test for `ever_holding` on both backends.
+
+## 2026-12-04 — Browse and read dialogs in the dashboard (Mill Board #1651, D214, D215)
+
+### Added
+- `GET /api/dialogs`: dialog rows newest first, a page at a time (`limit` default 50, max 100; `offset`), with `since`/`until` parsed as search parses them (since inclusive, until exclusive; a date names the whole day). A bounded window goes through the dated listing the dialog store bounds (#1650, D172, D175); an unbounded one is the ordinary `memories` list. Both give `total`. A dated window is in exact time order: it sorts the window by `created_at` as instants (search orders it by validity and trust). The unbounded list keeps the `memories` list order, `created_at` as stored text like `GET /api/memories`, which can misplace rows stored in different UTC offsets (imported timestamps); the dashboard says so and points to a date range for exact order. Items are `{id, capture_id, source, created_at, title, chars, preview}`: a 280-character preview, never the body. A bad bound or a dialog store the dated listing cannot read is a 400.
+- `GET /api/dialogs/{capture_id}`: the capture's dialog read whole from `memories` (the record in the D82 shadow phase), every dialog row in `chunk_index`, then time order, plus the summary's id and title. Visibility is per row, as on every `memories` read: a sensitive (unless `include_sensitive=1`) or quarantined row is left out of the reader as it is out of the list, so every listed row opens and no hidden row shows; a capture with no visible dialog row is a 404.
+- Both are read only, as `include_sensitive` is on `GET /api/memories`. Core module `remind_me_core::dialog_browse`.
+- Dashboard: a Dialogs tab (newest first, From/To day filter, Newer/Older paging) and a read-only reader. A summary card carrying a `capture_id` gets a "Dialog" button that opens its dialog.
+
+### Not in this change
+- No MCP tool, no edit or delete (D13, D17), no change to the dialog store; the reader reads `memories`, and the store only bounds a dated window. The store read path stays card #1655's switch work.
+
+### Tests
+- `remind_me_api/tests/dialogs_test.rs`: empty store, empty range, since inclusive and until exclusive, a bad and a backwards window, paging with `has_more`, a dated window kept newest first when confidence would rank it otherwise, sensitive rows hidden by default in both list paths, a 200,000-character dialog listed as a 280-character preview and a long dialog read back whole, chunk order, an unknown capture, a sensitive part left out of list and reader, a capture with only hidden rows (sensitive or quarantined), and no write methods.
+
+## 2026-12-04 — Import a claude.ai data export as dialog captures (Mill Board #1652, D216, D217)
+
+### Added
+- `rusty-remind-me import-claude-export PATH` (daemon op `ImportClaudeExport`) captures a claude.ai data export with no model tokens. PATH is the export's `conversations.json` or the unzipped export folder. claude.ai chat and voice run no hooks, so this is their zero-token path (D216).
+  - Each conversation becomes one capture keyed `claude-ai:<conversation uuid>`, with reason `claude-export` and no cwd or project. It uses the folder watcher's capture (`capture_unless_held`, `Replace::IfLonger`), so importing a later export captures new conversations once and adds only the new turns of one that grew (append-only, D13).
+  - The capture writes the usual mechanical summary, which waits in the undecomposed backlog for the routine.
+  - A long conversation is captured in steps, as a hook captures a growing session: a first capture of at most 200,000 transcript bytes (so its dialog is not cut to `MAX_DIALOG_CHARS`), then continuation steps of at most `MAX_TRANSCRIPT_BYTES` each. Only lines that carry a message count toward a step, and the first capture's contiguous source span (lines between its messages included) is also held to `MAX_TRANSCRIPT_BYTES`, so every archived source span stays replayable. A conversation with one message too large for its step is listed in `failed` and nothing of it is stored.
+  - A conversation without a user turn and an assistant reply is counted in `skipped_trivial` and not stored.
+  - A conversation that cannot be stored (no uuid, a store error) is logged to stderr and listed in `failed`; the rest still import, and the command exits 1 after printing when `failed` is not empty.
+  - Prints `{imported, refreshed, unchanged, skipped_trivial, failed}`.
+
+### Not in this change
+- No zip reading: unzip the export first (reading it directly would add a dependency).
+- auto_capture guidance is unchanged and still sends the dialog until this import is proven (D216), so a chat captured both ways exists twice (D217).
+- No MCP tool and no watcher on an export folder.
+
+### Tests
+- Unit (`claude_export`): step cutting; a 600 KB conversation keeps every turn once and re-imports as unchanged; an oversized message is reported with nothing stored; a first import and an identical re-import; a grown conversation gains only its new turns; trivial conversations are skipped; one failed save while the others import; folder or file path, and refusals.
+- CLI: argument parsing and the non-zero exit on any failure.
 
 ## 2026-12-02 — Quarantine and tier-weighted search (Mill Board #1442, D202, D203)
 

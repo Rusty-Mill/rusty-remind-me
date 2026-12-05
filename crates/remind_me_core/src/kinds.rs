@@ -30,11 +30,15 @@ pub enum MemoryKind {
     /// An approach that was tried and failed (`metadata.tried`,
     /// `metadata.why_failed`, card #1484). Warned about before a repeat.
     DeadEnd,
+    /// An open question (D205 (2)): `metadata.blocking`, numbered by
+    /// `metadata.question_ref`; answered by a decision naming it in
+    /// `metadata.answers`, never by a stored state.
+    Question,
     Unclassified,
 }
 
 impl MemoryKind {
-    pub const ALL: [MemoryKind; 11] = [
+    pub const ALL: [MemoryKind; 12] = [
         Self::Decision,
         Self::ActionItem,
         Self::Preference,
@@ -45,6 +49,7 @@ impl MemoryKind {
         Self::Blocker,
         Self::WorkLog,
         Self::DeadEnd,
+        Self::Question,
         Self::Unclassified,
     ];
 
@@ -60,13 +65,24 @@ impl MemoryKind {
             Self::Blocker => "blocker",
             Self::WorkLog => "work_log",
             Self::DeadEnd => "dead_end",
+            Self::Question => "question",
             Self::Unclassified => "unclassified",
         }
     }
 
     /// Whether an `outcome` means anything for this kind.
     pub fn tracks_outcome(self) -> bool {
-        matches!(self, Self::Decision | Self::ActionItem)
+        matches!(self, Self::Decision | Self::ActionItem | Self::Question)
+    }
+
+    /// Whether this kind may be resolved to `outcome`: a question only to
+    /// `abandoned`, since a decision's `answers` is what answers it
+    /// (D208 (4)); a decision or action item to any of [`OUTCOMES`].
+    pub fn allows_outcome(self, outcome: &str) -> bool {
+        match self {
+            Self::Question => outcome == QUESTION_OUTCOME,
+            _ => self.tracks_outcome() && OUTCOMES.contains(&outcome),
+        }
     }
 }
 
@@ -89,6 +105,9 @@ impl FromStr for MemoryKind {
 
 /// The outcomes a memory can be resolved to.
 pub const OUTCOMES: [&str; 5] = ["done", "abandoned", "reverted", "superseded", "carded"];
+
+/// The one outcome a question takes; it is answered by a decision.
+pub const QUESTION_OUTCOME: &str = "abandoned";
 
 /// What a decision's follow-up review may find (`metadata.review.outcome`).
 /// Distinct from [`OUTCOMES`]: those say whether it was carried out, these
@@ -185,9 +204,13 @@ impl fmt::Display for KindError {
                 field,
                 problem,
             } => write!(f, "{kind} `{field}` {problem}"),
+            Self::OutcomeNotApplicable(kind) if kind == "question" => write!(
+                f,
+                "a question takes only outcome `abandoned`: a decision's metadata.answers answers it"
+            ),
             Self::OutcomeNotApplicable(kind) => write!(
                 f,
-                "`outcome` only applies to decision and action_item memories, not {kind}"
+                "`outcome` only applies to decision, action_item and question memories, not {kind}"
             ),
         }
     }
@@ -381,7 +404,49 @@ pub fn validate_metadata(kind: MemoryKind, metadata: &Value) -> Result<(), KindE
         MemoryKind::Decision => validate_decision(metadata),
         MemoryKind::ActionItem => validate_action_item(metadata),
         MemoryKind::DeadEnd => validate_dead_end(metadata),
+        MemoryKind::Question => validate_question(metadata),
         _ => Ok(()),
+    }
+}
+
+/// A question (D205 (2), D208 (4)): `blocking` required, `"y"` or `"n"`
+/// (a bool is normalised to that before it gets here); `question_ref`,
+/// `options`, `interim`, `recommend` and `asked_by` optional strings.
+fn validate_question(meta: &Value) -> Result<(), KindError> {
+    const K: &str = "question";
+    match str_field(meta, K, "blocking")? {
+        Some("y" | "n") => {}
+        _ => return Err(bad(K, "blocking", "is required: \"y\" or \"n\"")),
+    }
+    for key in [
+        "question_ref",
+        "options",
+        "interim",
+        "recommend",
+        "asked_by",
+    ] {
+        str_field(meta, K, key)?;
+    }
+    Ok(())
+}
+
+/// A decision's `answers`: the questions it answers, as an array of
+/// non-empty strings (`Q1004`, a legacy `Q49`, or `"<project> Q49"`).
+fn validate_answers(meta: &Value) -> Result<(), KindError> {
+    let Some(answers) = meta.get("answers").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let ok = answers.as_array().is_some_and(|a| {
+        a.iter()
+            .all(|q| q.as_str().is_some_and(|s| !s.trim().is_empty()))
+    });
+    match ok {
+        true => Ok(()),
+        false => Err(bad(
+            "decision",
+            "answers",
+            "must be an array of question refs",
+        )),
     }
 }
 
@@ -444,6 +509,7 @@ fn validate_decision(meta: &Value) -> Result<(), KindError> {
         }
     }
     str_field(meta, K, "adr")?;
+    validate_answers(meta)?;
     if let Some(stakes) = str_field(meta, K, "stakes")? {
         if !STAKES.contains(&stakes) {
             return Err(bad(K, "stakes", "must be one of low, normal"));
@@ -679,7 +745,7 @@ impl StructuredFields {
             .unwrap_or("unclassified")
             .parse()
             .unwrap_or(MemoryKind::Unclassified);
-        if kind.tracks_outcome() {
+        if kind.allows_outcome(outcome) {
             Ok(())
         } else {
             Err(KindError::OutcomeNotApplicable(kind.to_string()))

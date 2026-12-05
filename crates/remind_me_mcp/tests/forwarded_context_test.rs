@@ -78,3 +78,24 @@ fn a_forwarded_update_sets_the_project() {
     assert_eq!(updated["project"], "let-em-loose", "{updated}");
     assert_eq!(updated["content"], "written before #592");
 }
+
+#[test]
+fn a_forwarded_question_needs_an_explicit_project() {
+    // D205 (2): a question without a project can't be stored, and a
+    // forwarded call has no directory to take one from.
+    let s = server();
+    let args = json!({ "content": "Global refs?", "memory_type": "question", "metadata": { "blocking": "y" } });
+    let params = json!({ "name": "remind_me_add", "arguments": args, "_meta": { CALLER_META_KEY: "claude-ai/1.0" } });
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+    let r = s.handle_request(&req.to_string()).expect("an answer");
+    let text = r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("a question needs a project"), "{r}");
+
+    let mut named = args.clone();
+    named["project"] = json!("let-em-loose");
+    let saved = add(&s, named, true);
+    assert_eq!(saved["memory_type"], "question", "{saved}");
+    assert_eq!(saved["project"], "let-em-loose");
+}

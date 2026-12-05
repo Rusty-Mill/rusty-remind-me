@@ -8,7 +8,10 @@
 
 use crate::blobs::{content_key, BlobStore};
 use crate::db::dialogs::{dir_beside, DialogStore};
-use crate::db::sqlite::{SqliteDialogIndex, SqliteDialogs, DIALOGS_FILE, DIALOG_INDEX_FILE};
+use crate::db::sqlite::{
+    dialog_index_lock, open_dialog_index_lock, Opened, SqliteDialogIndex, SqliteDialogs,
+    DIALOGS_FILE, DIALOG_INDEX_FILE,
+};
 use crate::db::{Result, Store, StoreError};
 use crate::dialog_shadow::Mode;
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,12 @@ pub fn index_file(store_dir: &Path) -> PathBuf {
     store_dir.join(DIALOG_INDEX_FILE)
 }
 
+/// The lock file beside the index in `store_dir`: every index connection holds
+/// it shared, and only recovery from damage takes it exclusive.
+pub fn lock_file(store_dir: &Path) -> PathBuf {
+    dialog_index_lock(&index_file(store_dir))
+}
+
 /// Index `body`, just appended to the store in `store_dir` under `id`.
 /// Best-effort: the store is the record, so a failure is logged and counted,
 /// and the next catch-up indexes the row.
@@ -70,26 +79,31 @@ pub fn catch_up(store_dir: &Path) -> Result<Reindexed> {
 /// Rebuild the index for `store_dir` from nothing, in place and in one
 /// transaction (readers keep the old index until it commits), then catch up
 /// with rows appended meanwhile. The file is never swapped under another
-/// connection. Only a damaged file (one that does not open, or fails SQLite's
-/// integrity check after a failed refill) is deleted and made again: no
-/// connection can use it anyway, and the index holds nothing the store lacks.
+/// connection.
+///
+/// Only a file SQLite reports damaged (it does not open as a database, or
+/// fails the integrity check after a failed refill) is deleted and made
+/// again, and only while no other connection uses it: the index holds
+/// nothing the store lacks. A busy, locked or I/O failure, or a check that
+/// cannot run, leaves the file and its sidecars as they are.
 ///
 /// # Errors
 ///
-/// [`StoreError`] if the store cannot be read or the index written.
+/// [`StoreError`] if the store cannot be read or the index written, and
+/// [`StoreError::Invalid`] when the index is damaged but in use, so it needs
+/// recovering offline.
 pub fn rebuild(store_dir: &Path) -> Result<Reindexed> {
     let file = index_file(store_dir);
-    let mut index = match SqliteDialogIndex::open(&file) {
-        Ok(index) => index,
-        Err(_) => recreate(&file)?,
+    let mut index = match SqliteDialogIndex::open_checked(&file)? {
+        Opened::Sound(index) => index,
+        Opened::Damaged(why) => recreate(&file, &why)?,
     };
     let mut report = match index.replace_all(|index| fill(store_dir, index)) {
         Ok(report) => report,
-        // A store read error, or a sound index that failed: nothing to recover.
-        Err(e) if index.is_intact().unwrap_or(false) => return Err(e),
-        Err(_) => {
+        Err(e) if !damaged(index.is_intact()) => return Err(e),
+        Err(e) => {
             drop(index);
-            index = recreate(&file)?;
+            index = recreate(&file, &e)?;
             index.replace_all(|index| fill(store_dir, index))?
         }
     };
@@ -104,9 +118,30 @@ pub fn rebuild(store_dir: &Path) -> Result<Reindexed> {
     Ok(report)
 }
 
-/// Delete the damaged index `file` and open an empty one in its place.
-fn recreate(file: &Path) -> Result<SqliteDialogIndex> {
+/// Whether an integrity check is positive evidence of damage: a check that
+/// could not run proves nothing.
+fn damaged(check: Result<bool>) -> bool {
+    matches!(check, Ok(false))
+}
+
+/// Delete the damaged index `file` and open an empty one in its place, once
+/// no other connection holds it.
+fn recreate(file: &Path, why: &StoreError) -> Result<SqliteDialogIndex> {
+    let lock = open_dialog_index_lock(file)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(StoreError::Invalid(format!(
+                "dialog index {} is damaged ({why}) and in use by another connection: \
+                 stop every rusty-remind-me process using it, then run \
+                 `rusty-remind-me dialogs reindex --full` offline",
+                file.display()
+            )))
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(io(&dialog_index_lock(file), &e)),
+    }
     remove_with_sidecars(file)?;
+    drop(lock);
     SqliteDialogIndex::open(file)
 }
 
@@ -285,5 +320,21 @@ fn remove_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(path, &e)),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_failed_check_is_evidence_of_damage() {
+        assert!(damaged(Ok(false)));
+        assert!(!damaged(Ok(true)));
+        let busy = StoreError::Engine("sqlite: database is locked".into());
+        assert!(
+            !damaged(Err(busy)),
+            "a check that could not run proves nothing"
+        );
     }
 }
