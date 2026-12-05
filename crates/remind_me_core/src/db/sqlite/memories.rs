@@ -14,8 +14,8 @@ use crate::db::engine::memories::{
 };
 use crate::db::engine::outbox::now_iso;
 use crate::db::memories::{
-    tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit, MemoryStore,
-    NewMemory, PageFilter, SyncView, Triple,
+    merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit,
+    MemoryStore, NewMemory, PageFilter, SyncView, Triple,
 };
 use crate::db::{Result, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
@@ -920,10 +920,11 @@ impl MemoryStore for SqliteTables {
         Ok(self.ids(clause, &[])?.into_iter().collect())
     }
 
-    fn keyword_page(
+    fn keyword_page_with(
         &self,
         phrases: &[String],
         filter: &PageFilter,
+        dialogs: Option<&[String]>,
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)> {
@@ -951,27 +952,24 @@ impl MemoryStore for SqliteTables {
                 Some(self.ids(&clause, &bind)?.into_iter().collect())
             }
         };
-        // `lower()` folds ASCII only, as SQLite's built-in does.
-        let names = |row: &MemoryRow, canonical: &str| {
-            let is = |v: &Option<String>| {
-                v.as_ref()
-                    .is_some_and(|v| v.to_ascii_lowercase() == canonical)
-            };
-            is(&row.subject) || is(&row.object)
+        let keep = |row: &MemoryRow| {
+            filter.keeps(row, &linked) && tagged.as_ref().is_none_or(|t| t.contains(&row.id))
         };
-        let matching: Vec<MemoryRow> = candidates
-            .into_iter()
-            .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
-            .filter(|row| filter.include_quarantined || !row.quarantined())
-            .filter(|row| tagged.as_ref().is_none_or(|t| t.contains(&row.id)))
-            .filter(|row| {
-                filter
-                    .entity
-                    .as_ref()
-                    .is_none_or(|scope| linked.contains(&row.id) || names(row, &scope.canonical))
+        // One row at a time; a row that cannot be read stops the page.
+        let mut failed = None;
+        let stored = dialogs
+            .unwrap_or_default()
+            .iter()
+            .map_while(|id| match self.row(id) {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    failed = Some(e);
+                    None
+                }
             })
-            .collect();
-        Ok(page(matching, limit, offset))
+            .flatten();
+        let page = merged_page(candidates, stored, dialogs.is_some(), &keep, limit, offset);
+        failed.map_or(Ok(page), Err)
     }
 
     fn unannotated_page(&self, limit: usize) -> Result<(usize, Vec<UnannotatedMemory>)> {

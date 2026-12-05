@@ -12,6 +12,7 @@
 //! a [`NewMemory`] or a field value.
 
 use super::backend::BackendLock;
+use super::engine::memories::MemoryRow;
 use super::{Result, Store, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
 use crate::sync::TOMBSTONE_CONTENT;
@@ -364,6 +365,62 @@ pub struct PageFilter {
     pub include_quarantined: bool,
 }
 
+impl PageFilter {
+    /// Whether this filter keeps `row`, tags aside (each backend reads
+    /// those from its own index). `linked` holds the ids linked to the
+    /// filter's entity.
+    pub(crate) fn keeps(&self, row: &MemoryRow, linked: &HashSet<String>) -> bool {
+        // `lower()` folds ASCII only, as SQLite's built-in does.
+        let names = |canonical: &str| {
+            [&row.subject, &row.object]
+                .into_iter()
+                .flatten()
+                .any(|v| v.to_ascii_lowercase() == canonical)
+        };
+        self.category.as_ref().is_none_or(|c| &row.category == c)
+            && (self.include_quarantined || !row.quarantined())
+            && self
+                .entity
+                .as_ref()
+                .is_none_or(|scope| linked.contains(&row.id) || names(&scope.canonical))
+    }
+}
+
+/// How many of `candidates` and `dialogs` `keep` admits, and the page of
+/// them at `offset`. With `split`, store dialogs leave `candidates` and
+/// only live store dialogs are taken from `dialogs`; the two lists then
+/// alternate, `candidates` first. Rows are checked one at a time and only
+/// the page's become [`Memory`] values, so a page costs no more memory than
+/// its own rows.
+pub(crate) fn merged_page(
+    candidates: Vec<MemoryRow>,
+    dialogs: impl Iterator<Item = MemoryRow>,
+    split: bool,
+    keep: &dyn Fn(&MemoryRow) -> bool,
+    limit: usize,
+    offset: usize,
+) -> (usize, Vec<Memory>) {
+    let mut first = candidates
+        .into_iter()
+        .filter(|row| !(split && row.is_store_dialog()) && keep(row));
+    let mut second =
+        dialogs.filter(|row| split && row.is_live() && row.is_store_dialog() && keep(row));
+    let mut total = 0;
+    let mut page = Vec::new();
+    loop {
+        let (a, b) = (first.next(), second.next());
+        if a.is_none() && b.is_none() {
+            return (total, page);
+        }
+        for row in a.into_iter().chain(b) {
+            if total >= offset && page.len() < limit {
+                page.push(row.to_memory());
+            }
+            total += 1;
+        }
+    }
+}
+
 /// An entity a paged search is narrowed to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityScope {
@@ -615,6 +672,23 @@ pub trait MemoryStore {
         &self,
         phrases: &[String],
         filter: &PageFilter,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Memory>)> {
+        self.keyword_page_with(phrases, filter, None, limit, offset)
+    }
+
+    /// [`MemoryStore::keyword_page`], with the store dialogs taken from
+    /// `dialogs` when it is given: ids best first, as the dialog store's
+    /// index ranks them, in place of the store dialogs the phrases match.
+    /// The other matches and those dialogs alternate, the other matches
+    /// first, after `filter` applies to each. Only the page is read as
+    /// [`Memory`] values; the rest are counted one row at a time.
+    fn keyword_page_with(
+        &self,
+        phrases: &[String],
+        filter: &PageFilter,
+        dialogs: Option<&[String]>,
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)>;
@@ -946,6 +1020,25 @@ impl<'c> Memories<'c> {
         MemoryStore::quarantined_ids(&*self.backend.lock()?)
     }
 
+    /// See [`MemoryStore::keyword_page_with`].
+    pub fn keyword_page_with(
+        &self,
+        phrases: &[String],
+        filter: &PageFilter,
+        dialogs: Option<&[String]>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Memory>)> {
+        MemoryStore::keyword_page_with(
+            &*self.backend.lock()?,
+            phrases,
+            filter,
+            dialogs,
+            limit,
+            offset,
+        )
+    }
+
     /// See [`MemoryStore::keyword_page`].
     pub fn keyword_page(
         &self,
@@ -1050,6 +1143,59 @@ pub mod conformance {
             ..ListFilter::default()
         };
         assert_eq!(store.list_page(&all, 10, 0).unwrap().0, 4);
+    }
+
+    pub fn a_keyword_page_takes_store_dialogs_from_the_given_ids<S: MemoryStore>(store: &mut S) {
+        let row = |id: &str, category: &str, content: &str, metadata: Value| NewMemory {
+            category: category.into(),
+            metadata,
+            ..NewMemory::new(id, content, NOW)
+        };
+        let none = serde_json::json!({});
+        store
+            .insert(&row("fact", "fact", "osprey fact", none.clone()))
+            .unwrap();
+        store
+            .insert(&row("stub", "dialog", "", none.clone()))
+            .unwrap();
+        store
+            .insert(&row("full", "dialog", "osprey talk", none.clone()))
+            .unwrap();
+        let summary = serde_json::json!({"type": "summary"});
+        store
+            .insert(&row("summary", "dialog", "osprey summary", summary))
+            .unwrap();
+        let held = serde_json::json!({"quarantined": true});
+        store.insert(&row("held", "dialog", "", held)).unwrap();
+
+        let phrases = crate::fts::query_phrases("osprey");
+        let dialogs: Vec<String> = ["stub", "ghost", "held", "full"].map(String::from).into();
+        let filter = super::PageFilter::default();
+        let page = |limit, offset| {
+            let (total, page) = store
+                .keyword_page_with(&phrases, &filter, Some(&dialogs), limit, offset)
+                .unwrap();
+            (total, page.into_iter().map(|m| m.id).collect::<Vec<_>>())
+        };
+        // `full` leaves the phrase matches for its place among the dialogs;
+        // a summary stays a `memories` match; `ghost` and `held` are not shown.
+        let (total, ids) = page(10, 0);
+        assert_eq!(total, 4);
+        assert_eq!((ids[1].as_str(), ids[3].as_str()), ("stub", "full"));
+        let mut others = vec![ids[0].clone(), ids[2].clone()];
+        others.sort();
+        assert_eq!(others, ["fact", "summary"]);
+        assert_eq!(page(1, 3), (4, vec!["full".to_string()]));
+        let tagged = super::PageFilter {
+            tags: vec!["absent".into()],
+            ..super::PageFilter::default()
+        };
+        let (total, _) = store
+            .keyword_page_with(&phrases, &tagged, Some(&dialogs), 10, 0)
+            .unwrap();
+        assert_eq!(total, 0);
+        // Without ids, every phrase match is `memories`' own.
+        assert_eq!(store.keyword_page(&phrases, &filter, 10, 0).unwrap().0, 3);
     }
 
     pub fn a_synced_overwrite_keeps_created_at_and_the_chunk_position<S: MemoryStore>(
@@ -1340,6 +1486,10 @@ macro_rules! memory_conformance {
             conformance::quarantined_rows_are_named_and_left_out_of_listings(&mut $make);
         }
         #[test]
+        fn a_keyword_page_takes_store_dialogs_from_the_given_ids() {
+            conformance::a_keyword_page_takes_store_dialogs_from_the_given_ids(&mut $make);
+        }
+        #[test]
         fn window_hits_read_occurred_at() {
             conformance::window_hits_read_occurred_at(&mut $make);
         }
@@ -1362,6 +1512,60 @@ mod tests {
     /// Run `test` on a fresh in-memory database.
     fn on_engine(mut test: impl FnMut(&Database)) {
         test(&Database::open_in_memory().unwrap());
+    }
+
+    /// A `memories` row for `merged_page`: a store dialog or a plain fact.
+    fn page_row(id: &str, dialog: bool) -> MemoryRow {
+        let category = if dialog { "dialog" } else { "fact" };
+        MemoryRow::from_new(&NewMemory {
+            category: category.into(),
+            ..NewMemory::new(id, "x", NOW)
+        })
+    }
+
+    #[test]
+    fn a_merged_page_streams_its_dialogs_and_builds_only_the_page() {
+        use std::cell::Cell;
+        let candidates: Vec<MemoryRow> = (0..2000)
+            .map(|i| page_row(&format!("f{i:04}"), i % 2 == 0))
+            .collect();
+        let kept = Cell::new(0);
+        let pulled = Cell::new(0);
+        let keep = |_: &MemoryRow| {
+            kept.set(kept.get() + 1);
+            true
+        };
+        // Each dialog is pulled only after the candidate before it was
+        // checked: nothing collects the dialogs ahead of the page.
+        let dialogs = (0..3000).map(|i| {
+            assert!(pulled.get() <= kept.get(), "dialogs pulled ahead");
+            pulled.set(pulled.get() + 1);
+            page_row(&format!("d{i:04}"), true)
+        });
+        let (total, page) = merged_page(candidates, dialogs, true, &keep, 1, 1999);
+        // 1000 facts (the store dialogs leave `candidates`), 3000 dialogs.
+        assert_eq!(total, 4000);
+        assert_eq!(pulled.get(), 3000);
+        let ids: Vec<&str> = page.iter().map(|m| m.id.as_str()).collect();
+        // Alternating, fact then dialog: position 1999 ends the 1000th pair.
+        assert_eq!(ids, ["d0999"]);
+
+        let (total, page) = merged_page(Vec::new(), std::iter::empty(), true, &keep, 50, 0);
+        assert_eq!((total, page.len()), (0, 0), "no match, nothing built");
+        let (total, page) = merged_page(
+            vec![page_row("a", true), page_row("b", false)],
+            std::iter::once(page_row("c", true)),
+            false,
+            &keep,
+            10,
+            0,
+        );
+        let ids: Vec<&str> = page.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            (total, ids),
+            (2, vec!["a", "b"]),
+            "unsplit keeps memories' own"
+        );
     }
 
     #[test]

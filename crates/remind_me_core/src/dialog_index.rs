@@ -234,23 +234,25 @@ pub fn ranked_hits(
     ranked_in(&index, store, query, limit, admit)
 }
 
-/// Every dialog [`ranked_hits`] would admit for `query`, best first: what a
-/// paged search counts and pages over. No dialog store means no hits.
+/// The ids of every indexed dialog matching `query`, best first (bm25,
+/// then id): what a paged search counts and pages over. Ids only; whether
+/// `memories` shows each one is the caller's to decide. No dialog store
+/// means no ids.
 ///
 /// # Errors
 ///
 /// As [`ranked_hits`].
-pub fn all_hits(
-    store: &Store<'_>,
-    query: &str,
-    admit: &dyn Fn(&crate::models::Memory) -> bool,
-) -> Result<Vec<(crate::models::Memory, f64)>> {
+pub fn matching_ids(store: &Store<'_>, query: &str) -> Result<Vec<String>> {
     let Some(index) = open_for_search(store)? else {
         return Ok(Vec::new());
     };
     // No query matches more rows than the index holds.
     let rows = usize::try_from(index.count()?).unwrap_or(usize::MAX);
-    ranked_in(&index, store, query, rows, admit)
+    Ok(index
+        .search(query, rows)?
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect())
 }
 
 /// The index beside `store`'s database, or `None` with no dialog store.

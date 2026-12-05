@@ -123,6 +123,28 @@ fn a_stripped_dialog_is_still_paged_by_its_body() {
     assert_eq!(stored.content, "", "the dialog is a stub");
     assert_pages(&server, &fact, &dialog);
 
+    // A broad query pages one row at a time over every stub; a query that
+    // matches nothing is an empty page.
+    for i in 0..20 {
+        capture(&db, &format!("user: heron count {i}\nassistant: ok"), false);
+    }
+    let get = |path: &str| authed_get(&server, path).json();
+    let last = get("/api/memories/search?q=heron&limit=1&offset=19");
+    assert_eq!(
+        (last["count"].as_u64(), last["total"].as_u64()),
+        (Some(1), Some(20))
+    );
+    assert_eq!(last["has_more"], false);
+    assert_eq!(
+        get("/api/memories/search?q=heron&limit=1")["has_more"],
+        true
+    );
+    let none = get("/api/memories/search?q=zzyzx&limit=1");
+    assert_eq!(
+        (none["count"].as_u64(), none["total"].as_u64()),
+        (Some(0), Some(0))
+    );
+
     test_env::remove_var(MODE_ENV);
     let _ = std::fs::remove_dir_all(&root);
 }

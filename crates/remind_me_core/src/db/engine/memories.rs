@@ -19,8 +19,8 @@ use crate::db::derived::Origin;
 use crate::db::feedback::Importance;
 use crate::db::history::Tracked;
 use crate::db::memories::{
-    tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit, MemoryStore,
-    NewMemory, PageFilter, SyncView, Triple,
+    merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter, MemoryEdit,
+    MemoryStore, NewMemory, PageFilter, SyncView, Triple,
 };
 use crate::db::Result;
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
@@ -121,6 +121,16 @@ impl MemoryRow {
     pub(crate) fn quarantined(&self) -> bool {
         serde_json::from_str::<serde_json::Value>(&self.metadata)
             .is_ok_and(|m| crate::quarantine::is_quarantined(&m))
+    }
+
+    /// Whether this row's text lives in the dialog store, as
+    /// [`crate::dialog::is_store_dialog`] decides it for a [`Memory`].
+    pub(crate) fn is_store_dialog(&self) -> bool {
+        self.category == crate::models::DIALOG_CATEGORY
+            && serde_json::from_str::<serde_json::Value>(&self.metadata)
+                .ok()
+                .and_then(|m| m.get("type")?.as_str().map(|t| t == "summary"))
+                != Some(true)
     }
 
     /// Whether this row passes a search or list's project/branch/session/
@@ -1374,12 +1384,13 @@ pub(crate) fn quarantined_ids(tables: &EngineTables) -> Result<HashSet<String>> 
         .collect())
 }
 
-/// What `Memories::keyword_page` selects. `linked` holds the ids of the
-/// memories linked to the filter's entity, read from SQLite.
+/// What `Memories::keyword_page_with` selects. `linked` holds the ids of
+/// the memories linked to the filter's entity, read from SQLite.
 pub(crate) fn keyword_page(
     tables: &EngineTables,
     phrases: &[String],
     filter: &PageFilter,
+    dialogs: Option<&[String]>,
     linked: &HashSet<String>,
     limit: usize,
     offset: usize,
@@ -1395,34 +1406,20 @@ pub(crate) fn keyword_page(
             .map(|(row, _)| row)
             .collect()
     };
-    // `lower()` folds ASCII only, as SQLite's built-in does.
-    let names = |row: &MemoryRow, canonical: &str| {
-        let is = |v: &Option<String>| {
-            v.as_ref()
-                .is_some_and(|v| v.to_ascii_lowercase() == canonical)
-        };
-        is(&row.subject) || is(&row.object)
-    };
-    let matching: Vec<MemoryRow> = candidates
-        .into_iter()
-        .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
-        .filter(|row| filter.include_quarantined || !row.quarantined())
-        .filter(|row| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id)))
-        .filter(|row| {
-            filter
-                .entity
-                .as_ref()
-                .is_none_or(|scope| linked.contains(&row.id) || names(row, &scope.canonical))
-        })
-        .collect();
-    let total = matching.len();
-    let page = matching
+    let tagged = |row: &MemoryRow| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id));
+    let keep = |row: &MemoryRow| filter.keeps(row, linked) && tagged(row);
+    let stored = dialogs
+        .unwrap_or_default()
         .iter()
-        .skip(offset)
-        .take(limit)
-        .map(MemoryRow::to_memory)
-        .collect();
-    Ok((total, page))
+        .filter_map(|id| row(core, id));
+    Ok(merged_page(
+        candidates,
+        stored,
+        dialogs.is_some(),
+        &keep,
+        limit,
+        offset,
+    ))
 }
 
 /// What `Memories::unannotated_page` selects: live, unsuperseded memories
@@ -1666,10 +1663,11 @@ impl MemoryStore for EngineTables {
         quarantined_ids(self)
     }
 
-    fn keyword_page(
+    fn keyword_page_with(
         &self,
         phrases: &[String],
         filter: &PageFilter,
+        dialogs: Option<&[String]>,
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)> {
@@ -1677,7 +1675,7 @@ impl MemoryStore for EngineTables {
             Some(scope) => super::graph::linked_ids(self, &scope.id)?,
             None => HashSet::new(),
         };
-        keyword_page(self, phrases, filter, &linked, limit, offset)
+        keyword_page(self, phrases, filter, dialogs, &linked, limit, offset)
     }
 
     fn unannotated_page(&self, limit: usize) -> Result<(usize, Vec<UnannotatedMemory>)> {
