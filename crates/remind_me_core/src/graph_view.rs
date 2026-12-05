@@ -340,6 +340,20 @@ impl Builder {
         self.nodes.len() >= self.cap
     }
 
+    /// Add memory `m` as a node at `at` hops, like [`Self::node`], reading
+    /// its text ([`memory_node`]) only when it will be shown: a memory the
+    /// cap leaves out is never read, so it cannot fail the graph.
+    fn memory(&mut self, store: &Store<'_>, m: &Memory, at: u32) -> Result<bool, GraphError> {
+        if self.has(&m.id) {
+            return Ok(true);
+        }
+        if self.full() {
+            self.truncated = true;
+            return Ok(false);
+        }
+        Ok(self.node(memory_node(store, m, at)?))
+    }
+
     /// Add `node` unless it is already there; `false` when the cap refused it.
     fn node(&mut self, node: Node) -> bool {
         if self.has(&node.id) {
@@ -524,7 +538,7 @@ impl Ctx<'_, '_> {
             .map_err(store_err)?
             .filter(|m| self.filter.admits(m))
             .ok_or_else(unknown)?;
-        b.node(memory_node(self.store, &memory, 0)?);
+        b.memory(self.store, &memory, 0)?;
         let linked = Entities::new(self.store)
             .entities_of(std::slice::from_ref(&memory.id))
             .map_err(store_err)?;
@@ -638,7 +652,7 @@ impl Ctx<'_, '_> {
         at: u32,
     ) -> Result<(), GraphError> {
         for m in newest_admitted(&self.memories, ids, self.filter)? {
-            if !b.node(memory_node(self.store, &m, at)?) {
+            if !b.memory(self.store, &m, at)? {
                 break;
             }
             link.join(b, anchor, &m.id);

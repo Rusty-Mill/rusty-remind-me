@@ -265,3 +265,42 @@ fn the_explore_graph_labels_a_stub_with_its_store_text() {
     );
     done(&dir);
 }
+
+#[test]
+fn a_capped_graph_never_reads_a_dialog_it_leaves_out() {
+    use remind_me_core::entity::{link_memory_entity, upsert_entity};
+    use remind_me_core::graph_view::{focus_graph, Focus, MemberFilter};
+    use remind_me_core::models::EntityInput;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("graph_cap");
+    stub(&db, &dir, false); // its text is in no store: reading it fails
+    let store = db.store();
+    let tool = upsert_entity(
+        &store,
+        &EntityInput {
+            name: "pelican".into(),
+            kind: Some("tool".into()),
+            aliases: Vec::new(),
+        },
+    )
+    .unwrap()
+    .id;
+    link_memory_entity(&store, "mem_stub", &tool).unwrap();
+    let graph = |cap| {
+        focus_graph(
+            &store,
+            &Focus::Entity("pelican".into()),
+            1,
+            cap,
+            &MemberFilter::default(),
+        )
+    };
+
+    let capped = graph(1).unwrap();
+    assert!(capped.truncated, "{capped:?}");
+    assert!(
+        graph(10).is_err(),
+        "a dialog that is shown and unreadable fails"
+    );
+    done(&dir);
+}
