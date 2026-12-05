@@ -293,7 +293,11 @@ pub fn apply(db: &Database, approved: &str) -> std::result::Result<Applied, Appl
     let dir = store_dir(&store)?;
     // Under the write gate, so no capture sees the marker (and writes a
     // stub) before its publication is durable ([`insert_dialog_row`]).
-    store.transaction(|_| set_marker(&dir, &crate::dialog_backup::sync_dir))?;
+    store.transaction(|_| {
+        set_marker(&dir, &crate::dialog_backup::sync_dir, &|p| {
+            std::fs::remove_file(p)
+        })
+    })?;
     let stamp = chrono::Utc::now().to_rfc3339();
     let mut applied = Applied {
         backup,
@@ -382,7 +386,11 @@ fn sound_body(blobs: &BlobStore, record: &DialogRecord) -> Option<String> {
 /// synced again: a failure then leaves it, never weakening an earlier,
 /// durable publication. Unix only ([`Refused::NotUnix`]): elsewhere a
 /// directory entry cannot be synced.
-fn set_marker(dir: &Path, sync_dir: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
+fn set_marker(
+    dir: &Path,
+    sync_dir: &dyn Fn(&Path) -> Result<()>,
+    remove: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<()> {
     use std::io::Write;
     let path = dir.join(MARKER);
     if path.is_file() {
@@ -403,7 +411,9 @@ fn set_marker(dir: &Path, sync_dir: &dyn Fn(&Path) -> Result<()>) -> Result<()> 
     std::fs::rename(&partial, &path).map_err(|e| io(&path, e))?;
     if let Err(e) = sync_dir(dir) {
         // Not known to be durable: take it back, so captures keep full text.
-        return match std::fs::remove_file(&path) {
+        // If that fails too, the marker stays, and every capture that would
+        // trust it syncs the directory first or fails ([`insert_dialog_row`]).
+        return match remove(&path) {
             Ok(()) => Err(e),
             Err(undo) => Err(StoreError::Engine(format!(
                 "{e}; and the marker {} could not be removed: {undo}",
@@ -459,23 +469,55 @@ pub fn stubs_new_rows(store: &Store<'_>) -> bool {
 /// atomic step, so [`restore`]'s last check for stubs, which runs under the
 /// same write gate, cannot fall between them. Returns whether it was a stub.
 ///
+/// A stub is written only after the store directory is synced, making the
+/// marker it trusts durable: a marker left by a publication whose sync and
+/// cleanup both failed ([`set_marker`]) is never trusted as it stands. If
+/// the sync fails, the capture fails and writes nothing to `memories`.
+///
 /// # Errors
 ///
-/// The store's error if the insert fails.
+/// The store's error if the insert fails; [`StoreError::Engine`] when the
+/// marker cannot be made durable.
 pub(crate) fn insert_dialog_row(
     store: &Store<'_>,
     row: &mut crate::db::memories::NewMemory,
     at: &str,
 ) -> Result<bool> {
     store.atomically(|page| {
-        let stub = stubs_new_rows(page);
-        if stub {
-            row.content = String::new();
-            mark_stub(&mut row.metadata, at);
-        }
-        Memories::new(page).insert(row)?;
-        Ok(stub)
+        let marker_dir = stubs_new_rows(page)
+            .then(|| page.path().and_then(dir_beside))
+            .flatten();
+        insert_row(
+            page,
+            row,
+            at,
+            marker_dir.as_deref(),
+            &crate::dialog_backup::sync_dir,
+        )
     })
+}
+
+/// [`insert_dialog_row`]'s write: a stub, after `sync_dir` makes the marker
+/// in `marker_dir` durable, or the row as given when there is no marker.
+fn insert_row(
+    page: &Store<'_>,
+    row: &mut crate::db::memories::NewMemory,
+    at: &str,
+    marker_dir: Option<&Path>,
+    sync_dir: &dyn Fn(&Path) -> Result<()>,
+) -> Result<bool> {
+    if let Some(dir) = marker_dir {
+        sync_dir(dir).map_err(|e| {
+            StoreError::Engine(format!(
+                "the strip marker in {} could not be made durable, so this capture is refused: {e}",
+                dir.display()
+            ))
+        })?;
+        row.content = String::new();
+        mark_stub(&mut row.metadata, at);
+    }
+    Memories::new(page).insert(row)?;
+    Ok(marker_dir.is_some())
 }
 
 /// Make `metadata` a stub's, stamped `at`.
@@ -598,7 +640,7 @@ mod tests {
     fn a_marker_whose_directory_sync_fails_is_taken_back() {
         let dir = scratch("undo");
 
-        assert!(super::set_marker(&dir, &failing).is_err());
+        assert!(super::set_marker(&dir, &failing, &remove).is_err());
 
         assert!(!dir.join(super::MARKER).exists(), "captures keep full text");
         assert!(!dir.join(format!("{}.partial", super::MARKER)).exists());
@@ -608,14 +650,45 @@ mod tests {
     #[test]
     fn a_sync_failure_on_rerun_leaves_the_earlier_marker() {
         let dir = scratch("keep");
-        super::set_marker(&dir, &|_| Ok(())).unwrap();
+        super::set_marker(&dir, &|_| Ok(()), &remove).unwrap();
 
-        assert!(super::set_marker(&dir, &failing).is_err());
+        assert!(super::set_marker(&dir, &failing, &remove).is_err());
 
         assert!(
             dir.join(super::MARKER).is_file(),
             "an earlier marker stands"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn remove(path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    #[test]
+    fn when_sync_and_cleanup_both_fail_no_capture_trusts_the_marker() {
+        let dir = scratch("double");
+        let stuck = |_: &std::path::Path| Err(std::io::Error::other("injected removal failure"));
+
+        assert!(super::set_marker(&dir, &failing, &stuck).is_err());
+        assert!(dir.join(super::MARKER).is_file(), "the leftover marker");
+
+        // A capture that would trust it must sync first: a failed sync
+        // refuses the capture and writes nothing.
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let mut row = NewMemory {
+            category: DIALOG_CATEGORY.into(),
+            metadata: serde_json::json!({"type": "dialog"}),
+            ..NewMemory::new("late", "what was said", "2026-12-01T00:00:00Z")
+        };
+        assert!(super::insert_row(&store, &mut row, "now", Some(&dir), &failing).is_err());
+        assert!(Memories::new(&store).get_live("late").unwrap().is_none());
+
+        // A sync that succeeds makes the marker durable: then a stub.
+        assert!(super::insert_row(&store, &mut row, "now", Some(&dir), &|_| Ok(())).unwrap());
+        let late = Memories::new(&store).get_live("late").unwrap().unwrap();
+        assert!(crate::dialog::is_stub(&late) && late.content.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

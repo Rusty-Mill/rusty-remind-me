@@ -251,6 +251,11 @@ fn off_unix_a_clean_plan_is_refused_before_anything_is_written() {
     );
     assert!(!store_dir(&dir).join(MARKER).exists());
     assert_eq!(
+        restore(&db, false).unwrap().stubs,
+        0,
+        "nothing was stripped"
+    );
+    assert_eq!(
         stored_text(&db, &id),
         "user: the egret plan\nassistant: noted"
     );
