@@ -436,7 +436,7 @@ pub(crate) fn is_store_dialog(category: &str, metadata: &str) -> bool {
 /// read whole only now that it is on the page.
 #[derive(Debug)]
 pub(crate) enum Picked {
-    Row(MemoryRow),
+    Row(Box<MemoryRow>),
     Dialog(String),
 }
 
@@ -455,7 +455,7 @@ pub(crate) fn merged_page(
 ) -> (usize, Vec<Picked>) {
     let mut first = candidates.into_iter().filter_map(|row| {
         let key = PageKey::of(&row);
-        (!(split && key.is_store_dialog()) && keep(&key)).then_some(Picked::Row(row))
+        (!(split && key.is_store_dialog()) && keep(&key)).then_some(Picked::Row(Box::new(row)))
     });
     let mut second = dialogs
         .filter(|key| split && key.is_store_dialog() && keep(key))

@@ -123,12 +123,6 @@ impl MemoryRow {
             .is_ok_and(|m| crate::quarantine::is_quarantined(&m))
     }
 
-    /// Whether this row's text lives in the dialog store, as
-    /// [`crate::dialog::is_store_dialog`] decides it for a [`Memory`].
-    pub(crate) fn is_store_dialog(&self) -> bool {
-        crate::db::memories::is_store_dialog(&self.category, &self.metadata)
-    }
-
     /// Whether this row passes a search or list's project/branch/session/
     /// writer scope.
     pub(crate) fn in_scope(&self, scope: &crate::context::ScopeFilter) -> bool {
