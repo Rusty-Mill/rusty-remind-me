@@ -132,7 +132,7 @@ is left untouched (D225).
 | Go | Command | Pass rule |
 |---|---|---|
 | S1 on | `dialogs backfill`, `dialogs check`, `dialogs reindex --full` | `would_append 0`, zero findings, FTS rows = store rows |
-| S1 on | `dialogs parity --queries FILE` (D228) | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), read only |
+| S1 on | `dialogs parity --queries FILE` (D228) | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), read only. The file holds representative queries with known hits; the operator checks those hits appear and reads `empty` beside `differing` (all empty is a finding). Per-query output stays with the operator (it names dialog ids, sensitive ones included); only counts are shared |
 | S2 run | `dialogs check --full`, then `dialogs strip` | Zero findings; zero refusals; `strip_digest` passed to `--apply` |
 
 ## Build plan (Nano's go on S1 given, D218)
@@ -150,8 +150,8 @@ is left untouched (D225).
    back to `shadow` and on again, loses and duplicates nothing.
 
 Built as stacked PRs #478 (1), #479 (2), #480 (search, part of 3), #481 (capture reads and the
-after-switch capture check, rest of 3 and 4). Not yet built: the D133 rebuild-check source in
-`primary`, a follow-up before cutover.
+after-switch capture check, rest of 3 and 4). The D133 rebuild check reads the store in `primary`
+in a follow-up before cutover (D227).
 
 S2 is one more PR (strip, restore-bodies, round-trip test on a fixture vault) (Q61 answered, D219).
 

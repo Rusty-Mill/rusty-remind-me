@@ -137,6 +137,8 @@ impl SqliteDialogIndex {
 
     /// Open an index that is already built, read only: never creates the
     /// file or its schema, for a check that must not change what it reads.
+    /// It still takes the shared lock file beside the index (creating it if
+    /// absent), and SQLite may touch its own `-wal`/`-shm` sidecars.
     ///
     /// # Errors
     ///

@@ -205,3 +205,16 @@ fn an_unbuilt_index_file_is_an_error_and_is_left_as_it_was() {
     );
     done(&dir);
 }
+
+#[test]
+fn a_run_where_every_query_is_empty_is_a_finding() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = vault("allempty");
+
+    let none = probe(&db.store(), &queries(&["zebra", "okapi"]), 20).unwrap();
+    let some = probe(&db.store(), &queries(&["zebra", "walrus"]), 20).unwrap();
+
+    assert_eq!((none.empty, none.differing, none.findings()), (2, 0, 1));
+    assert_eq!((some.empty, some.differing, some.findings()), (1, 0, 0));
+    done(&dir);
+}

@@ -5,10 +5,22 @@ Dated entries, newest first. One entry per merged pull request.
 ## 2026-12-05 — Parity probe for the dialog store switch (Mill Board #1655, D228)
 
 ### Added
-- `rusty-remind-me dialogs parity --queries FILE [--limit N]` is read only and goes through the running daemon. Each query in FILE (one per line; blank lines and `#` comments skipped) runs against dialogs on both read paths: the `memories` keyword index, which `shadow` ranks, and the dialog store's keyword index, which `primary` ranks. Both sides see every dialog whose text the store keeps, so the probe compares the indexes, not visibility. The design's pass rule applies: the same dialog ids in each side's top N (default 20, at most 100). The report lists both sides per query and counts `differing` (findings, exit 1), `order_differs` (reported only, since the two indexes score different corpora) and `empty` (no hit on either side, so a pass that shows nothing is visible). It runs in any mode, so it can run in `shadow` before the cutover. A missing dialog index is an error.
+- `rusty-remind-me dialogs parity --queries FILE [--limit N]` is read only and goes through the running daemon. Each query in FILE (one per line; blank lines and `#` comments skipped) runs against dialogs on both read paths: the `memories` keyword index, which `shadow` ranks, and the dialog store's keyword index, which `primary` ranks. Both sides see every dialog whose text the store keeps, so the probe compares the indexes, not visibility. The design's pass rule applies: the same dialog ids in each side's top N (default 20, at most 100). The report lists both sides per query and counts `differing` (findings, exit 1), `order_differs` (reported only, since the two indexes score different corpora) and `empty` (no hit on either side). A run where every query is empty is a finding too: it shows nothing. The per-query lists name dialog ids (sensitive and quarantined ones included) and carry the query text, so they stay with the operator; share the counts only. It runs in any mode, so it can run in `shadow` before the cutover. It opens the dialog index read only and never creates it or its schema: a missing or unbuilt index is an error. Read only covers dialog data and the index schema, not the shared lock file beside the index or SQLite's own sidecar files.
 
 ### Tests
-- `tests/dialog_parity_test.rs`: both paths agree on a shadow vault; a dialog whose `memories` text and store text differ fails and names its queries; no queries or a bad limit is refused; a missing index is an error. CLI: flag parsing and the query file format.
+- `tests/dialog_parity_test.rs`: both paths agree on a shadow vault; a dialog whose `memories` text and store text differ fails and names its queries; no queries or a bad limit is refused; a missing index, or an unbuilt index file (left as it was), is an error; a run where every query is empty is a finding. CLI: flag parsing and the query file format.
+
+## 2026-12-05 — Rebuild check reads the dialog store in primary mode (Mill Board #1655, D133, D224, D227)
+
+### Changed
+- `dialogs rebuild-check` (D133) in `primary` takes the dialog store as its source: each live `memories` dialog row whose text the store keeps is replayed and compared with the store's body, read by id and checked against its hash, never with the `memories` text. Summary halves filed as dialogs still use `memories`. `shadow` and `off` are unchanged.
+- New report fields: `source` (`memories` or `store`); `store_only_skipped`, store rows with no live `memories` row, counted and not replayed (D224); `missing_from_store`, live dialog rows the store lacks; `blob_unreadable`, store rows whose blob is missing or fails its hash. The last two are findings. A capture with such a row is not also listed as an orphan, and its skeleton is not checked. A missing dialog store in `primary` is an error.
+
+### Not in this change
+- No CLI, MCP or schema change. Stubs left by the S2 strip are tested with the strip's own PR.
+
+### Tests
+- `tests/dialog_rebuild_test.rs`: primary and shadow give the same counts on one vault; a store-only row is skipped; a dialog the store lacks is a finding in primary only; a missing blob is a finding and nothing is replayed from `memories`; primary with no dialog store is an error.
 
 ## 2026-12-04 — Primary mode reads dialog text from the store; after-switch check (Mill Board #1655, D76, D211)
 

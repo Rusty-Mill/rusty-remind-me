@@ -12,6 +12,16 @@
 //!
 //! The paths are called directly, whatever `REMIND_ME_DIALOG_STORE` says, so
 //! the probe runs in `shadow` before the switch.
+//!
+//! A pass needs queries known to hit: the operator checks that their
+//! expected dialogs appear, and reads `empty` beside `differing`. A run where
+//! every query is empty is a finding. The per-query lists name dialog ids,
+//! sensitive and quarantined ones included, and carry the query text: they
+//! stay with the operator, and only the counts are shared.
+//!
+//! Read only means no dialog data and no index schema is written: the index
+//! is opened with read-only flags and never created. Its shared lock file
+//! and SQLite's own sidecar files (`-wal`, `-shm`) may still be touched.
 
 use crate::db::memories::{KeywordFilter, Memories};
 use crate::db::sqlite::SqliteDialogIndex;
@@ -47,16 +57,18 @@ pub struct Report {
     pub queries: Vec<QueryParity>,
     /// Queries with no hit on either side: a pass that shows nothing.
     pub empty: u64,
-    /// Queries whose sides hold different ids: the findings.
+    /// Queries whose sides hold different ids: findings.
     pub differing: u64,
     /// Queries with the same ids in another order: reported only.
     pub order_differs: u64,
 }
 
 impl Report {
-    /// Queries whose two sides differ.
+    /// Queries whose two sides differ, plus one when every query found
+    /// nothing on either side: such a run shows no parity at all.
     pub fn findings(&self) -> usize {
-        self.differing as usize
+        let all_empty = !self.queries.is_empty() && self.empty as usize == self.queries.len();
+        self.differing as usize + usize::from(all_empty)
     }
 }
 
