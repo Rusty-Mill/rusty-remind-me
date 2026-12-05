@@ -9,15 +9,19 @@
 mod test_env;
 
 use remind_me_core::archive::ARCHIVE_DIR_ENV;
+use remind_me_core::blobs::BlobStore;
 use remind_me_core::capture::auto_capture;
+use remind_me_core::db::dialogs::{DialogLog, NewDialog};
 use remind_me_core::db::memories::{Memories, NewMemory};
-use remind_me_core::dialog_rebuild::check;
-use remind_me_core::dialog_shadow::ENV as SHADOW_ENV;
+use remind_me_core::db::sqlite::SqliteDialogs;
+use remind_me_core::dialog_rebuild::{check, Report, Source};
+use remind_me_core::dialog_shadow::{ENV as SHADOW_ENV, MODE_ENV};
 use remind_me_core::importer::TOOL_INPUT_CHARS;
 use remind_me_core::skeleton::write_skeleton;
 use remind_me_core::transcript::{
     capture_transcript, TranscriptRequest, MAX_DIALOG_CHARS, MESSAGE_TOOLS_ENV,
 };
+use remind_me_core::DIALOG_CATEGORY;
 use remind_me_core::{AutoCaptureInput, Database, SkeletonWriteInput};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -41,6 +45,7 @@ fn fresh(name: &str) -> (PathBuf, Database) {
 }
 
 fn done(dir: &Path) {
+    test_env::remove_var(MODE_ENV);
     test_env::remove_var(ARCHIVE_DIR_ENV);
     test_env::set_var(SHADOW_ENV, "0");
     test_env::remove_var(MESSAGE_TOOLS_ENV);
@@ -327,5 +332,140 @@ fn an_existing_scratch_is_refused() {
     std::fs::create_dir(&scratch).unwrap();
 
     assert!(check(&db.store(), Some(&scratch), false).is_err());
+    done(&dir);
+}
+
+/// The dialog store beside the test database.
+fn store_dir(dir: &Path) -> PathBuf {
+    dir.join("remind_me.db.dialogs")
+}
+
+/// A shadow vault: two transcript rows (one a continuation) and an unsourced
+/// capture, all in the store.
+fn shadow_vault(name: &str) -> (PathBuf, Database) {
+    let (dir, db) = fresh(name);
+    test_env::set_var(SHADOW_ENV, "1");
+    let first = [text(1, "user", "first"), text(2, "assistant", "noted")];
+    let capture_id = capture(&db, &first);
+    let mut grown = first.to_vec();
+    grown.push(text(3, "user", "and one more thing"));
+    capture(&db, &grown);
+    plain(&db);
+    sketch(&db, &capture_id, (1, 1));
+    (dir, db)
+}
+
+/// The check in `mode`, keeping nothing.
+fn check_in(mode: &str, db: &Database, scratch: &Path) -> Report {
+    test_env::set_var(MODE_ENV, mode);
+    let report = check(&db.store(), Some(scratch), false).unwrap();
+    test_env::remove_var(MODE_ENV);
+    report
+}
+
+#[test]
+fn primary_reads_the_store_and_counts_as_shadow_does() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = shadow_vault("primary_parity");
+
+    let shadow = check_in("shadow", &db, &dir.join("s1"));
+    let primary = check_in("primary", &db, &dir.join("s2"));
+
+    assert_eq!(shadow.source, Source::Memories);
+    assert_eq!(primary.source, Source::Store);
+    assert_eq!(primary.findings(), 0, "{primary:?}");
+    assert_eq!(
+        (primary.dialogs, primary.replayed, primary.not_replayable),
+        (shadow.dialogs, shadow.replayed, shadow.not_replayable)
+    );
+    assert_eq!((primary.dialogs, primary.replayed), (3, 2));
+    assert_eq!(
+        (primary.skeletons_replayed, primary.not_in_store),
+        (shadow.skeletons_replayed, 0)
+    );
+    assert_eq!(primary.store_only_skipped, 0);
+    assert_eq!(primary.by_kind, shadow.by_kind);
+    done(&dir);
+}
+
+#[test]
+fn primary_skips_a_store_row_with_no_memories_row() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = shadow_vault("primary_orphan");
+    let mut log = DialogLog::new(
+        SqliteDialogs::open(&store_dir(&dir)).unwrap(),
+        BlobStore::new(store_dir(&dir).join("blobs")),
+    );
+    log.record(&NewDialog {
+        id: "mem_store_only",
+        capture_id: "cap_store_only",
+        session_id: None,
+        project: None,
+        created_at: "2026-12-01T00:00:00Z",
+        body: "a capture whose memories write failed",
+    })
+    .unwrap();
+    drop(log);
+
+    let report = check_in("primary", &db, &dir.join("scratch"));
+
+    assert_eq!(report.findings(), 0, "{report:?}");
+    assert_eq!(report.store_only_skipped, 1);
+    assert_eq!((report.dialogs, report.replayed), (3, 2));
+    done(&dir);
+}
+
+#[test]
+fn primary_finds_a_dialog_the_store_lacks_and_never_reads_memories_for_it() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = shadow_vault("primary_missing");
+    test_env::set_var(SHADOW_ENV, "0");
+    Memories::new(&db.store())
+        .insert(&NewMemory {
+            category: DIALOG_CATEGORY.into(),
+            capture_id: Some("cap_unstored".into()),
+            metadata: serde_json::json!({"type": "dialog", "capture_id": "cap_unstored"}),
+            ..NewMemory::new("mem_unstored", "memories text", "2026-12-01T00:00:00Z")
+        })
+        .unwrap();
+
+    let shadow = check_in("shadow", &db, &dir.join("s1"));
+    let primary = check_in("primary", &db, &dir.join("s2"));
+
+    assert_eq!(shadow.findings(), 0, "{shadow:?}");
+    assert_eq!(primary.missing_from_store, vec!["mem_unstored".to_string()]);
+    assert_eq!(primary.findings(), 1, "{primary:?}");
+    assert!(primary.kept, "a finding keeps the scratch");
+    done(&dir);
+}
+
+#[test]
+fn primary_finds_a_missing_blob_and_falls_back_to_nothing() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = shadow_vault("primary_blob");
+    std::fs::remove_dir_all(store_dir(&dir).join("blobs")).unwrap();
+
+    let report = check_in("primary", &db, &dir.join("scratch"));
+
+    assert_eq!(report.blob_unreadable.len(), 3, "{report:?}");
+    assert_eq!(report.findings(), 3);
+    assert_eq!(
+        report.replayed, 0,
+        "no row is replayed from memories instead"
+    );
+    done(&dir);
+}
+
+#[test]
+fn primary_with_no_dialog_store_is_an_error() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("primary_none");
+    test_env::set_var(SHADOW_ENV, "0");
+    plain(&db);
+    test_env::set_var(MODE_ENV, "primary");
+
+    let err = check(&db.store(), Some(&dir.join("scratch")), false).unwrap_err();
+
+    assert!(err.to_string().contains("dialog store"), "{err}");
     done(&dir);
 }
