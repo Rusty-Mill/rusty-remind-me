@@ -576,6 +576,15 @@ impl MemoryStore for SqliteTables {
         })
     }
 
+    fn set_dialog_body(&mut self, id: &str, content: &str, metadata: &Value) -> Result<()> {
+        self.update_memory(id, Origin::Local, |row| {
+            crate::dialog::refuse_unless_store_dialog(&row.id, &row.category, &row.metadata)?;
+            row.content = content.to_string();
+            row.metadata = metadata.to_string();
+            Ok(())
+        })
+    }
+
     fn set_vitality(&mut self, id: &str, vitality: f64, status: &str) -> Result<()> {
         self.update_memory(id, Origin::Local, |row| {
             row.vitality = vitality;

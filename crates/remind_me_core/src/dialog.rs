@@ -29,6 +29,36 @@ pub fn is_store_dialog(memory: &Memory) -> bool {
     is_dialog(memory) && memory.metadata.get("type").and_then(|t| t.as_str()) != Some("summary")
 }
 
+/// Metadata key the S2 strip sets on a `memories` dialog row whose text was
+/// emptied: the text lives only in the dialog store (D219, D229).
+pub const STUB_KEY: &str = "dialog_store";
+
+/// Whether `memory` is a body-less stub (D219): its text is in the dialog
+/// store only, so its own `content` is never compared or appended.
+pub fn is_stub(memory: &Memory) -> bool {
+    memory.metadata.get(STUB_KEY).and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// Refuse a dialog-body write ([`crate::db::memories::MemoryStore::set_dialog_body`])
+/// to a row that is not a store dialog: checked by a backend inside the write
+/// on the row's stored `category` and `metadata` text.
+pub fn refuse_unless_store_dialog(id: &str, category: &str, metadata: &str) -> Result<()> {
+    let summary = serde_json::from_str::<serde_json::Value>(metadata)
+        .ok()
+        .and_then(|m| {
+            m.get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| t == "summary")
+        })
+        .unwrap_or(false);
+    if category == DIALOG_CATEGORY && !summary {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "memory {id} is not a dialog whose text the dialog store keeps; its body is not set here"
+    )))
+}
+
 /// Refuse an edit, supersede, merge or delete of a dialog row.
 pub fn refuse_dialog_edit(memory: &Memory) -> Result<()> {
     refuse_category(&memory.id, &memory.category)

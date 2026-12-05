@@ -146,7 +146,13 @@ fn insert_half(
         cwd: row.cwd.clone(),
     };
     crate::episodes::ensure_session(store, &session)?;
-    Memories::new(store).insert(&row)?;
+    if extract {
+        Memories::new(store).insert(&row)?;
+    } else {
+        // After a strip, the store holds the text and `memories` a stub
+        // (D231), so no text grows back there.
+        crate::dialog_strip::insert_dialog_row(store, &mut row, now_iso)?;
+    }
     // The dialog half only, by role: the summary half carries the caller's category, which
     // may itself be `dialog`.
     if !extract {
@@ -560,18 +566,21 @@ pub fn undecomposed_batch(
     });
     let settled_before = settled_before.as_deref();
     let total = curation.count_undecomposed(settled_before)?;
-    let memories: Vec<UndecomposedCapture> = curation
-        .undecomposed(batch_size, settled_before)?
-        .into_iter()
-        .map(|row| UndecomposedCapture {
+    let mut memories = Vec::new();
+    for row in curation.undecomposed(batch_size, settled_before)? {
+        let content = match row.category == DIALOG_CATEGORY {
+            true => crate::dialog_read::text_by_id(store, &row.id)?.unwrap_or(row.content),
+            false => row.content,
+        };
+        memories.push(UndecomposedCapture {
             id: row.id,
             capture_id: row.capture_id,
-            content_snippet: row.content.chars().take(500).collect(),
+            content_snippet: content.chars().take(500).collect(),
             category: row.category,
             tags: row.tags,
             capture_revision: row.revision,
-        })
-        .collect();
+        });
+    }
 
     Ok(DecomposeBatchResult {
         memories,

@@ -184,6 +184,18 @@ pub enum Op {
         #[serde(default)]
         export_dir: Option<PathBuf>,
     },
+    /// Dry run of the S2 strip; see [`crate::dialog_strip`].
+    DialogsStrip,
+    /// Apply the S2 strip (D219, D225). Refused unless in primary, with no
+    /// refusals, and the recomputed `strip_digest` is the one given.
+    DialogsStripApply {
+        strip_digest: String,
+    },
+    /// Write stubs' text back from the store; with `apply` unset, count.
+    DialogsRestoreBodies {
+        #[serde(default)]
+        apply: bool,
+    },
     /// The session subcommands (`crate::session_ops`). Paths are absolute.
     SessionStart {
         session_id: String,
@@ -336,6 +348,12 @@ pub fn execute_on(db: &Database, op: &Op) -> OpReply {
             append_digest,
             export_dir,
         } => backfill_apply(db, append_digest, export_dir.as_deref()),
+        Op::DialogsStripApply { strip_digest } => crate::dialog_strip::apply(db, strip_digest)
+            .map_err(|e| e.to_string())
+            .and_then(|applied| serde_json::to_value(applied).map_err(|e| e.to_string())),
+        Op::DialogsRestoreBodies { apply } => crate::dialog_strip::restore(db, *apply)
+            .map_err(|e| e.to_string())
+            .and_then(|done| serde_json::to_value(done).map_err(|e| e.to_string())),
         _ => return execute(&db.store(), op),
     };
     match result {
@@ -419,7 +437,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::Search { input } => to_value(queries::search_memories(store, input)),
         Op::Add { input } => to_value(queries::add_memory(store, input.clone())),
         Op::List { input } => to_value(queries::list_memories(store, input)),
-        Op::Get { id } => to_value(queries::get_memory_by_id(store, id)),
+        Op::Get { id } => to_value(queries::read_memory_by_id(store, id)),
         Op::UpsertEntity { input } => to_value(
             crate::topic::refuse_topic_name(&input.name)
                 .and_then(|()| entity::upsert_entity(store, input)),
@@ -497,6 +515,13 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         } => Err("dialogs backfill with an export folder needs the database, not a store".into()),
         Op::DialogsBackfillApply { .. } => {
             Err("dialogs backfill --apply needs the database, not a store".into())
+        }
+        Op::DialogsStrip => to_value(crate::dialog_strip::plan(store)),
+        Op::DialogsStripApply { .. } => {
+            Err("dialogs strip --apply needs the database, not a store".into())
+        }
+        Op::DialogsRestoreBodies { .. } => {
+            Err("dialogs restore-bodies needs the database, not a store".into())
         }
         Op::DialogsRebuildCheck { scratch, keep } => to_value(crate::dialog_rebuild::check(
             store,

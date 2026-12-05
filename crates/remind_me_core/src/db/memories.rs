@@ -446,6 +446,15 @@ pub trait MemoryStore {
     /// are local scores, not edits.
     fn set_vitality(&mut self, id: &str, vitality: f64, status: &str) -> Result<()>;
 
+    /// Set store dialog row `id`'s content and metadata: the S2 strip and
+    /// its restore only ([`crate::dialog_strip`], D219, D229). Refuses,
+    /// inside the write, any row that is not a dialog whose text the store
+    /// keeps ([`crate::dialog::is_store_dialog`]), so every other edit of a
+    /// dialog stays refused. Writes no revision (one would keep the text in
+    /// `memories`) and leaves `updated_at` alone. A missing `id` is a
+    /// no-op; the strip verifies afterwards.
+    fn set_dialog_body(&mut self, id: &str, content: &str, metadata: &Value) -> Result<()>;
+
     /// The access-tracking inputs of each of `ids` that exists, in no
     /// particular order.
     fn access_inputs(&self, ids: &[String]) -> Result<Vec<AccessInputs>>;
@@ -736,6 +745,11 @@ impl<'c> Memories<'c> {
     }
 
     /// See [`MemoryStore::set_vitality`].
+    /// See [`MemoryStore::set_dialog_body`].
+    pub(crate) fn set_dialog_body(&self, id: &str, content: &str, metadata: &Value) -> Result<()> {
+        MemoryStore::set_dialog_body(&mut *self.backend.lock()?, id, content, metadata)
+    }
+
     pub fn set_vitality(&self, id: &str, vitality: f64, status: &str) -> Result<()> {
         MemoryStore::set_vitality(&mut *self.backend.lock()?, id, vitality, status)
     }

@@ -289,6 +289,8 @@ impl Database {
         if path == Path::new(":memory:") {
             return Self::open_in_memory();
         }
+        // After a strip, shadow and off would read stub text (D229).
+        crate::dialog_strip::refuse_unless_primary(path)?;
         let dir = engine_dir(path);
         let copied = !dir.exists() && path.is_file();
         if copied {

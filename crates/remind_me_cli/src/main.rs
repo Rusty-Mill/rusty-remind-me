@@ -14,6 +14,9 @@ use remind_me_core::dialog_backfill::Report as BackfillReport;
 use remind_me_core::dialog_rebuild::Report as RebuildReport;
 use remind_me_core::dialog_reconcile::Report as DialogReport;
 use remind_me_core::dialog_status::Status as DialogStatus;
+use remind_me_core::dialog_strip::{
+    Applied as StripApplied, Report as StripReport, Restored as BodiesRestored,
+};
 use remind_me_core::entity::Entity;
 use remind_me_core::entity_duplicates::{self, DuplicateCandidate};
 use remind_me_core::models::{Memory, MemoryListResult, MemorySearchResult};
@@ -2001,6 +2004,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&applied)?);
                         0
                     }
+                    DialogsVerb::Strip => {
+                        let report: StripReport = daemon_plan(&mut store, Op::DialogsStrip)?;
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                        report.findings()
+                    }
+                    DialogsVerb::StripApply { strip_digest } => {
+                        let op = Op::DialogsStripApply { strip_digest };
+                        let applied: StripApplied = daemon_plan(&mut store, op)?;
+                        println!("{}", serde_json::to_string_pretty(&applied)?);
+                        0
+                    }
+                    DialogsVerb::RestoreBodies { apply } => {
+                        let op = Op::DialogsRestoreBodies { apply };
+                        let done: BodiesRestored = daemon_plan(&mut store, op)?;
+                        println!("{}", serde_json::to_string_pretty(&done)?);
+                        done.findings()
+                    }
                     DialogsVerb::RebuildCheck { scratch, keep } => {
                         // The daemon may run elsewhere: give it an absolute path.
                         let scratch = scratch.map(std::path::absolute).transpose()?;
@@ -2081,6 +2101,8 @@ const DIALOGS_USAGE: &str = "usage: rusty-remind-me dialogs check [--full] | \
                              dialogs status | \
                              dialogs reindex [--full] | \
                              dialogs rebuild-check [--scratch DIR] [--keep] | \
+                             dialogs strip [--apply --strip-digest HEX] | \
+                             dialogs restore-bodies [--apply] | \
                              dialogs backfill [--export-dir DIR] \
                              [--apply --append-digest HEX] | \
                              dialogs package-verify PACKAGE | \
@@ -2131,6 +2153,12 @@ enum DialogsVerb {
         append_digest: String,
         export_dir: Option<PathBuf>,
     },
+    /// `strip`: the S2 strip's dry run (D225).
+    Strip,
+    /// `strip --apply --strip-digest HEX`: strip the dry run's rows.
+    StripApply { strip_digest: String },
+    /// `restore-bodies [--apply]`: write stubs' text back from the store.
+    RestoreBodies { apply: bool },
     /// `rebuild-check [--scratch DIR] [--keep]`.
     RebuildCheck {
         scratch: Option<PathBuf>,
@@ -2159,6 +2187,16 @@ fn parse_dialogs_args(args: &[String]) -> Result<DialogsVerb, String> {
         ("reindex", []) => Ok(DialogsVerb::Reindex { full: false }),
         ("reindex", [full]) if full == "--full" => Ok(DialogsVerb::Reindex { full: true }),
         ("rebuild-check", _) => parse_rebuild_flags(rest).ok_or_else(usage),
+        ("strip", []) => Ok(DialogsVerb::Strip),
+        ("strip", [a, d, digest] | [d, digest, a])
+            if a == "--apply" && d == "--strip-digest" && is_digest(digest) =>
+        {
+            Ok(DialogsVerb::StripApply {
+                strip_digest: digest.clone(),
+            })
+        }
+        ("restore-bodies", []) => Ok(DialogsVerb::RestoreBodies { apply: false }),
+        ("restore-bodies", [a]) if a == "--apply" => Ok(DialogsVerb::RestoreBodies { apply: true }),
         ("backfill", _) => parse_backfill_flags(rest).ok_or_else(usage),
         ("package-verify", [package]) if !package.starts_with("--") => {
             Ok(DialogsVerb::PackageVerify {
@@ -2259,6 +2297,42 @@ fn parse_rebuild_flags(mut rest: &[String]) -> Option<DialogsVerb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialogs_strip_applies_only_with_a_digest_and_restore_takes_apply() {
+        let hex = "ab".repeat(32);
+        assert_eq!(
+            parse_dialogs_args(&args(&["strip"])),
+            Ok(DialogsVerb::Strip)
+        );
+        let apply = Ok(DialogsVerb::StripApply {
+            strip_digest: hex.clone(),
+        });
+        assert_eq!(
+            parse_dialogs_args(&args(&["strip", "--apply", "--strip-digest", &hex])),
+            apply
+        );
+        assert_eq!(
+            parse_dialogs_args(&args(&["strip", "--strip-digest", &hex, "--apply"])),
+            apply
+        );
+        for bad in [
+            &["strip", "--apply"][..],
+            &["strip", "--strip-digest", &hex],
+            &["strip", "--apply", "--strip-digest", "nothex"],
+            &["restore-bodies", "--ids", "f"],
+        ] {
+            assert!(parse_dialogs_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse_dialogs_args(&args(&["restore-bodies"])),
+            Ok(DialogsVerb::RestoreBodies { apply: false })
+        );
+        assert_eq!(
+            parse_dialogs_args(&args(&["restore-bodies", "--apply"])),
+            Ok(DialogsVerb::RestoreBodies { apply: true })
+        );
+    }
 
     fn args(raw: &[&str]) -> Vec<String> {
         raw.iter().map(|s| s.to_string()).collect()

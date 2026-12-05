@@ -303,11 +303,13 @@ pub fn collect_export_records(
     // reference gates them (`exporter.py:163`): a superseded memory is just as
     // resurrectable as a tombstoned one, since every exported record carries
     // `role: "assistant"` and the importer reads it back as live content.
-    let memories = Memories::new(store).exportable(
+    let mut memories = Memories::new(store).exportable(
         input.include_deleted,
         input.category.as_deref().filter(|c| !c.is_empty()),
         input.tags.as_deref().unwrap_or_default(),
     )?;
+    // An export carries each dialog's text, from the store in primary.
+    crate::dialog_read::bodies_from_store(store, &mut memories)?;
 
     let mut records: Vec<serde_json::Value> = memories
         .iter()

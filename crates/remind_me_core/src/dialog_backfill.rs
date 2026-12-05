@@ -64,6 +64,10 @@ pub struct Report {
     /// Store rows whose blob is missing or the wrong size.
     pub blob_missing: Vec<String>,
     pub blob_mismatch: Vec<String>,
+    /// Stubs (D219) the dialog store does not hold: their text is nowhere,
+    /// and they are never appended. A finding.
+    #[serde(default)]
+    pub stub_missing: Vec<String>,
     /// Store rows with no live `memories` dialog row.
     pub no_memory: Vec<String>,
     /// Rows in the store now.
@@ -92,7 +96,11 @@ impl Report {
     /// Problems that would stop the apply; rows to append and rows with a
     /// generated capture id are not.
     pub fn findings(&self) -> usize {
-        self.drift.len() + self.blob_missing.len() + self.blob_mismatch.len() + self.no_memory.len()
+        self.drift.len()
+            + self.blob_missing.len()
+            + self.blob_mismatch.len()
+            + self.no_memory.len()
+            + self.stub_missing.len()
     }
 }
 
@@ -249,6 +257,14 @@ fn report(
     let mut movable: HashMap<String, Memory> =
         rows.into_iter().map(|m| (m.id.clone(), m)).collect();
     let mut stored = compare_store(store, &memories, splits, &mut movable, &mut report)?;
+    movable.retain(|id, m| match crate::dialog::is_stub(m) {
+        true => {
+            report.stub_missing.push(id.clone());
+            false
+        }
+        false => true,
+    });
+    report.stub_missing.sort_unstable();
     report.store_rows = stored.len() as u64;
     report.store_digest = digest(&stored);
     let mut appends: Vec<Append> = movable

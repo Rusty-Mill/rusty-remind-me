@@ -685,6 +685,21 @@ pub(crate) fn set_merged(
     })
 }
 
+pub(crate) fn set_dialog_body(
+    tables: &mut EngineTables,
+    id: &str,
+    content: &str,
+    metadata: &Value,
+) -> Result<()> {
+    update(tables, id, Origin::Local, |row| {
+        // Checked in the committing write, not a read before it (#1616).
+        crate::dialog::refuse_unless_store_dialog(&row.id, &row.category, &row.metadata)?;
+        row.content = content.to_string();
+        row.metadata = metadata.to_string();
+        Ok(())
+    })
+}
+
 pub(crate) fn set_vitality(
     tables: &mut EngineTables,
     id: &str,
@@ -1505,6 +1520,10 @@ impl MemoryStore for EngineTables {
 
     fn set_vitality(&mut self, id: &str, vitality: f64, status: &str) -> Result<()> {
         set_vitality(self, id, vitality, status)
+    }
+
+    fn set_dialog_body(&mut self, id: &str, content: &str, metadata: &Value) -> Result<()> {
+        set_dialog_body(self, id, content, metadata)
     }
 
     fn access_inputs(&self, ids: &[String]) -> Result<Vec<AccessInputs>> {
