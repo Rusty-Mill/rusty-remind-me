@@ -254,3 +254,89 @@ fn no_dialog_store_is_none() {
     assert_eq!(reindex(&db.store(), true).unwrap(), None);
     assert!(!store_dir(&dir).exists());
 }
+
+/// The bytes of the index file and each sidecar that exists, by path.
+fn index_files(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let live = index_file(&store_dir(dir));
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            let mut name = live.as_os_str().to_owned();
+            name.push(suffix);
+            let path = PathBuf::from(name);
+            let bytes = std::fs::read(&path).ok();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_rebuild_whose_open_meets_a_lock_leaves_the_index_alone() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("open_locked");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("mu")).unwrap();
+    });
+    let live = index_file(&store_dir(&dir));
+    // Another connection holds the file in rollback mode with an exclusive
+    // lock, so opening it (which sets WAL mode) fails with SQLITE_BUSY.
+    let other = rusqlite::Connection::open(&live).unwrap();
+    other
+        .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let before = index_files(&dir);
+    let err = rebuild(&store_dir(&dir)).unwrap_err().to_string();
+    assert!(err.contains("locked") || err.contains("busy"), "{err}");
+    assert_eq!(index_files(&dir), before, "the index and sidecars are kept");
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    assert_eq!(found(&dir, "mu").len(), 1);
+}
+
+#[test]
+fn a_rebuild_that_finds_the_index_busy_leaves_it_and_its_sidecars_alone() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("busy");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("nu")).unwrap();
+    });
+    let mut held = SqliteDialogIndex::open(&index_file(&store_dir(&dir))).unwrap();
+    let before = index_files(&dir);
+    // Another writer holds the index for the whole rebuild.
+    let rebuilt = held.replace_all(|_| {
+        let rebuilt = rebuild(&store_dir(&dir));
+        let during = index_files(&dir);
+        Err::<(), _>(remind_me_core::db::StoreError::Invalid(format!(
+            "{}|{}",
+            rebuilt.is_err(),
+            during == before
+        )))
+    });
+    assert_eq!(rebuilt.unwrap_err().to_string(), "true|true");
+    assert_eq!(
+        held.search("nu", 10).unwrap().len(),
+        1,
+        "the index is as it was"
+    );
+}
+
+#[test]
+fn a_damaged_index_another_connection_holds_is_left_for_offline_recovery() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("damaged_in_use");
+    in_mode("shadow", || {
+        auto_capture(&db.store(), &input("xi")).unwrap();
+    });
+    let live = index_file(&store_dir(&dir));
+    std::fs::write(&live, b"not an index").unwrap();
+    // A user of the index, as another process or the catch-up thread is.
+    let user =
+        std::fs::File::create(remind_me_core::dialog_index::lock_file(&store_dir(&dir))).unwrap();
+    user.lock_shared().unwrap();
+    let err = rebuild(&store_dir(&dir)).unwrap_err().to_string();
+    assert!(err.contains("offline"), "{err}");
+    assert_eq!(std::fs::read(&live).unwrap(), b"not an index");
+    drop(user);
+    let report = rebuild(&store_dir(&dir)).unwrap();
+    assert_eq!((report.rows, report.indexed), (1, 1));
+}
