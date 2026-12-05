@@ -204,3 +204,21 @@ fn after_a_strip_the_database_opens_in_primary_only_and_new_captures_are_stubs()
     );
     done(&dir);
 }
+
+#[test]
+fn a_marker_that_cannot_be_published_strips_nothing() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("marker");
+    let id = capture(&db, "user: the osprey plan\nassistant: noted");
+    let dry = plan(&db.store()).unwrap();
+    // A directory where the marker file goes: publishing it fails.
+    std::fs::create_dir_all(store_dir(&dir).join(MARKER).join("blocked")).unwrap();
+
+    assert!(apply(&db, &dry.strip_digest).is_err());
+
+    assert_eq!(
+        stored_text(&db, &id),
+        "user: the osprey plan\nassistant: noted"
+    );
+    done(&dir);
+}

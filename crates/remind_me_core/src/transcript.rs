@@ -1411,12 +1411,10 @@ fn append_continuation(
             },
         )?;
         // After a strip, `memories` keeps a stub (D231): nothing to embed.
-        if crate::dialog_strip::stubs_new_rows(store) {
-            row.content = String::new();
-            crate::dialog_strip::mark_stub(&mut row.metadata, &now);
-            Memories::new(store).insert(&row)?;
+        if crate::dialog_strip::insert_dialog_row(store, &mut row, &now)? {
             return Ok((id, String::new()));
         }
+        return Ok((id, content));
     }
     Memories::new(store).insert(&row)?;
     Ok((id, content))

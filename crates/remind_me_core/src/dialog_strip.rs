@@ -357,10 +357,28 @@ fn sound_body(blobs: &BlobStore, record: &DialogRecord) -> Option<String> {
     sound.then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
+/// Publish the strip marker durably (file and directory entry synced)
+/// before the first stub commits, so a power loss can never keep stubs and
+/// lose the marker that keeps shadow and off closed.
 fn set_marker(dir: &Path) -> Result<()> {
+    use std::io::Write;
     let path = dir.join(MARKER);
-    std::fs::write(&path, chrono::Utc::now().to_rfc3339())
-        .map_err(|e| StoreError::Engine(format!("{}: {e}", path.display())))
+    let io = |e: std::io::Error| StoreError::Engine(format!("{}: {e}", path.display()));
+    let mut file = std::fs::File::create(&path).map_err(io)?;
+    file.write_all(chrono::Utc::now().to_rfc3339().as_bytes())
+        .map_err(io)?;
+    file.sync_all().map_err(io)?;
+    crate::dialog_backup::sync_dir(dir)
+}
+
+/// Remove the strip marker durably.
+fn remove_marker(dir: &Path) -> Result<()> {
+    let path = dir.join(MARKER);
+    match std::fs::remove_file(&path) {
+        Ok(()) => crate::dialog_backup::sync_dir(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(StoreError::Engine(format!("{}: {e}", path.display()))),
+    }
 }
 
 /// Whether a strip has run on the store beside `db_path`.
@@ -393,6 +411,30 @@ pub fn stubs_new_rows(store: &Store<'_>) -> bool {
     crate::dialog_shadow::mode() == Mode::Primary && store.path().is_some_and(marked)
 }
 
+/// Insert the new dialog row `row` into `memories`, as a stub when
+/// [`stubs_new_rows`] says so (D231). The check and the insert are one
+/// atomic step, so [`restore`]'s last check for stubs, which runs under the
+/// same write gate, cannot fall between them. Returns whether it was a stub.
+///
+/// # Errors
+///
+/// The store's error if the insert fails.
+pub(crate) fn insert_dialog_row(
+    store: &Store<'_>,
+    row: &mut crate::db::memories::NewMemory,
+    at: &str,
+) -> Result<bool> {
+    store.atomically(|page| {
+        let stub = stubs_new_rows(page);
+        if stub {
+            row.content = String::new();
+            mark_stub(&mut row.metadata, at);
+        }
+        Memories::new(page).insert(row)?;
+        Ok(stub)
+    })
+}
+
 /// Make `metadata` a stub's, stamped `at`.
 pub fn mark_stub(metadata: &mut serde_json::Value, at: &str) {
     if !metadata.is_object() {
@@ -413,6 +455,10 @@ pub struct Restored {
     pub blob_unreadable: Vec<String>,
     /// Whether the strip marker was removed (no stub left).
     pub marker_removed: bool,
+    /// Stubs found by the last check before the marker goes (a capture
+    /// that landed during the restore): the marker stays; run it again.
+    #[serde(default)]
+    pub stubs_left: u64,
 }
 
 impl Restored {
@@ -424,7 +470,8 @@ impl Restored {
 
 /// Write each stub's text back from the store, checked by hash, with its
 /// stub keys removed; with `apply` unset, count only. Stubs the store cannot
-/// give are listed and left. The marker goes once no stub is left.
+/// give are listed and left. The marker goes once no stub is left, checked
+/// under the write gate.
 ///
 /// # Errors
 ///
@@ -455,14 +502,19 @@ pub fn restore(db: &Database, apply: bool) -> Result<Restored> {
     for batch in bodies.chunks(BATCH) {
         done.restored += store.transaction(|page| restore_batch(page, batch))?;
     }
-    if done.findings() == 0 {
-        let path = dir.join(MARKER);
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| StoreError::Engine(format!("{}: {e}", path.display())))?;
-        }
-        done.marker_removed = true;
+    if done.findings() > 0 {
+        return Ok(done);
     }
+    // Under the write gate, so no capture can add a stub between this
+    // check and the marker going ([`insert_dialog_row`]).
+    done.stubs_left = store.transaction(|page| -> Result<u64> {
+        let left = store_dialogs(page)?.iter().filter(|m| is_stub(m)).count() as u64;
+        if left == 0 {
+            remove_marker(&dir)?;
+        }
+        Ok(left)
+    })?;
+    done.marker_removed = done.stubs_left == 0;
     Ok(done)
 }
 
