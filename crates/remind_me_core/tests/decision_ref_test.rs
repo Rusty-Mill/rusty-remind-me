@@ -415,3 +415,34 @@ fn a_retyped_global_row_still_blocks_reuse() {
     Memories::new(&store).insert(&row).unwrap();
     assert_eq!(reference(&decision(&store, "a", "next").unwrap()), "D1010");
 }
+
+#[test]
+fn becoming_a_decision_checks_the_stored_answers() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let fact = add(
+        &store,
+        "fact",
+        "a",
+        json!({ "rationale": "r", "answers": ["Q1002"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        refusal(update(&store, &fact.id, None, Some("decision"))),
+        "answers names Q1002, which no question holds"
+    );
+    let input = ReclassifyInput {
+        classifications: vec![MemoryClassification {
+            memory_id: fact.id.clone(),
+            memory_type: "decision".into(),
+        }],
+    };
+    let result = queries::reclassify_memories(&store, &input).unwrap();
+    assert_eq!(result.refused, vec![fact.id.clone()]);
+    assert_eq!(
+        stored(&store, &fact.id).memory_type.as_deref(),
+        Some("fact")
+    );
+    // A type-only edit that keeps the kind never revalidates (pack D86).
+    update(&store, &fact.id, None, Some("fact")).unwrap();
+}

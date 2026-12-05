@@ -500,12 +500,17 @@ fn write_update(
     // so an edit that leaves metadata alone cannot fail on it (pack D86).
     if let Some(supplied) = &client_metadata {
         crate::kinds::validate_occurred_at(supplied)?;
-        let kind = fields
-            .memory_type
-            .as_deref()
-            .or(stored.memory_type.as_deref())
-            .unwrap_or_default();
-        crate::decision_ref::check_answers(store, kind, supplied)?;
+    }
+    // A row becoming a decision brings its stored `answers` into the log,
+    // so they are checked too (D208 (4)).
+    let kind = fields
+        .memory_type
+        .as_deref()
+        .or(stored.memory_type.as_deref())
+        .unwrap_or_default();
+    let becomes_decision = kind == "decision" && stored.memory_type.as_deref() != Some(kind);
+    if client_metadata.is_some() || becomes_decision {
+        crate::decision_ref::check_answers(store, kind, metadata)?;
     }
     check_persona_edit(stored, input.category.as_deref(), metadata)?;
     // Becoming a decision schedules its follow-up; staying one does not.
@@ -853,6 +858,18 @@ pub fn reclassify_memories(store: &Store<'_>, input: &ReclassifyInput) -> Result
         {
             refused.push(classification.memory_id.clone());
             continue;
+        }
+        // Becoming a decision brings its stored `answers` into the log.
+        let becomes_decision = classification.memory_type == "decision"
+            && stored.memory_type.as_deref() != Some("decision");
+        if becomes_decision {
+            match crate::decision_ref::check_answers(store, "decision", &stored.metadata) {
+                Err(StoreError::Invalid(_)) => {
+                    refused.push(classification.memory_id.clone());
+                    continue;
+                }
+                other => other?,
+            }
         }
         // Becoming a decision schedules its follow-up; staying one does not.
         let metadata = if stored.memory_type.as_deref() == Some("decision") {
