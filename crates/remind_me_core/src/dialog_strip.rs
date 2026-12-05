@@ -189,8 +189,14 @@ pub fn plan(store: &Store<'_>) -> Result<Report> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     NotPrimary,
+    /// Off Unix, where a directory entry cannot be synced, so the marker
+    /// could not be published durably (see [`set_marker`]).
+    NotUnix,
     Findings(usize),
-    Digest { expected: String, planned: String },
+    Digest {
+        expected: String,
+        planned: String,
+    },
 }
 
 impl std::fmt::Display for Refused {
@@ -199,6 +205,11 @@ impl std::fmt::Display for Refused {
             Self::NotPrimary => write!(
                 f,
                 "dialogs strip --apply: REMIND_ME_DIALOG_STORE is not primary; nothing was written"
+            ),
+            Self::NotUnix => write!(
+                f,
+                "dialogs strip --apply: the strip runs on Unix only, where its marker can be \
+                 published durably; nothing was written"
             ),
             Self::Findings(n) => write!(
                 f,
@@ -273,13 +284,16 @@ pub fn apply(db: &Database, approved: &str) -> std::result::Result<Applied, Appl
             planned: report.strip_digest,
         }));
     }
+    if !cfg!(unix) {
+        return Err(ApplyError::Refused(Refused::NotUnix));
+    }
     let backup = crate::backup::create_backup(&store, "pre-strip")
         .map_err(|e| StoreError::Engine(format!("pre-strip backup: {e}")))?
         .path;
     let dir = store_dir(&store)?;
     // Under the write gate, so no capture sees the marker (and writes a
     // stub) before its publication is durable ([`insert_dialog_row`]).
-    store.transaction(|_| set_marker(&dir))?;
+    store.transaction(|_| set_marker(&dir, &crate::dialog_backup::sync_dir))?;
     let stamp = chrono::Utc::now().to_rfc3339();
     let mut applied = Applied {
         backup,
@@ -359,18 +373,45 @@ fn sound_body(blobs: &BlobStore, record: &DialogRecord) -> Option<String> {
     sound.then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
-/// Publish the strip marker durably (file and directory entry synced)
-/// before the first stub commits, so a power loss can never keep stubs and
-/// lose the marker that keeps shadow and off closed.
-fn set_marker(dir: &Path) -> Result<()> {
+/// Publish the strip marker durably before the first stub commits, so a
+/// power loss can never keep stubs and lose the marker that keeps shadow
+/// and off closed. The text goes to a `.partial` file, synced, then renamed
+/// into place and the directory synced (`sync_dir`). If that last sync
+/// fails, the new marker is taken away again, so no capture acts on a
+/// marker that may not survive. A marker already there (a rerun) is only
+/// synced again: a failure then leaves it, never weakening an earlier,
+/// durable publication. Unix only ([`Refused::NotUnix`]): elsewhere a
+/// directory entry cannot be synced.
+fn set_marker(dir: &Path, sync_dir: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
     use std::io::Write;
     let path = dir.join(MARKER);
-    let io = |e: std::io::Error| StoreError::Engine(format!("{}: {e}", path.display()));
-    let mut file = std::fs::File::create(&path).map_err(io)?;
-    file.write_all(chrono::Utc::now().to_rfc3339().as_bytes())
-        .map_err(io)?;
-    file.sync_all().map_err(io)?;
-    crate::dialog_backup::sync_dir(dir)
+    if path.is_file() {
+        return sync_dir(dir);
+    }
+    let partial = dir.join(format!("{MARKER}.partial"));
+    let io = |p: &Path, e: std::io::Error| StoreError::Engine(format!("{}: {e}", p.display()));
+    let written = std::fs::File::create(&partial)
+        .and_then(|mut file| {
+            file.write_all(chrono::Utc::now().to_rfc3339().as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|e| io(&partial, e));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    std::fs::rename(&partial, &path).map_err(|e| io(&path, e))?;
+    if let Err(e) = sync_dir(dir) {
+        // Not known to be durable: take it back, so captures keep full text.
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Err(e),
+            Err(undo) => Err(StoreError::Engine(format!(
+                "{e}; and the marker {} could not be removed: {undo}",
+                path.display()
+            ))),
+        };
+    }
+    Ok(())
 }
 
 /// Remove the strip marker durably.
@@ -539,6 +580,44 @@ mod tests {
     use crate::db::memories::{Memories, NewMemory};
     use crate::models::DIALOG_CATEGORY;
     use crate::Database;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rrm_marker_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn failing(_: &std::path::Path) -> crate::db::Result<()> {
+        Err(crate::db::StoreError::Engine(
+            "injected directory sync failure".into(),
+        ))
+    }
+
+    #[test]
+    fn a_marker_whose_directory_sync_fails_is_taken_back() {
+        let dir = scratch("undo");
+
+        assert!(super::set_marker(&dir, &failing).is_err());
+
+        assert!(!dir.join(super::MARKER).exists(), "captures keep full text");
+        assert!(!dir.join(format!("{}.partial", super::MARKER)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sync_failure_on_rerun_leaves_the_earlier_marker() {
+        let dir = scratch("keep");
+        super::set_marker(&dir, &|_| Ok(())).unwrap();
+
+        assert!(super::set_marker(&dir, &failing).is_err());
+
+        assert!(
+            dir.join(super::MARKER).is_file(),
+            "an earlier marker stands"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_dialog_body_is_set_on_store_dialogs_only() {

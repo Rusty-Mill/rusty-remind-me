@@ -76,6 +76,7 @@ fn blob_of(db: &Database, dir: &Path, id: &str) -> PathBuf {
     remind_me_core::blobs::BlobStore::new(store_dir(dir).join("blobs")).path(&hash)
 }
 
+#[cfg(unix)]
 #[test]
 fn strip_then_restore_round_trips_and_reads_never_change() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,6 +111,7 @@ fn strip_then_restore_round_trips_and_reads_never_change() {
     .unwrap()
     .unwrap();
     assert_eq!(checked.findings(), 0, "{checked:?}");
+    // The rebuild check's owner-only scratch is Unix only, as the strip is.
     let rebuilt = remind_me_core::dialog_rebuild::check(&db.store(), None, false).unwrap();
     assert_eq!(rebuilt.findings(), 0, "{rebuilt:?}");
 
@@ -179,6 +181,7 @@ fn a_missing_or_corrupt_blob_is_refused_and_its_text_kept() {
     done(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn after_a_strip_the_database_opens_in_primary_only_and_new_captures_are_stubs() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,6 +231,28 @@ fn a_marker_that_cannot_be_published_strips_nothing() {
     assert_eq!(
         stored_text(&db, &id),
         "user: the osprey plan\nassistant: noted"
+    );
+    done(&dir);
+}
+
+#[cfg(not(unix))]
+#[test]
+fn off_unix_a_clean_plan_is_refused_before_anything_is_written() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("notunix");
+    let id = capture(&db, "user: the egret plan\nassistant: noted");
+    let dry = plan(&db.store()).unwrap();
+
+    let refused = apply(&db, &dry.strip_digest).unwrap_err();
+
+    assert!(
+        matches!(refused, ApplyError::Refused(Refused::NotUnix)),
+        "{refused}"
+    );
+    assert!(!store_dir(&dir).join(MARKER).exists());
+    assert_eq!(
+        stored_text(&db, &id),
+        "user: the egret plan\nassistant: noted"
     );
     done(&dir);
 }
