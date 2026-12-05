@@ -27,6 +27,9 @@ pub fn get_decay_rate(category_or_type: &str) -> f64 {
         "preference" => 0.03,
         // A dead end stays dead (card #1484, D115): slow, like a preference.
         "dead_end" => 0.03,
+        // An open question waits for its answer; derived state, not time,
+        // closes it (D208 (4)).
+        "question" => 0.03,
         "fact" => 0.05,
         "insight" => 0.07,
         "learning" => 0.08,
@@ -46,7 +49,7 @@ pub fn get_type_prior(category_or_type: &str) -> f64 {
         "decision" => 1.3,
         "blocker" => 1.2,
         "fact" | "insight" => 1.15,
-        "preference" | "dead_end" => 1.1,
+        "preference" | "dead_end" | "question" => 1.1,
         "learning" => 1.05,
         "action_item" | "unclassified" => 1.0,
         // Slightly below neutral: reference material arrives in bulk (the
@@ -389,7 +392,8 @@ pub fn never_dormant(memory: &Memory) -> bool {
     if crate::dialog::is_dialog(memory) {
         return true;
     }
-    let kept = |kind: &str| matches!(kind, "decision" | "preference");
+    // An open question stays in view until it is answered (D205 (2)).
+    let kept = |kind: &str| matches!(kind, "decision" | "preference" | "question");
     let is_kept = memory.memory_type.as_deref().is_some_and(kept) || kept(&memory.category);
     is_kept
         && !memory
