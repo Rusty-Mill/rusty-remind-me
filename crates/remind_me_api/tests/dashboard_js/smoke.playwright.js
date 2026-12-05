@@ -160,6 +160,11 @@ async function eachScreen(page, visit) {
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-palette.png` });
       await page.keyboard.press("Control+a");
     }
+    // Tab stays in the palette: the page behind it is inert.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.k), "palette-q", "focus stays in the palette");
+    assert.equal(await page.evaluate(() => document.getElementById("app").inert), true, "the page behind is inert");
     await page.keyboard.type("dialogs");
     await page.keyboard.press("Enter");
     await palette.waitFor({ state: "detached", timeout: 2000 });

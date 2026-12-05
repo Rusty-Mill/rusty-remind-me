@@ -40,7 +40,7 @@ function applyRoute() {
   if (view === "wiki") { if (arg) openWikiPage(arg); else S.wiki.current = null; }
   if (view === "explore") { if (arg) openEntity(arg); else S.ent.current = null; }
   if (view === "sources") { if (arg) openDialog(arg); else closeDialog(); }
-  if (view === "item" && arg && S.item.id !== arg) loadItem(arg);
+  if (view === "item" && arg) loadItem(arg); // always fresh: it may have changed since
   render();
   const main = document.getElementById("main");
   if (main) main.scrollTop = 0;
@@ -115,6 +115,9 @@ function schedule(which) {
     pending = { app: false, modal: false, frame: 0 };
     if (app) mount(appRoot, shell());
     if (modal) mount(modalRoot, modalLayer());
+    // While a form, the palette or the key form is open, the page behind it
+    // takes no focus or clicks, so Tab cannot leave an aria-modal dialog.
+    appRoot.inert = !!(S.modal || S.palette || S.keyAsk);
   });
 }
 function render() { schedule("app"); schedule("modal"); }

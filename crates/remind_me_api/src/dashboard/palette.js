@@ -18,7 +18,8 @@ function closePalette() {
   const back = S.palette && S.palette.back;
   S.palette = null;
   renderModal();
-  if (back && back.isConnected && back !== document.body) back.focus();
+  // After the frame that lifts `inert` off the page; until then it cannot take focus.
+  requestAnimationFrame(() => { if (back && back.isConnected && back !== document.body) back.focus(); });
 }
 
 function paletteEntries() {
@@ -42,6 +43,8 @@ function paletteKey(e) {
     const step = e.key === "ArrowDown" ? 1 : -1;
     p.sel = (p.sel + step + items.length) % items.length;
     renderModal();
+  } else if (e.key === "Tab") {
+    e.preventDefault(); // the input is the palette's one stop; the page behind is inert
   } else if (e.key === "Enter") {
     e.preventDefault();
     if (items[p.sel]) runPaletteEntry(items[p.sel]);

@@ -42,17 +42,23 @@ function loadVersion() {
 
 // --- Memories ---------------------------------------------------------------
 
+let memoriesTicket = 0;
 /** The list for the current Browse filters, or a search when a query is set,
- * plus the stats, vitality and trend panels. */
+ * plus the stats, vitality and trend panels. Only the latest request may
+ * land: an older one arriving late would show another project's list under
+ * the pressed chip. A change to the open memory reloads it too. */
 async function loadMemories() {
-  const b = S.browse;
+  const b = S.browse, ticket = ++memoriesTicket;
   S.mem.loading = true; render();
+  if (S.view === "item" && S.arg) loadItem(S.arg);
   const searching = b.q.trim() !== "";
   try {
     const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery({ ...b, project: S.project }));
+    if (ticket !== memoriesTicket) return;
     S.mem.list = data.memories || [];
   } catch (e) { console.error("memories:", e); }
   if (!searching) await loadMemoryPanels();
+  if (ticket !== memoriesTicket) return;
   S.mem.loading = false; render();
 }
 
