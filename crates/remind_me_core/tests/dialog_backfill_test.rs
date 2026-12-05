@@ -43,11 +43,9 @@ fn fresh(name: &str) -> (PathBuf, Database) {
 }
 
 fn capture(db: &Database, text: &str, shadow: bool) -> String {
-    if shadow {
-        test_env::set_var(ENV, "1");
-    }
+    test_env::set_var(ENV, if shadow { "1" } else { "0" });
     let made = auto_capture(&db.store(), &input(text));
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     made.unwrap().dialog_id
 }
 
@@ -128,7 +126,7 @@ fn the_target_digest_is_the_store_an_apply_would_reach() {
     let row = Memories::new(&db.store()).get_live(&beta).unwrap().unwrap();
     test_env::set_var(ENV, "1");
     record_memory(&db.store(), &row);
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
 
     let after = plan(&db.store()).unwrap();
     assert_eq!(after.would_append, 0);

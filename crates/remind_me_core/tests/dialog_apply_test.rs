@@ -30,9 +30,7 @@ fn fresh(name: &str) -> (PathBuf, Database) {
 }
 
 fn capture(db: &Database, text: &str, shadow: bool) {
-    if shadow {
-        test_env::set_var(ENV, "1");
-    }
+    test_env::set_var(ENV, if shadow { "1" } else { "0" });
     let made = auto_capture(
         &db.store(),
         &AutoCaptureInput {
@@ -45,7 +43,7 @@ fn capture(db: &Database, text: &str, shadow: bool) {
             project: None,
         },
     );
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     made.unwrap();
 }
 

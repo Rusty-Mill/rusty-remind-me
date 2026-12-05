@@ -37,7 +37,7 @@ fn fresh() -> (PathBuf, Database) {
 
 /// A dialog in `memories` only, created at `at`. Its id.
 fn memory_row(db: &Database, text: &str, at: &str) -> String {
-    test_env::remove_var(ENV);
+    test_env::set_var(ENV, "0");
     let input = AutoCaptureInput {
         conversation: format!("user: {text}\nassistant: noted"),
         summary: format!("About {text}."),

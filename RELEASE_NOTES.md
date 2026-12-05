@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — Dialog store mode: shadow by default, primary on request (Mill Board #1655, D211, D213, D218)
+
+### Changed
+- `REMIND_ME_DIALOG_STORE=off|shadow|primary` picks how captures use the dialog store. The default is now `shadow` (it was off): every captured dialog is also appended to `<database file name>.dialogs/` and a store failure only warns, as `REMIND_ME_DIALOG_SHADOW=1` did. `REMIND_ME_DIALOG_SHADOW` is still read when the new setting is absent (`1` shadow, anything else off); when both are set the new one wins, with a warning. An unknown value warns and reads as `shadow`.
+- `primary` writes the dialog store first, for first captures and transcript continuations. If the store does not take the dialog, the capture fails with the error and writes no `memories` row and no summary (D76's fail-closed order). `memories` still gets the row afterwards, so setting the mode back to `shadow` loses nothing.
+- `dialogs check` and the check on open: in `primary`, a store row with no `memories` row is reported as `store_only` (a capture whose second write did not land) instead of `no_memory`. It counts as a finding only once it is over an hour old and no later capture covers it (`store_only_stale`, D213). A rerun never completes the row, since it mints new ids; an old row whose session has a later dialog in `memories`, or whose text a `memories` dialog holds, is `store_only_covered` and not a finding (D224). Shadow and off report `no_memory` as before.
+
+### Not in this change
+- Search and capture reads still use `memories`; reading dialogs from the store, the derived keyword index and the after-switch checks are the next PRs of #1655. Nothing on the remindme host changes until Nano's cutover go.
+
+### Tests
+- `tests/dialog_shadow_test.rs`: the settings read as documented; shadow by default; off by either setting; primary writes the store and `memories` and checks clean, first capture and continuation; a store failure fails the capture and leaves no rows, first capture and continuation; store-only rows in primary versus `no_memory` in shadow.
+- Unit: mode parsing; the store-only grace boundary and an unparsable time.
+
 ## 2026-12-04 — One global log for decisions and questions (Mill Board #1674, D205, D207 to D210)
 
 ### Changed

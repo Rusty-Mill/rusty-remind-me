@@ -1393,6 +1393,22 @@ fn append_continuation(
         capture_method: "auto".into(),
         ..provenance.stamp(NewMemory::new(id.clone(), content.clone(), &now))
     };
+    // In primary mode the store takes the continuation first; its failure
+    // rolls the recapture back (D76, D211). A store row whose transaction
+    // later fails is left store-only and reported, never removed (D213).
+    if let Some(capture_id) = row.capture_id.as_deref() {
+        crate::dialog_shadow::append_first(
+            store,
+            &crate::db::dialogs::NewDialog {
+                id: &row.id,
+                capture_id,
+                session_id: row.session_id.as_deref(),
+                project: row.project.as_deref(),
+                created_at: &row.created_at,
+                body: &row.content,
+            },
+        )?;
+    }
     Memories::new(store).insert(&row)?;
     Ok((id, content))
 }

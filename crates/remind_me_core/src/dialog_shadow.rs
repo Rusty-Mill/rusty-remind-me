@@ -1,32 +1,111 @@
-//! Shadow write of captured dialogs into the dialog store (#528, D82).
+//! The dialog store's write mode (#528, #1655; D82, D211).
 //!
-//! The `memories` row stays the record. When `REMIND_ME_DIALOG_SHADOW=1`, each
-//! dialog row a capture writes (the first and every continuation) is also
-//! appended to `<database file name>.dialogs/` beside the database file (one
-//! store per database, so two databases in one directory never mix), so the store can be
-//! checked against production traffic before anything switches to it. A
-//! failure never fails the capture: it is logged and counted.
+//! `REMIND_ME_DIALOG_STORE` picks one of three modes ([`Mode`]):
+//!
+//! - `off`: captures touch no dialog store.
+//! - `shadow` (the default): the `memories` row stays the record. Each dialog
+//!   row a capture writes (the first and every continuation) is also appended
+//!   to `<database file name>.dialogs/` beside the database file (one store per
+//!   database, so two databases in one directory never mix). A failure never
+//!   fails the capture: it is logged and counted.
+//! - `primary`: the store is written first ([`append_first`]) and a failure
+//!   fails the capture before any `memories` row is written (D76's
+//!   write-dialog-first, fail-closed order). `memories` still gets the row, so
+//!   setting the mode back to `shadow` loses nothing.
+//!
+//! The older `REMIND_ME_DIALOG_SHADOW` is still read when the new setting is
+//! absent: `1` is `shadow`, any other value `off`. When both are set the new
+//! one wins and a warning is logged.
 
 use crate::blobs::BlobStore;
 use crate::db::dialogs::{dir_beside, DialogLog, NewDialog};
 use crate::db::memories::Memories;
 use crate::db::sqlite::SqliteDialogs;
-use crate::db::Store;
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::db::{Result, Store};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Set to `1` to turn the shadow write on. Off by default.
+/// The mode setting: `off`, `shadow` or `primary`.
+pub const MODE_ENV: &str = "REMIND_ME_DIALOG_STORE";
+
+/// The older on/off setting, read only when [`MODE_ENV`] is absent: `1` is
+/// [`Mode::Shadow`], any other value [`Mode::Off`].
 pub const ENV: &str = "REMIND_ME_DIALOG_SHADOW";
 
+/// How captures use the dialog store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// No dialog store write.
+    Off,
+    /// `memories` is the record; the store gets a best-effort copy (D82).
+    Shadow,
+    /// The store is written first and a failure fails the capture (D76, D211).
+    Primary,
+}
+
+impl Mode {
+    /// The setting's spelling of this mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shadow => "shadow",
+            Self::Primary => "primary",
+        }
+    }
+
+    /// The mode `value` names, case and surrounding space ignored.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "shadow" => Some(Self::Shadow),
+            "primary" => Some(Self::Primary),
+            _ => None,
+        }
+    }
+}
+
 static FAILURES: AtomicU64 = AtomicU64::new(0);
+static WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Shadow writes that failed in this process.
 pub fn failures() -> u64 {
     FAILURES.load(Ordering::Relaxed)
 }
 
-/// Whether the shadow write is on (`REMIND_ME_DIALOG_SHADOW=1`).
+/// Log a setting problem once per process.
+fn warn_once(message: &str) {
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("rusty-remind-me: {message}");
+    }
+}
+
+/// The mode the settings give, read on every call so a test or a restart sees
+/// a change. An unknown [`MODE_ENV`] value is warned about and read as
+/// [`Mode::Shadow`], the mode that keeps `memories` the record.
+pub fn mode() -> Mode {
+    let legacy = std::env::var(ENV).ok();
+    let Ok(value) = std::env::var(MODE_ENV) else {
+        return match legacy.as_deref() {
+            None => Mode::Shadow,
+            Some("1") => Mode::Shadow,
+            Some(_) => Mode::Off,
+        };
+    };
+    if legacy.is_some() {
+        warn_once(&format!(
+            "{MODE_ENV} and {ENV} are both set; {MODE_ENV} wins"
+        ));
+    }
+    Mode::parse(&value).unwrap_or_else(|| {
+        warn_once(&format!(
+            "{MODE_ENV}={value:?} is not off, shadow or primary; using shadow"
+        ));
+        Mode::Shadow
+    })
+}
+
+/// Whether the shadow write is on ([`Mode::Shadow`]).
 pub fn enabled() -> bool {
-    std::env::var(ENV).is_ok_and(|v| v == "1")
+    mode() == Mode::Shadow
 }
 
 /// Count and report a shadow write that could not be made.
@@ -67,20 +146,42 @@ pub fn record_memory(store: &Store<'_>, row: &crate::models::Memory) {
     );
 }
 
-/// Append `dialog` to the dialog store beside `store`'s database, if enabled.
-/// An in-memory database has no directory, so it is skipped.
+/// Append `dialog` to the dialog store beside `store`'s database, if the
+/// shadow write is on. An in-memory database has no directory, so it is
+/// skipped.
 pub fn record(store: &Store<'_>, dialog: &NewDialog<'_>) {
     if !enabled() {
         return;
     }
-    let Some(dir) = store.path().and_then(dir_beside) else {
-        return;
-    };
-    let result = SqliteDialogs::open(&dir)
-        .and_then(|s| DialogLog::new(s, BlobStore::new(dir.join("blobs"))).record(dialog));
-    if let Err(e) = result {
+    if let Err(e) = append(store, dialog) {
         fail(dialog.id, &e);
     }
+}
+
+/// In [`Mode::Primary`], append `dialog` to the store before its `memories`
+/// row is written (D76, D211). The caller returns the error, so a dialog the
+/// store did not take is never captured. A rerun is idempotent: the same id
+/// and body is a duplicate. Other modes, and an in-memory database, do
+/// nothing here.
+///
+/// # Errors
+///
+/// [`crate::db::StoreError`] if the store cannot be opened or written.
+pub fn append_first(store: &Store<'_>, dialog: &NewDialog<'_>) -> Result<()> {
+    if mode() != Mode::Primary {
+        return Ok(());
+    }
+    append(store, dialog)
+}
+
+/// Append `dialog` to the store beside `store`'s database, if it has a file.
+fn append(store: &Store<'_>, dialog: &NewDialog<'_>) -> Result<()> {
+    let Some(dir) = store.path().and_then(dir_beside) else {
+        return Ok(());
+    };
+    let log =
+        SqliteDialogs::open(&dir).map(|s| DialogLog::new(s, BlobStore::new(dir.join("blobs"))));
+    log?.record(dialog).map(|_| ())
 }
 
 #[cfg(test)]
@@ -96,6 +197,17 @@ mod tests {
             project: None,
             created_at: "2026-11-26T00:00:00Z",
             body,
+        }
+    }
+
+    #[test]
+    fn modes_parse_case_and_space_ignored() {
+        assert_eq!(Mode::parse(" Primary "), Some(Mode::Primary));
+        assert_eq!(Mode::parse("shadow"), Some(Mode::Shadow));
+        assert_eq!(Mode::parse("OFF"), Some(Mode::Off));
+        assert_eq!(Mode::parse("primry"), None);
+        for mode in [Mode::Off, Mode::Shadow, Mode::Primary] {
+            assert_eq!(Mode::parse(mode.as_str()), Some(mode));
         }
     }
 
