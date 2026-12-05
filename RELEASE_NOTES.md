@@ -32,7 +32,7 @@ Dated entries, newest first. One entry per merged pull request.
 - In `primary`, every reader that shows or exports a dialog's text takes it from the dialog store, read by id and checked against its hash (`dialog_read::bodies_from_store`, which opens the store once per call):
   - `remind_me_get` (`memory_id` and `memory_ids`) and `GET /api/memories/{id}`, through the new `queries::read_memory_by_id`; write paths keep `get_memory_by_id`;
   - `list_memories`, paginated search, and ranked search: dialog hits get their text before rerank and the token budget, and every shown result is filled before the cut;
-  - dated listings, dialog browse (list and read), the session timeline, the export records, the decompose batch snippet, and pending wiki sources.
+  - dated listings, dialog browse (list and read), the session timeline, the export records, the decompose batch snippet, pending wiki sources, the CLI `get`, and the Explore graph's topic members and memory node labels.
 - A missing or bad blob is an error, never empty text. `shadow` and `off` read `memories` as before.
 - A `memories` dialog row with `metadata.dialog_store: true` is a body-less stub (D219), detected by `dialog::is_stub`. `dialogs check` matches a stub against its store row by the store's body hash, and the cover check takes no hash from its empty text. `dialogs backfill` never appends a stub: one the store lacks is listed in the new `stub_missing` field, which counts as a finding.
 
@@ -47,6 +47,20 @@ Dated entries, newest first. One entry per merged pull request.
   - a stub whose blob is gone is an error;
   - the full check takes a stub as matching its store row;
   - a stub the store lacks is a backfill finding and is never appended.
+
+## 2026-12-05 — Explore graph reads: topic members and the focus-node graph (Mill Board #1315, D223)
+
+### Added
+- `GET /api/topics/members`: one page of a topic's memories, newest first, optionally with its subtopics (`below=true`). `limit` at most 200; filters `project`, `category`, `source`, `since`, `until`.
+- `GET /api/graph`: the capped neighbourhood of one focus node for the dashboard's Explore view. Root: the top-level topics with subtree counts (depth 2 adds subtopics). Topic: its subtopics, then its own members. Entity: related entities within `depth` hops, then the memories linked to it. Memory: its topics and entities (depth 2 adds their relations). `depth` 1-2 and `cap` 1-500 nodes are clamped; `truncated` says when the cap cut the answer, and an edge is returned only when both its ends are. Node counts leave out hidden memories but not the caller's filters; a relation ending at a topic shows the topic node and is not walked through.
+- Both are read-only and additive (Nano's #764 API approval, D223): no MCP tool, schema or existing-route change. Deleted, superseded, sensitive and quarantined memories and the topic tree's own claims never appear. The logic lives in `remind_me_core::graph_view`; `topic_curate::level` now shares its rollup with it.
+
+### Not in this change
+- The Explore view itself (#1315 parts 2 and 3): it builds on the plain-JS dashboard from #1685, #1686 and #1688.
+
+### Tests
+- `graph_view` unit tests: paging, filters, hidden memories (in lists and in node counts), limit and cap clamps, a relation walk cut by the cap, relations ending at a topic, depth clamp, empty store, unknown and malformed focus, each focus kind's nodes and edges.
+- `tests/graph_test.rs`: the HTTP contract (defaults, caps, filters, 400 and 404).
 
 ## 2026-12-05 — Rebuild check reads the dialog store in primary mode (Mill Board #1655, D133, D224, D227)
 
