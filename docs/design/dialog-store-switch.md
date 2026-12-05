@@ -151,8 +151,8 @@ is left untouched (D225).
    back to `shadow` and on again, loses and duplicates nothing.
 
 Built as stacked PRs #478 (1), #479 (2), #480 (search, part of 3), #481 (capture reads and the
-after-switch capture check, rest of 3 and 4). Not yet built: the D133 rebuild-check source in
-`primary`, a follow-up before cutover.
+after-switch capture check, rest of 3 and 4). The D133 rebuild check reads the store in `primary`
+in a follow-up before cutover (D227).
 
 S2 is built as S2a (reads through the store, stub-aware checks, #485) and S2b (strip, restore-bodies,
 the startup refusal, stub captures) (Q61 answered, D219, D231).
