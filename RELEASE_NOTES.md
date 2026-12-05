@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-04 — Primary mode ranks dialogs from the dialog store's index (Mill Board #1655, D81, D212)
+
+### Changed
+- In `REMIND_ME_DIALOG_STORE=primary`, a ranked search that admits dialogs (`include_raw`, the `dialog` category, or `session_id`) takes them from the dialog keyword index, not from `memories`. Each hit is the live `memories` dialog row, held to the search's own filters (sensitivity, category, scope, window, tags/entity/topic/repo, quarantine, vitality), so a store row with no visible `memories` row is never returned (D175, D213). Dialog and non-dialog keyword hits are merged by rank into one keyword list (the two indexes' bm25 values come from different corpora and do not compare); a dialog hit takes the bm25 of the non-dialog hit at its rank.
+- Semantic search over dialogs stops in `primary` (D81 is keyword search); facts and other memories still rank by keyword and meaning. `shadow` and `off` are unchanged, so setting the mode back restores hybrid dialog search.
+- A dialog store with no index file in `primary` is an error naming `dialogs reindex`, never a silent fall back to `memories`.
+
+### Not in this change
+- Dialog bodies (`get_capture`, skeleton, decompose, recapture bookkeeping) still read from `memories`: the next PR of #1655.
+
+### Tests
+- `tests/dialog_search_test.rs`: on one vault, primary returns the same dialogs and facts as shadow for several queries; dialogs stay out without `include_raw`; a sensitive dialog is hidden unless asked; a store-only dialog is never shown; a missing index errors in primary and is not read in shadow.
+
 ## 2026-12-04 — Dialog keyword index (Mill Board #1655, D212)
 
 ### Added

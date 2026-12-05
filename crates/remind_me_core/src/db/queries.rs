@@ -1168,12 +1168,38 @@ fn search_ranked(
         return Ok(outcome);
     }
 
+    // In primary mode a ranked search that admits dialogs takes them from
+    // the dialog store's keyword index, not from `memories` (D81, D212):
+    // `memories` still decides what is visible, and semantic search over
+    // dialogs stops.
+    let category_admits_dialogs = filter
+        .category
+        .as_deref()
+        .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
+    let store_dialogs =
+        !filter.exclude_raw && category_admits_dialogs && crate::dialog_index::ranks_dialogs(store);
+    let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_store_dialog(m));
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
+    let mut keyword_hits =
+        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip_dialogs)?;
+    if store_dialogs {
+        let now = Utc::now();
+        let admit = |m: &Memory| {
+            (input.include_sensitive || !m.sensitive)
+                && filter.category.as_ref().is_none_or(|c| &m.category == c)
+                && scope.matches_memory(m)
+                && input.window.contains_memory(m)
+                && narrowing.admits(m)
+                && !skip(m)
+                && filter.vital_enough(m, now)
+        };
+        let dialog_hits =
+            crate::dialog_index::ranked_hits(store, &input.query, input.limit * 2, &admit)?;
+        keyword_hits = interleave_by_rank(keyword_hits, dialog_hits, input.limit * 2);
+    }
     let mut keyword_memories = Vec::new();
     let mut keyword_bm25 = std::collections::HashMap::new();
-    for (memory, bm25_score) in
-        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip)?
-    {
+    for (memory, bm25_score) in keyword_hits {
         keyword_bm25.insert(memory.id.clone(), bm25_score);
         keyword_memories.push(memory);
     }
@@ -1236,7 +1262,9 @@ fn search_ranked(
                     && !skip(m)
                     // Raw rows go before the best `limit * 2` are chosen, or
                     // stronger raw hits would take every slot (ADR-0029).
-                    && !(filter.exclude_raw && is_raw_category(&m.category));
+                    && !(filter.exclude_raw && is_raw_category(&m.category))
+                    // Primary mode: dialogs rank by keyword only (D212).
+                    && !(store_dialogs && crate::dialog::is_store_dialog(m));
                 if !eligible {
                     return false;
                 }
@@ -1855,6 +1883,43 @@ pub fn unannotated_batch(
     })
 }
 
+/// Merge two keyword lists ranked by different indexes into one, best first,
+/// cut to `limit`. Their bm25 values come from different corpus statistics and
+/// do not compare, so the merge goes by rank: the `n`th of each list sit side
+/// by side, `primary`'s first. A `secondary` hit takes the bm25 of `primary`'s
+/// hit at its rank (or `primary`'s worst, or its own when `primary` is empty),
+/// so the merged list's scores stay in one scale and in order.
+fn interleave_by_rank(
+    primary: Vec<(Memory, f64)>,
+    secondary: Vec<(Memory, f64)>,
+    limit: usize,
+) -> Vec<(Memory, f64)> {
+    let best_first = |mut hits: Vec<(Memory, f64)>| {
+        hits.sort_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.id.cmp(&b.id)));
+        hits
+    };
+    let primary = best_first(primary);
+    let secondary = best_first(secondary);
+    let scale: Vec<f64> = primary.iter().map(|(_, score)| *score).collect();
+    let mut merged = Vec::with_capacity(primary.len() + secondary.len());
+    let mut primary = primary.into_iter();
+    let mut secondary = secondary.into_iter().enumerate();
+    loop {
+        let first = primary.next();
+        let second = secondary.next().map(|(rank, (memory, own))| {
+            let score = scale.get(rank).or(scale.last()).copied().unwrap_or(own);
+            (memory, score)
+        });
+        if first.is_none() && second.is_none() {
+            break;
+        }
+        merged.extend(first);
+        merged.extend(second);
+    }
+    merged.truncate(limit);
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1880,6 +1945,45 @@ mod tests {
             created_at: Utc::now().to_rfc3339(),
             score: 1.0,
         }
+    }
+
+    fn hit(id: &str, score: f64) -> (Memory, f64) {
+        let row = crate::db::memories::NewMemory::new(id, "text", "2026-12-04T00:00:00Z");
+        let memory = crate::db::engine::memories::MemoryRow::from_new(&row).to_memory();
+        (memory, score)
+    }
+
+    fn ids_and_scores(hits: &[(Memory, f64)]) -> Vec<(&str, f64)> {
+        hits.iter().map(|(m, s)| (m.id.as_str(), *s)).collect()
+    }
+
+    #[test]
+    fn interleaving_merges_by_rank_not_by_incomparable_bm25() {
+        // The dialog index's tiny corpus scores near zero; by bm25 alone every
+        // fact would outrank every dialog.
+        let facts = vec![hit("f1", -3.71), hit("f2", -3.71), hit("f3", -2.0)];
+        let dialogs = vec![hit("d1", -0.000002), hit("d2", -0.000001)];
+        let merged = interleave_by_rank(facts, dialogs, 4);
+        assert_eq!(
+            ids_and_scores(&merged),
+            [("f1", -3.71), ("d1", -3.71), ("f2", -3.71), ("d2", -3.71)]
+        );
+    }
+
+    #[test]
+    fn interleaving_a_longer_or_lone_secondary_keeps_one_scale() {
+        let merged = interleave_by_rank(
+            vec![hit("f1", -5.0)],
+            vec![hit("d1", -0.1), hit("d2", -0.05)],
+            10,
+        );
+        assert_eq!(
+            ids_and_scores(&merged),
+            [("f1", -5.0), ("d1", -5.0), ("d2", -5.0)]
+        );
+        let alone = interleave_by_rank(Vec::new(), vec![hit("d2", -0.05), hit("d1", -0.1)], 10);
+        assert_eq!(ids_and_scores(&alone), [("d1", -0.1), ("d2", -0.05)]);
+        assert!(interleave_by_rank(Vec::new(), Vec::new(), 10).is_empty());
     }
 
     #[test]
