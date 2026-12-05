@@ -16,6 +16,18 @@ Dated entries, newest first. One entry per merged pull request.
 - `graph_view` unit tests: paging, filters, hidden memories (in lists and in node counts), limit and cap clamps, a relation walk cut by the cap, relations ending at a topic, depth clamp, empty store, unknown and malformed focus, each focus kind's nodes and edges.
 - `tests/graph_test.rs`: the HTTP contract (defaults, caps, filters, 400 and 404).
 
+## 2026-12-05 — Rebuild check reads the dialog store in primary mode (Mill Board #1655, D133, D224, D227)
+
+### Changed
+- `dialogs rebuild-check` (D133) in `primary` takes the dialog store as its source: each live `memories` dialog row whose text the store keeps is replayed and compared with the store's body, read by id and checked against its hash, never with the `memories` text. Summary halves filed as dialogs still use `memories`. `shadow` and `off` are unchanged.
+- New report fields: `source` (`memories` or `store`); `store_only_skipped`, store rows with no live `memories` row, counted and not replayed (D224); `missing_from_store`, live dialog rows the store lacks; `blob_unreadable`, store rows whose blob is missing or fails its hash. The last two are findings. A capture with such a row is not also listed as an orphan, and its skeleton is not checked. A missing dialog store in `primary` is an error.
+
+### Not in this change
+- No CLI, MCP or schema change. Stubs left by the S2 strip are tested with the strip's own PR.
+
+### Tests
+- `tests/dialog_rebuild_test.rs`: primary and shadow give the same counts on one vault; a store-only row is skipped; a dialog the store lacks is a finding in primary only; a missing blob is a finding and nothing is replayed from `memories`; primary with no dialog store is an error.
+
 ## 2026-12-04 — Primary mode reads dialog text from the store; after-switch check (Mill Board #1655, D76, D211)
 
 ### Changed
