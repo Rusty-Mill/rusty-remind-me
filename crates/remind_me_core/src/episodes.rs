@@ -282,7 +282,8 @@ pub fn timeline(
     let Some(session) = Sessions::new(store).get(session_id)? else {
         return Ok(None);
     };
-    let memories = session_memories(store, session_id)?;
+    let mut memories = session_memories(store, session_id)?;
+    crate::dialog_read::bodies_from_store(store, &mut memories)?;
     Ok(Some((session, memories)))
 }
 

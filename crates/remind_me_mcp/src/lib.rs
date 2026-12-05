@@ -112,7 +112,7 @@ fn get_memories(store: &remind_me_core::db::Store<'_>, raw: &Value) -> Value {
     let mut memories = Vec::new();
     let mut missing = Vec::new();
     for id in ids {
-        match queries::get_memory_by_id(store, id) {
+        match queries::read_memory_by_id(store, id) {
             Ok(Some(mem)) => match references::memory_json(store, &mem) {
                 Ok(mut value) => {
                     value["version"] = json!(remind_me_core::version::of_memory(&mem));
@@ -958,7 +958,7 @@ impl McpServer {
                             .and_then(|v| v.as_str())
                             .or_else(|| args.get("id").and_then(|v| v.as_str()))
                             .unwrap_or("");
-                        match queries::get_memory_by_id(&store, id) {
+                        match queries::read_memory_by_id(&store, id) {
                             Ok(Some(mem)) => match references::memory_json(&store, &mem) {
                                 Ok(mut with_refs) => {
                                     with_refs["version"] =
