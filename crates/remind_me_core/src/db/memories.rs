@@ -674,9 +674,7 @@ pub trait MemoryStore {
         filter: &PageFilter,
         limit: usize,
         offset: usize,
-    ) -> Result<(usize, Vec<Memory>)> {
-        self.keyword_page_with(phrases, filter, None, limit, offset)
-    }
+    ) -> Result<(usize, Vec<Memory>)>;
 
     /// [`MemoryStore::keyword_page`], with the store dialogs taken from
     /// `dialogs` when it is given: ids best first, as the dialog store's
@@ -684,6 +682,14 @@ pub trait MemoryStore {
     /// The other matches and those dialogs alternate, the other matches
     /// first, after `filter` applies to each. Only the page is read as
     /// [`Memory`] values; the rest are counted one row at a time.
+    ///
+    /// The default serves `None` as [`MemoryStore::keyword_page`] and
+    /// refuses ids, so an implementer that predates it keeps compiling and
+    /// never drops dialogs silently; both backends here override it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] from the default when `dialogs` is given.
     fn keyword_page_with(
         &self,
         phrases: &[String],
@@ -691,7 +697,14 @@ pub trait MemoryStore {
         dialogs: Option<&[String]>,
         limit: usize,
         offset: usize,
-    ) -> Result<(usize, Vec<Memory>)>;
+    ) -> Result<(usize, Vec<Memory>)> {
+        match dialogs {
+            None => self.keyword_page(phrases, filter, limit, offset),
+            Some(_) => Err(StoreError::Invalid(
+                "this store cannot page dialogs from the dialog store's index".into(),
+            )),
+        }
+    }
 
     /// Memories awaiting extraction, newest first (ties by id, descending):
     /// how many there are, and the first `limit` with the first 500

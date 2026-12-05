@@ -1663,6 +1663,16 @@ impl MemoryStore for EngineTables {
         quarantined_ids(self)
     }
 
+    fn keyword_page(
+        &self,
+        phrases: &[String],
+        filter: &PageFilter,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Memory>)> {
+        self.keyword_page_with(phrases, filter, None, limit, offset)
+    }
+
     fn keyword_page_with(
         &self,
         phrases: &[String],
