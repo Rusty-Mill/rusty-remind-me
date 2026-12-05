@@ -393,27 +393,24 @@ pub fn export_memories(
     deliver(input, payload, result)
 }
 
-/// A template export (card #1565, pack D22): only `decisions` exists.
+/// A template export (card #1565, pack D22; D205 (4)): `decisions`,
+/// `questions` or `decisions_jsonl`.
 fn export_template(
     store: &Store<'_>,
     input: &ExportInput,
     template: &str,
 ) -> std::result::Result<ExportResult, ExportError> {
     let invalid = |why: String| ExportError::Db(crate::db::StoreError::Invalid(why));
-    if template != crate::decisions_log::TEMPLATE {
-        return Err(invalid(format!(
-            "unknown template {template:?}; only {:?} exists",
-            crate::decisions_log::TEMPLATE
-        )));
-    }
+    let kind = crate::decisions_log::Template::parse(template).map_err(invalid)?;
     let project = input
         .project
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .ok_or_else(|| invalid("template export needs a project".to_string()))?;
-    let log = crate::decisions_log::export(
+    let log = crate::decisions_log::export_template(
         store,
+        kind,
         &crate::decisions_log::DecisionsQuery {
             project: project.to_string(),
             include_superseded: input.include_deleted,
