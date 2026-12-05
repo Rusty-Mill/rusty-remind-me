@@ -117,9 +117,10 @@ Shape, in D168's pattern:
   after a crash or a refusal skips stubbed rows (dry run again, new digest, as D168 (5)). At the
   end it verifies that every planned row is a stub and its store row's blob hashes to its
   `body_hash` (D225).
-- `dialogs restore-bodies [--ids FILE]` (built and tested in the same PR): writes each stub's body
-  back from the store, checked by canonical hash. This is the rollback; restoring the engine backup
-  is the last resort, because it loses every memory written after the strip.
+- `dialogs restore-bodies [--apply]` (built and tested in the same PR; dry run by default, and it
+  restores every stub, so `--ids FILE` is not built): writes each stub's body back from the store,
+  checked by canonical hash. This is the rollback; restoring the engine backup is the last resort,
+  because it loses every memory written after the strip.
 
 S2 requires S1 in `primary` and a soak: a week of clean daily `dialogs check --full` (every blob
 re-hashed; the quick on-open check only looks at existence and size), and one more clean `--full`
@@ -153,7 +154,8 @@ Built as stacked PRs #478 (1), #479 (2), #480 (search, part of 3), #481 (capture
 after-switch capture check, rest of 3 and 4). Not yet built: the D133 rebuild-check source in
 `primary`, a follow-up before cutover.
 
-S2 is one more PR (strip, restore-bodies, round-trip test on a fixture vault) (Q61 answered, D219).
+S2 is built as S2a (reads through the store, stub-aware checks, #485) and S2b (strip, restore-bodies,
+the startup refusal, stub captures) (Q61 answered, D219, D231).
 
 ## Decisions this rests on
 

@@ -39,6 +39,26 @@ pub fn is_stub(memory: &Memory) -> bool {
     memory.metadata.get(STUB_KEY).and_then(|v| v.as_bool()) == Some(true)
 }
 
+/// Refuse a dialog-body write ([`crate::db::memories::MemoryStore::set_dialog_body`])
+/// to a row that is not a store dialog: checked by a backend inside the write
+/// on the row's stored `category` and `metadata` text.
+pub fn refuse_unless_store_dialog(id: &str, category: &str, metadata: &str) -> Result<()> {
+    let summary = serde_json::from_str::<serde_json::Value>(metadata)
+        .ok()
+        .and_then(|m| {
+            m.get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| t == "summary")
+        })
+        .unwrap_or(false);
+    if category == DIALOG_CATEGORY && !summary {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "memory {id} is not a dialog whose text the dialog store keeps; its body is not set here"
+    )))
+}
+
 /// Refuse an edit, supersede, merge or delete of a dialog row.
 pub fn refuse_dialog_edit(memory: &Memory) -> Result<()> {
     refuse_category(&memory.id, &memory.category)

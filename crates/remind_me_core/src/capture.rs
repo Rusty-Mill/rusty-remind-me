@@ -136,6 +136,12 @@ fn insert_half(
     // fails the capture before any row is written (D76, D211).
     if !extract {
         crate::dialog_shadow::append_first(store, &new_dialog(id, capture_id, &row))?;
+        // After a strip, the store holds the text and `memories` a stub
+        // (D231), so no text grows back there.
+        if crate::dialog_strip::stubs_new_rows(store) {
+            row.content = String::new();
+            crate::dialog_strip::mark_stub(&mut row.metadata, now_iso);
+        }
     }
     let session = WriteContext {
         project: row.project.clone(),
