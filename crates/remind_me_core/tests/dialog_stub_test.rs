@@ -195,3 +195,48 @@ fn a_stub_the_store_lacks_is_a_backfill_finding_and_never_appended() {
     assert!(report.findings() > 0);
     done(&dir);
 }
+
+#[test]
+fn the_cli_get_and_the_wiki_batch_show_the_store_text() {
+    use remind_me_core::daemon::ops::{execute, Op};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("cli_wiki");
+    stub(&db, &dir, true);
+    let store = db.store();
+
+    let got: Option<remind_me_core::models::Memory> = execute(
+        &store,
+        &Op::Get {
+            id: "mem_stub".into(),
+        },
+    )
+    .into_result()
+    .unwrap();
+    assert_eq!(got.unwrap().content, BODY);
+
+    let wiki = remind_me_core::wiki_fs::Wiki::new(dir.join("wiki"));
+    let batch = wiki.pending_batch(&store, 10).unwrap().unwrap();
+    let source = batch.sources.iter().find(|s| s.id == "mem_stub").unwrap();
+    assert_eq!(source.content, BODY);
+    done(&dir);
+}
+
+#[test]
+fn a_stub_the_store_lacks_is_an_error_for_the_decompose_and_wiki_readers() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("absent");
+    stub(&db, &dir, false);
+    let store = db.store();
+
+    let batch = remind_me_core::capture::undecomposed_batch(
+        &store,
+        &DecomposeBatchInput {
+            batch_size: 10,
+            idle_minutes: 0,
+        },
+    );
+    assert!(batch.is_err(), "{batch:?}");
+    let wiki = remind_me_core::wiki_fs::Wiki::new(dir.join("wiki"));
+    assert!(wiki.pending_batch(&store, 10).is_err());
+    done(&dir);
+}

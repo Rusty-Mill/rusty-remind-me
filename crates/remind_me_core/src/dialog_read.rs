@@ -75,31 +75,45 @@ pub fn bodies_from_store<'a>(
 }
 
 /// The dialog store's text for row `id` in primary mode, for a reader that
-/// holds no [`Memory`]: `None` in another mode, with no store, or when the
-/// store does not hold `id` (a summary half filed as a dialog keeps its text
-/// in `memories`).
+/// holds no [`Memory`]: `None` in another mode, or for a row that is not a
+/// store dialog (a summary half filed as a dialog keeps its text in
+/// `memories`).
 ///
 /// # Errors
 ///
-/// The store's error, or [`StoreError::Engine`] when the blob is missing or
-/// does not match.
+/// The store's error; [`StoreError::Invalid`] when `id` is a store dialog
+/// (stub or not) that the dialog store, or its file, does not hold; or
+/// [`StoreError::Engine`] when the blob is missing or does not match.
 pub fn text_by_id(store: &Store<'_>, id: &str) -> Result<Option<String>> {
     if crate::dialog_shadow::mode() != Mode::Primary {
         return Ok(None);
     }
-    let Some(dir) = store.path().and_then(dir_beside) else {
-        return Ok(None);
+    let file = store
+        .path()
+        .and_then(dir_beside)
+        .map(|dir| (dir.join(DIALOGS_FILE), dir))
+        .filter(|(file, _)| file.is_file());
+    let Some((file, dir)) = file else {
+        return absent(store, id);
     };
-    let file = dir.join(DIALOGS_FILE);
-    if !file.is_file() {
-        return Ok(None);
-    }
     let log = DialogLog::new(
         SqliteDialogs::open_read_only(&file)?,
         BlobStore::new(dir.join("blobs")),
     );
     match log.store().get(id)? {
         Some(record) => log.body(&record).map(Some),
-        None => Ok(None),
+        None => absent(store, id),
     }
+}
+
+/// `None` for a row the dialog store need not hold; an error for a store
+/// dialog it lacks, so a reader never takes a stub's empty text as its body.
+fn absent(store: &Store<'_>, id: &str) -> Result<Option<String>> {
+    let row = crate::db::queries::get_memory_by_id(store, id)?;
+    if row.is_some_and(|memory| crate::dialog::is_store_dialog(&memory)) {
+        return Err(StoreError::Invalid(format!(
+            "dialog {id} is not in the dialog store"
+        )));
+    }
+    Ok(None)
 }
