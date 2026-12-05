@@ -10,6 +10,20 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - `tests/dialog_parity_test.rs`: both paths agree on a shadow vault; a dialog whose `memories` text and store text differ fails and names its queries; no queries or a bad limit is refused; a missing index, or an unbuilt index file (left as it was), is an error; a run where every query is empty is a finding. CLI: flag parsing and the query file format.
 
+## 2026-12-05 — Explore graph reads: topic members and the focus-node graph (Mill Board #1315, D223)
+
+### Added
+- `GET /api/topics/members`: one page of a topic's memories, newest first, optionally with its subtopics (`below=true`). `limit` at most 200; filters `project`, `category`, `source`, `since`, `until`.
+- `GET /api/graph`: the capped neighbourhood of one focus node for the dashboard's Explore view. Root: the top-level topics with subtree counts (depth 2 adds subtopics). Topic: its subtopics, then its own members. Entity: related entities within `depth` hops, then the memories linked to it. Memory: its topics and entities (depth 2 adds their relations). `depth` 1-2 and `cap` 1-500 nodes are clamped; `truncated` says when the cap cut the answer, and an edge is returned only when both its ends are. Node counts leave out hidden memories but not the caller's filters; a relation ending at a topic shows the topic node and is not walked through.
+- Both are read-only and additive (Nano's #764 API approval, D223): no MCP tool, schema or existing-route change. Deleted, superseded, sensitive and quarantined memories and the topic tree's own claims never appear. The logic lives in `remind_me_core::graph_view`; `topic_curate::level` now shares its rollup with it.
+
+### Not in this change
+- The Explore view itself (#1315 parts 2 and 3): it builds on the plain-JS dashboard from #1685, #1686 and #1688.
+
+### Tests
+- `graph_view` unit tests: paging, filters, hidden memories (in lists and in node counts), limit and cap clamps, a relation walk cut by the cap, relations ending at a topic, depth clamp, empty store, unknown and malformed focus, each focus kind's nodes and edges.
+- `tests/graph_test.rs`: the HTTP contract (defaults, caps, filters, 400 and 404).
+
 ## 2026-12-05 — Rebuild check reads the dialog store in primary mode (Mill Board #1655, D133, D224, D227)
 
 ### Changed
