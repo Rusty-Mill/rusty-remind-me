@@ -277,7 +277,9 @@ pub fn apply(db: &Database, approved: &str) -> std::result::Result<Applied, Appl
         .map_err(|e| StoreError::Engine(format!("pre-strip backup: {e}")))?
         .path;
     let dir = store_dir(&store)?;
-    set_marker(&dir)?;
+    // Under the write gate, so no capture sees the marker (and writes a
+    // stub) before its publication is durable ([`insert_dialog_row`]).
+    store.transaction(|_| set_marker(&dir))?;
     let stamp = chrono::Utc::now().to_rfc3339();
     let mut applied = Applied {
         backup,
