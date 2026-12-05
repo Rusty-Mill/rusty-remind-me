@@ -2,6 +2,28 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — The dashboard is plain JavaScript served from the binary: no CDN, works offline (Mill Board #1685, #764, D220, D221, ADR-0042)
+
+### Changed
+- `GET /` no longer loads React, ReactDOM or Babel from unpkg.com, or compiles JSX in the browser. The page is plain JavaScript and CSS embedded in the binary: `logic.js`, `dom.js`, `api.js`, `stores.js`, `views.js`, `forms.js` and `app.js`, in that order (`DASHBOARD_SOURCES`). It asks no other host for anything and works offline. The page is about 95 KB; first contentful paint was about 50 ms on localhost.
+- Mill Board's tokens and fonts (D220, D221). Light and dark follow the OS, and `data-theme` on `<html>` overrides it. Every text colour passes WCAG AA in both themes; the old muted text was 2.7:1. Light-mode cyan is `#066e9b`, because Mill Board's `#0a7fb3` is 4.47:1 as text on white.
+- The API key is asked for in an in-page form instead of `window.prompt`. Requests that get a 401 while it is open wait for it, then retry once.
+- Wiki search snippets render as text with bold matches, no longer as HTML.
+- Every screen (Browse, Stats, Wiki, Entities, Projects, Reminders, Searches, Dialogs) and every form keeps its behaviour. No route, query parameter or schema changed.
+
+### Added
+- `GET /ui/fonts/{file}`: Hanken Grotesk and Barlow Condensed woff2 (SIL OFL 1.1, licence texts beside them), with no key and a one-year `Cache-Control`. A new `Body::Bytes` serves bytes that are compiled in.
+- ADR-0042, which supersedes ADR-0008's vendored-JSX and CDN part and keeps its CORS part.
+
+### Tests
+- `dashboard_test.rs`:
+  - the page asks no other host for anything;
+  - every font the CSS names is served as woff2 and is cacheable;
+  - the scripts are served in dependency order, with the boot in the last block;
+  - the endpoint checks are kept.
+- `tests/dashboard_js/logic.test.js`: 17 Node tests for the pure logic. A new CI job runs them and `required-gate` needs it.
+- `tests/dashboard_js/smoke.playwright.js` is run by hand (it needs Playwright and a running server). It opens every screen and form in light and dark mode, checks AA contrast on all visible text, checks that 390 px does not scroll sideways, checks that focus is kept while typing, and runs the key form. It passed on this branch.
+
 ## 2026-12-05 — The S2 strip and its rollback: `dialogs strip` and `dialogs restore-bodies` (Mill Board #1655, S2b, D219, D225, D229, D231)
 
 ### Added

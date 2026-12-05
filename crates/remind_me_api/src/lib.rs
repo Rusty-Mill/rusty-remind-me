@@ -38,10 +38,10 @@
 //! preflight, so requiring it closes a CSRF hole independent of whether auth
 //! is configured.
 //!
-//! **`GET /` serves the dashboard** (`#78`): the reference's own
-//! `dashboard/App.jsx`, vendored verbatim — a client-side React component
-//! that only ever calls `window.location.origin + "/api"`, so it needed no
-//! adaptation to run against this crate's own `/api/*` routes. CORS
+//! **`GET /` serves the dashboard** (`#78`, ADR-0042): one page of plain
+//! JavaScript and CSS embedded in the binary, with its fonts under
+//! `/ui/fonts/`, so it works offline and asks no other host for anything. It
+//! only ever calls `window.location.origin + "/api"`. CORS
 //! ([`http::cors_allowed_origin`]) matches the reference's `CORSMiddleware`
 //! exactly (`allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?"`,
 //! every method and header allowed), confirmed from source rather than

@@ -1,0 +1,160 @@
+// Browser smoke test for the dashboard: every screen and form opens without an
+// error, nothing is fetched from another host, first paint is quick, text
+// clears WCAG AA contrast in light and dark, and 390 px does not scroll
+// sideways.
+//
+// Needs a running server with an API key and Playwright with Chromium:
+//   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
+//   BASE=http://127.0.0.1:8123 KEY=k node crates/remind_me_api/tests/dashboard_js/smoke.playwright.js
+// SHOTS=dir also saves a screenshot of each screen per theme (2x).
+"use strict";
+const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
+
+const BASE = process.env.BASE || "http://127.0.0.1:8123";
+const KEY = process.env.KEY || "";
+const SHOTS = process.env.SHOTS || "";
+const VIEWS = ["Browse", "Stats", "Wiki", "Entities", "Projects", "Reminders", "Searches", "Dialogs"];
+const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
+
+/** Every element with its own text whose contrast against the colour behind
+ * it is under 4.5:1 (3:1 for large text). Runs in the page. */
+function lowContrast() {
+  const rgba = c => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+  const lum = ({ r, g, b }) => {
+    const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const background = el => {
+    const layers = [];
+    for (let n = el; n; n = n.parentElement) {
+      const c = rgba(getComputedStyle(n).backgroundColor);
+      if (c.a > 0) layers.push(c);
+      if (c.a >= 1) break;
+    }
+    return layers.reverse().reduce((acc, c) => over(c, acc), { r: 255, g: 255, b: 255, a: 1 });
+  };
+  const bad = [];
+  for (const el of document.querySelectorAll("body *")) {
+    const own = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+    if (!own || !el.getClientRects().length) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === "hidden" || Number(st.opacity) === 0) continue;
+    let alpha = 1;
+    for (let n = el; n; n = n.parentElement) alpha *= Number(getComputedStyle(n).opacity);
+    const bg = background(el);
+    const fg = over({ ...rgba(st.color), a: rgba(st.color).a * alpha }, bg);
+    const [l1, l2] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+    const ratio = (l1 + 0.05) / (l2 + 0.05);
+    const large = parseFloat(st.fontSize) >= 24 || (parseFloat(st.fontSize) >= 18.66 && Number(st.fontWeight) >= 700);
+    const disabled = el.closest("button:disabled,input:disabled");
+    if (!disabled && ratio < (large ? 3 : 4.5)) bad.push(`${ratio.toFixed(2)} ${el.tagName.toLowerCase()}.${el.className} "${el.textContent.trim().slice(0, 40)}"`);
+  }
+  return bad;
+}
+
+async function open(page, name) {
+  const tabs = page.getByRole("navigation", { name: "Views" });
+  await tabs.getByRole("button", { name: new RegExp("^" + name) }).click();
+  await tabs.locator("[aria-current=page]", { hasText: name }).waitFor();
+  await page.waitForLoadState("networkidle");
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  const failures = [];
+  const foreign = [];
+
+  // 1. No key stored: the in-page key form asks for one, and the data loads after.
+  {
+    const page = await browser.newPage();
+    page.on("request", r => { if (!r.url().startsWith(BASE)) foreign.push(r.url()); });
+    await page.goto(BASE + "/");
+    const form = page.getByRole("dialog", { name: /needs an API key/ });
+    await form.waitFor();
+    await form.getByLabel("API key").fill(KEY);
+    await form.getByRole("button", { name: "Use this key" }).click();
+    await form.waitFor({ state: "detached", timeout: 2000 });
+    await page.waitForLoadState("networkidle");
+    assert.match(await page.locator(".brand small").innerText(), /\d+ memories/);
+    const fcp = await page.evaluate(() => (performance.getEntriesByName("first-contentful-paint")[0] || {}).startTime);
+    console.log("first contentful paint", Math.round(fcp), "ms");
+    if (!(fcp < 300)) failures.push("first content took " + fcp + " ms");
+    await page.close();
+  }
+
+  // 2. Every screen and form, in both themes, at 1440 px.
+  for (const theme of ["light", "dark"]) {
+    // The OS scheme picks the theme; data-theme on <html> must override it.
+    const os = theme === "light" ? "dark" : "light";
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: os, deviceScaleFactor: SHOTS ? 2 : 1 });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+    page.on("request", r => { if (!r.url().startsWith(BASE)) foreign.push(r.url()); });
+    await page.goto(BASE + "/", { waitUntil: "networkidle" });
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.equal(ground, theme === "light" ? "rgb(244, 245, 247)" : "rgb(17, 19, 22)", "data-theme overrides the OS scheme");
+    for (const v of VIEWS) {
+      await open(page, v);
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} ${v} contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-${v.toLowerCase()}.png`, fullPage: true });
+    }
+    await open(page, "Browse");
+    for (const [button, title] of MODALS) {
+      await page.locator("header.top").getByRole("button", { name: button }).click();
+      const dialog = page.getByRole("dialog", { name: title });
+      await dialog.waitFor();
+      await page.waitForLoadState("networkidle");
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} ${title} contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-modal-${button.toLowerCase()}.png` });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached", timeout: 2000 });
+    }
+    // A wiki page with links, the compile dialog and a memory's reminder form.
+    await open(page, "Wiki");
+    const firstPage = page.locator("aside .sidebtn").first();
+    if (await firstPage.count()) { await firstPage.click(); await page.locator("article.panel").waitFor(); }
+    await page.locator(".mem, .empty, article").first().waitFor();
+    await open(page, "Browse");
+    const clock = page.getByRole("button", { name: "Set reminder" }).first();
+    if (await clock.count()) {
+      await clock.click();
+      await page.getByRole("dialog", { name: "Set reminder" }).waitFor();
+      await page.getByRole("button", { name: "Cancel" }).click();
+    }
+    // Typing in the search box keeps focus through the re-render.
+    await page.getByLabel("Search memories").fill("SQLite");
+    await page.waitForTimeout(400);
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "search", "the search box keeps focus");
+    if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 3. 390 px: nothing scrolls sideways on any screen.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    await page.goto(BASE + "/", { waitUntil: "networkidle" });
+    for (const v of VIEWS) {
+      await open(page, v);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+      if (wide > 390) failures.push(`390px ${v} is ${wide}px wide`);
+      if (SHOTS && v === "Browse") await page.screenshot({ path: `${SHOTS}/mobile-browse.png` });
+    }
+    await ctx.close();
+  }
+
+  await browser.close();
+  if (foreign.length) failures.push("requests to other hosts: " + [...new Set(foreign)].join(", "));
+  if (failures.length) { console.error("FAIL\n" + failures.join("\n")); process.exit(1); }
+  console.log("ok: " + VIEWS.length + " screens, " + MODALS.length + " forms, light and dark, 390 px");
+})().catch(e => { console.error(e); process.exit(1); });

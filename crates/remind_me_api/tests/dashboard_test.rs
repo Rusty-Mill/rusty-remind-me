@@ -9,42 +9,90 @@ use common::{
 };
 
 #[test]
-fn the_dashboard_route_serves_html_embedding_the_vendored_jsx() {
+fn the_dashboard_route_serves_a_self_contained_page() {
     let (server, root) = server("dashboard");
     let response = get(&server, "/");
     assert_eq!(response.status, 200);
     assert!(response.content_type.starts_with("text/html"));
-    assert!(response.body.contains("<div id=\"root\"></div>"));
-    assert!(
-        response.body.contains("text/babel"),
-        "the JSX must be embedded in a Babel script block"
+    assert!(response.body.contains("<div id=\"app\"></div>"));
+    assert!(response.body.contains("<div id=\"modal\"></div>"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The page works offline (ADR-0042, D221): no script, stylesheet, font or
+/// import from any other origin, and no in-browser compile step.
+#[test]
+fn the_dashboard_page_asks_no_other_host_for_anything() {
+    let (server, root) = server("dashboard-offline");
+    let page = get(&server, "/").body;
+    for banned in [
+        "src=\"http",
+        "href=\"http",
+        "url(http",
+        "url('http",
+        "url(\"http",
+        "@import",
+        "unpkg",
+        "text/babel",
+        "React",
+    ] {
+        assert!(!page.contains(banned), "the page still holds {banned:?}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Every font the page's CSS asks for is one the binary serves, as woff2,
+/// cacheable, without a key; anything else under the path is a 404.
+#[test]
+fn the_dashboard_fonts_are_served_from_the_binary() {
+    let (server, root) = server("dashboard-fonts");
+    let server = server.with_api_key(Some("s3cret".to_string()));
+    let page = get(&server, "/").body;
+    let fonts: Vec<&str> = page
+        .split("url(/ui/fonts/")
+        .skip(1)
+        .map(|rest| rest.split(')').next().unwrap())
+        .collect();
+    assert_eq!(
+        fonts,
+        ["hanken-grotesk.woff2", "barlow-condensed-700.woff2"]
     );
+    for font in fonts {
+        let response = get(&server, &format!("/ui/fonts/{font}"));
+        assert_eq!(response.status, 200, "{font}");
+        assert_eq!(response.content_type, "font/woff2");
+        assert!(
+            response.raw_body.starts_with(b"wOF2"),
+            "{font} is not woff2"
+        );
+        assert!(response
+            .header("cache-control")
+            .is_some_and(|v| v.contains("max-age")));
+    }
+    assert_eq!(get(&server, "/ui/fonts/missing.woff2").status, 404);
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// The dashboard's source files are all served, in dependency order.
 ///
-/// There is no bundler here: each file is its own `<script type="text/babel">`
-/// block, and those share one global scope and run in document order. A file
-/// may reference anything declared above it and nothing below it, so the order
-/// of `DASHBOARD_SOURCES` is load-bearing in a way nothing else checks —
-/// reordering it would leave every test green and the page blank, because the
-/// failure is a `ReferenceError` in a browser this suite never opens.
+/// There is no bundler: each file is its own `<script>` block, and those
+/// share one global scope and run in document order. Reordering them would
+/// leave every Rust test green and the page blank, because the failure is a
+/// `ReferenceError` in a browser this suite never opens.
 #[test]
 fn the_dashboard_sources_are_served_in_dependency_order() {
     let (server, root) = server("dashboard-source-order");
     let page = get(&server, "/").body;
 
-    // Theme first (everything styles against it), shell last (it references
-    // every hook, component and form declared before it).
+    // Pure logic first, the shell (which boots the page) last.
     let expected = [
-        "theme.jsx",
-        "api.jsx",
-        "stores.jsx",
-        "icons.jsx",
-        "components.jsx",
-        "forms.jsx",
-        "app.jsx",
+        "logic.js",
+        "dom.js",
+        "api.js",
+        "stores.js",
+        "views.js",
+        "forms.js",
+        "app.js",
     ];
 
     let mut previous = 0;
@@ -56,20 +104,20 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         assert!(
             at > previous,
             "{name} is served out of dependency order — a file can only \
-             reference what loaded before it"
+             use at load time what loaded before it"
         );
         previous = at;
     }
 
-    // The render call is what turns the definitions above into a page, so it
-    // has to be in the last block rather than merely present somewhere.
-    let render_at = page
-        .find("ReactDOM.createRoot")
-        .expect("the dashboard still mounts itself");
-    let shell_at = page.find("data-file=\"app.jsx\"").expect("the shell block");
+    // The boot is what turns the definitions into a page, so it has to be in
+    // the last block rather than merely present somewhere.
+    let boot_at = page
+        .find("\nrender();\nloadVersion();")
+        .expect("the dashboard still boots itself");
+    let shell_at = page.find("data-file=\"app.js\"").expect("the shell block");
     assert!(
-        render_at > shell_at,
-        "the mount call must live in the last block, after every definition"
+        boot_at > shell_at,
+        "the boot must live in the last block, after every definition"
     );
 
     std::fs::remove_dir_all(&root).unwrap();
@@ -187,12 +235,13 @@ fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
     // brief, and a mark the server declines is reported as such rather than
     // as "nothing pending" (card #761).
     for literal in [
-        "addEventListener(\"focus\"",
+        "window.addEventListener(\"focus\"",
+        "S.modal.kind === \"compile\") compileRun(S.modal, false)",
         "\"Refresh\"",
-        "outcome.watermark",
+        "watermarkTime(o.watermark)",
         "already integrated elsewhere",
         // The page list and pending count follow the store the same way.
-        "window.addEventListener(\"focus\", refresh)",
+        "loadWiki();\n  if (S.modal",
     ] {
         assert!(page.contains(literal), "the compile dialog lost {literal}");
     }

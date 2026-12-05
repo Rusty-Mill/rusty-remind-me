@@ -1,0 +1,124 @@
+// Unit tests for the dashboard's pure logic (src/dashboard/logic.js).
+// Run: node --test crates/remind_me_api/tests/dashboard_js/logic.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const L = require("../../src/dashboard/logic.js");
+
+test("isPast: past, future and garbage", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  assert.equal(L.isPast("2026-12-05T11:59:59Z", now), true);
+  assert.equal(L.isPast("2026-12-05T12:00:00Z", now), true);
+  assert.equal(L.isPast("2026-12-05T12:00:01Z", now), false);
+  assert.equal(L.isPast("not a time", now), false);
+});
+
+test("toLocalInputValue round-trips through the local zone", () => {
+  const iso = new Date(2026, 11, 5, 9, 7).toISOString();
+  assert.equal(L.toLocalInputValue(iso), "2026-12-05T09:07");
+  assert.equal(L.toLocalInputValue(""), "");
+  assert.equal(L.toLocalInputValue("nope"), "");
+});
+
+test("localMidnight: From is its own midnight, To is the next one", () => {
+  assert.equal(L.localMidnight("2026-12-05"), new Date(2026, 11, 5).toISOString());
+  assert.equal(L.localMidnight("2026-12-31", 1), new Date(2027, 0, 1).toISOString());
+});
+
+test("slugifyTitle matches core's rule", () => {
+  assert.equal(L.slugifyTitle("  VLAN Setup: Part 2! "), "vlan-setup-part-2");
+  assert.equal(L.slugifyTitle("!!!"), "untitled");
+  assert.equal(L.slugifyTitle(null), "untitled");
+});
+
+test("parseWikiLine: headings, blanks, links with and without labels", () => {
+  assert.deepEqual(L.parseWikiLine("## Two"), { kind: "heading", level: 2, text: "Two" });
+  assert.deepEqual(L.parseWikiLine("#### four is text"), { kind: "text", parts: [{ text: "#### four is text" }] });
+  assert.deepEqual(L.parseWikiLine(""), { kind: "blank" });
+  assert.deepEqual(L.parseWikiLine("See [[VLAN Setup]] and [[Home Lab|the lab]]."), {
+    kind: "text",
+    parts: [
+      { text: "See " }, { link: "vlan-setup", text: "VLAN Setup" },
+      { text: " and " }, { link: "home-lab", text: "the lab" }, { text: "." },
+    ],
+  });
+});
+
+test("snippetParts bolds [matches] and never yields markup", () => {
+  assert.deepEqual(L.snippetParts("a [b] <i>c</i>"), [
+    { text: "a ", bold: false }, { text: "b", bold: true }, { text: " <i>c</i>", bold: false },
+  ]);
+});
+
+test("watermarkTime reads both watermark shapes", () => {
+  assert.equal(L.watermarkTime('["2026-11-06T12:30:00.123Z","mem_1"]'), "2026-11-06T12:30:00");
+  assert.equal(L.watermarkTime("2026-11-06T12:30:00+00:00"), "2026-11-06T12:30:00");
+  assert.equal(L.watermarkTime(null), "");
+});
+
+test("proposalClaims lists bundled stage and status after the anchor", () => {
+  assert.deepEqual(L.proposalClaims({ predicate: "path", value: "/x" }), [["path", "/x"]]);
+  assert.deepEqual(L.proposalClaims({ predicate: "path", value: "/x", with_stage: "built", with_status: "active" }),
+    [["path", "/x"], ["stage", "built"], ["status", "active"]]);
+});
+
+test("elapsed counts to now while open, never negative", () => {
+  assert.equal(L.elapsed(0, 187000), "3m 07s");
+  assert.equal(L.elapsed(1000, null, 61000), "1m 00s");
+  assert.equal(L.elapsed(5000, 1000), "0m 00s");
+});
+
+test("isRunStatus: a failed request is not a status, a failed run is", () => {
+  assert.equal(L.isRunStatus({ running: false, error: "boom" }), true);
+  assert.equal(L.isRunStatus({ error: "Unauthorized" }), false);
+  assert.equal(L.isRunStatus(null), false);
+});
+
+test("addTag normalises and refuses duplicates and blanks", () => {
+  assert.deepEqual(L.addTag(["a"], " B,"), ["a", "b"]);
+  assert.deepEqual(L.addTag(["a"], "A"), ["a"]);
+  assert.deepEqual(L.addTag(["a"], "  "), ["a"]);
+});
+
+test("filterEntities matches names and aliases", () => {
+  const list = [{ name: "Nano", aliases: ["baileyrd"] }, { name: "rusty_tick" }];
+  assert.deepEqual(L.filterEntities(list, "BAILEY"), [list[0]]);
+  assert.deepEqual(L.filterEntities(list, "tick"), [list[1]]);
+  assert.equal(L.filterEntities(list, "  ").length, 2);
+});
+
+test("topTags sorts by count and caps", () => {
+  assert.deepEqual(L.topTags({ a: 1, b: 3, c: 2 }, 2), [["b", 3], ["c", 2]]);
+  assert.deepEqual(L.topTags(undefined, 5), []);
+});
+
+test("memoryQuery sends only what is set", () => {
+  assert.equal(L.memoryQuery({}), "limit=200");
+  assert.equal(L.memoryQuery({ q: "x y", category: "fact", tags: ["a", "b"] }), "q=x+y&category=fact&tags=a%2Cb&limit=200");
+  assert.equal(L.memoryQuery({ q: "   " }), "limit=200");
+});
+
+test("import, compile and distill summaries", () => {
+  assert.equal(L.importSummary({ status: "ok", memories_created: 3, file: "a.json" }), "✓ Imported 3 memories from a.json");
+  assert.equal(L.importSummary({ status: "skipped", reason: "empty" }), "Skipped: empty");
+  assert.match(L.importSummary({ files_processed: 2, total_memories_created: 5, skipped: 1 }), /Processed 2 files: 5 memories created, 1 skipped/);
+  const st = { started_ms: 0, finished_ms: 61000 };
+  assert.equal(L.compileSummary({ batches: 1, sources_integrated: 2, pages_written: ["a", "a", "b"], pending: 4 }, st),
+    "✓ Compiled 1 batch, 2 sources into a, b in 1m 01s. 4 still pending.");
+  assert.match(L.compileSummary({ stopped: "lossy rewrite", batches: 2, sources_integrated: 1, pages_written: [], pending: 9 }, st), /^Stopped: lossy rewrite\. Compiled 2 batches/);
+  assert.equal(L.distillSummary({ dry_run: true, distilled: [{ title: "T" }], failed: [], pending: 3 }, st), "Preview: would distil 1 page of 3 pending: T.");
+  assert.equal(L.distillSummary({ distilled: [{ memories: [1, 2] }], failed: [{ reason: "timeout" }], pending: 2 }, st),
+    "Distilled 1 page into 2 memories in 1m 01s. 1 page failed and stay pending: timeout. 1 still pending.");
+});
+
+test("trendPoints scales into the box with zero at the bottom", () => {
+  assert.deepEqual(L.trendPoints([0, 10], 300, 100), [[0, 100], [300, 0]]);
+  assert.deepEqual(L.trendPoints([5], 300, 100), [[150, 0]]);
+});
+
+test("truncate and plural", () => {
+  assert.equal(L.truncate("abcdef", 3), "abc…");
+  assert.equal(L.truncate("abc", 3), "abc");
+  assert.equal(L.plural(1, "memory", "memories"), "1 memory");
+  assert.equal(L.plural(2, "page"), "2 pages");
+});

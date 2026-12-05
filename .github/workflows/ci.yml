@@ -160,6 +160,16 @@ jobs:
       - name: python3 -m unittest
         run: python3 -m unittest discover -s plugins/cloud-capture/tests -v
 
+  dashboard-js:
+    # The dashboard's pure logic (crates/remind_me_api/src/dashboard/logic.js),
+    # under the runner's own Node; no packages are installed (ADR-0042).
+    name: dashboard logic tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: node --test
+        run: node --test crates/remind_me_api/tests/dashboard_js/logic.test.js
+
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.
   windows:
@@ -199,7 +209,7 @@ jobs:
     # The one check branch protection requires. A failed or cancelled job fails it.
     name: required-gate
     if: always()
-    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, windows]
+    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, dashboard-js, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job failed or was cancelled

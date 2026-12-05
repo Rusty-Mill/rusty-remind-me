@@ -15,6 +15,7 @@
 //! only move the queue out of the kernel's accept backlog and into unbounded
 //! threads inside this process.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 
@@ -295,6 +296,13 @@ pub enum Body {
         content_type: &'static str,
         payload: String,
     },
+    /// Bytes compiled into the binary, such as the dashboard's fonts:
+    /// served as-is and cacheable for a year, since they change only with
+    /// the binary itself.
+    Bytes {
+        content_type: &'static str,
+        payload: &'static [u8],
+    },
 }
 
 pub fn write_response<W: Write>(stream: &mut W, status: u16, body: Body) -> io::Result<()> {
@@ -312,15 +320,24 @@ pub fn write_response_cors<W: Write>(
     body: Body,
     cors_origin: Option<&str>,
 ) -> io::Result<()> {
-    let (content_type, payload) = match body {
+    let (content_type, payload, cache): (_, Cow<'static, [u8]>, _) = match body {
         Body::Json(value) => (
             "application/json",
-            serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec()),
+            Cow::Owned(serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec())),
+            "",
         ),
         Body::Raw {
             content_type,
             payload,
-        } => (content_type, payload.into_bytes()),
+        } => (content_type, Cow::Owned(payload.into_bytes()), ""),
+        Body::Bytes {
+            content_type,
+            payload,
+        } => (
+            content_type,
+            Cow::Borrowed(payload),
+            "Cache-Control: public, max-age=31536000, immutable\r\n",
+        ),
     };
     let cors_headers = match cors_origin {
         Some(origin) => format!(
@@ -335,12 +352,13 @@ pub fn write_response_cors<W: Write>(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
-         {}\
+         {}{}\
          Connection: close\r\n\r\n",
         status,
         reason_phrase(status),
         content_type,
         payload.len(),
+        cache,
         cors_headers,
     )?;
     stream.write_all(&payload)?;
