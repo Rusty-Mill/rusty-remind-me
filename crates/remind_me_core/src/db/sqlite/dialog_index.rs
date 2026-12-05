@@ -30,7 +30,9 @@ pub struct IndexHit {
 
 /// A keyword index over dialog bodies, in one SQLite file.
 pub struct SqliteDialogIndex {
-    conn: Connection,
+    /// `None` once closed because a failed transaction could not be rolled
+    /// back: every later call fails rather than act inside it.
+    conn: Option<Connection>,
     /// The shared hold on [`lock_path`] for as long as the connection lives.
     _user: File,
 }
@@ -83,6 +85,13 @@ fn quick_check(conn: &Connection) -> Result<bool> {
     }
 }
 
+/// The error for a call on a connection closed after a failed rollback.
+fn closed() -> StoreError {
+    StoreError::Engine(
+        "dialog index: connection closed after a rollback failed; open the index again".into(),
+    )
+}
+
 /// Whether `e` is SQLite's positive evidence of a damaged file.
 fn is_damage(e: &rusqlite::Error) -> bool {
     matches!(
@@ -117,7 +126,10 @@ impl SqliteDialogIndex {
             StoreError::Engine(format!("dialog index: {}: {e}", lock_path(file).display()))
         })?;
         match Self::connect(file) {
-            Ok(conn) => Ok(Opened::Sound(Self { conn, _user: user })),
+            Ok(conn) => Ok(Opened::Sound(Self {
+                conn: Some(conn),
+                _user: user,
+            })),
             Err(e) if is_damage(&e) => Ok(Opened::Damaged(sqlite_error(e))),
             Err(e) => Err(sqlite_error(e)),
         }
@@ -140,7 +152,7 @@ impl SqliteDialogIndex {
     /// [`StoreError::Engine`] if the write fails; nothing is half-written.
     pub fn add(&mut self, id: &str, body: &str) -> Result<bool> {
         // A savepoint, so an add inside [`Self::replace_all`] joins its transaction.
-        let tx = self.conn.savepoint().map_err(sqlite_error)?;
+        let tx = self.conn_mut()?.savepoint().map_err(sqlite_error)?;
         let added = tx
             .execute("INSERT OR IGNORE INTO docs (id) VALUES (?1)", [id])
             .map_err(sqlite_error)?;
@@ -164,11 +176,11 @@ impl SqliteDialogIndex {
     ///
     /// [`StoreError::Engine`] if the transaction fails, or `fill`'s error.
     pub fn replace_all<T>(&mut self, fill: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        self.conn
+        self.conn()?
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(sqlite_error)?;
         let cleared = self
-            .conn
+            .conn()?
             .execute_batch("DELETE FROM docs; INSERT INTO bodies (bodies) VALUES ('delete-all');")
             .map_err(sqlite_error);
         let filled = match cleared {
@@ -179,26 +191,55 @@ impl SqliteDialogIndex {
     }
 
     /// Commit `filled`'s transaction, or roll it back on an error. If that
-    /// fails, roll back so the connection never stays inside it, and report
-    /// both errors.
+    /// fails, roll back once more and report both errors, `filled`'s own
+    /// included.
     fn end<T>(&mut self, filled: Result<T>) -> Result<T> {
         let verb = if filled.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        let Err(e) = self.conn.execute_batch(verb) else {
+        let Err(e) = self.conn()?.execute_batch(verb) else {
             return filled;
         };
-        let still_open = !self.conn.is_autocommit() && self.conn.execute_batch("ROLLBACK").is_err();
-        let after = filled
-            .err()
-            .map(|f| format!(", after: {f}"))
-            .unwrap_or_default();
-        let stuck = if still_open {
-            "; the transaction is still open"
-        } else {
-            ""
+        let retry = self.rollback_if_open();
+        Err(self.unsettled(verb, &e, filled.err(), retry))
+    }
+
+    /// Roll back the open transaction, if there is one.
+    fn rollback_if_open(&self) -> Result<()> {
+        let conn = self.conn()?;
+        if conn.is_autocommit() {
+            return Ok(());
+        }
+        conn.execute_batch("ROLLBACK").map_err(sqlite_error)
+    }
+
+    /// The error for a transaction whose `verb` failed with `e`. If the
+    /// `retry` rollback failed too, the connection is closed (SQLite rolls an
+    /// open transaction back on close) and every later call fails: nothing
+    /// more is done inside a transaction that could not be settled.
+    fn unsettled(
+        &mut self,
+        verb: &str,
+        e: &rusqlite::Error,
+        filled: Option<StoreError>,
+        retry: Result<()>,
+    ) -> StoreError {
+        let after = filled.map(|f| format!(", after: {f}")).unwrap_or_default();
+        let closed = match retry {
+            Ok(()) => String::new(),
+            Err(r) => {
+                self.conn = None;
+                format!("; the rollback retry failed too ({r}), so the connection is closed")
+            }
         };
-        Err(StoreError::Engine(format!(
-            "dialog index: {verb} failed: {e}{after}{stuck}"
-        )))
+        StoreError::Engine(format!("dialog index: {verb} failed: {e}{after}{closed}"))
+    }
+
+    /// The connection, unless it was closed after a failed rollback.
+    fn conn(&self) -> Result<&Connection> {
+        self.conn.as_ref().ok_or_else(closed)
+    }
+
+    fn conn_mut(&mut self) -> Result<&mut Connection> {
+        self.conn.as_mut().ok_or_else(closed)
     }
 
     /// Whether SQLite's quick integrity check passes on the file. `false`
@@ -209,7 +250,7 @@ impl SqliteDialogIndex {
     /// [`StoreError::Engine`] if the check cannot run for any other reason
     /// (busy, locked, I/O): inconclusive.
     pub fn is_intact(&self) -> Result<bool> {
-        quick_check(&self.conn)
+        quick_check(self.conn()?)
     }
 
     /// Whether `file` is damaged now, by SQLite's own evidence: it does not
@@ -233,7 +274,7 @@ impl SqliteDialogIndex {
     ///
     /// [`StoreError::Engine`] if the read fails.
     pub fn contains(&self, id: &str) -> Result<bool> {
-        self.conn
+        self.conn()?
             .query_row("SELECT 1 FROM docs WHERE id = ?1", [id], |_| Ok(()))
             .optional()
             .map(|found| found.is_some())
@@ -246,7 +287,7 @@ impl SqliteDialogIndex {
     ///
     /// [`StoreError::Engine`] if the read fails.
     pub fn count(&self) -> Result<u64> {
-        self.conn
+        self.conn()?
             .query_row("SELECT count(*) FROM docs", [], |row| row.get::<_, i64>(0))
             .map(|n| n.max(0) as u64)
             .map_err(sqlite_error)
@@ -266,7 +307,7 @@ impl SqliteDialogIndex {
         }
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut statement = self
-            .conn
+            .conn()?
             .prepare(
                 "SELECT docs.id, bm25(bodies) AS rank FROM bodies \
                  JOIN docs ON docs.n = bodies.rowid \
@@ -314,6 +355,55 @@ mod tests {
             index.search("second", 10).unwrap().is_empty(),
             "first body stands"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_transaction_that_cannot_be_rolled_back_closes_the_connection() {
+        let (dir, mut index) = index();
+        index.add("mem_old", "old words").unwrap();
+        index
+            .conn()
+            .unwrap()
+            .execute_batch("BEGIN IMMEDIATE")
+            .unwrap();
+        index.add("mem_half", "half written").unwrap();
+        // Both the rollback and its retry failed.
+        let e = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            Some("rollback failed".into()),
+        );
+        let retry = Err(StoreError::Engine("sqlite: retry failed".into()));
+        let err = index.unsettled("ROLLBACK", &e, None, retry).to_string();
+        assert!(
+            err.contains("retry failed") && err.contains("closed"),
+            "{err}"
+        );
+        // Every later call fails rather than act inside the transaction.
+        assert!(index.add("mem_after", "after").is_err());
+        assert!(index.search("old", 10).is_err());
+        assert!(index.replace_all(|_| Ok(())).is_err());
+        // Closing rolled the half-written transaction back.
+        let reopened = SqliteDialogIndex::open(&dir.join(FILE)).unwrap();
+        assert!(reopened.contains("mem_old").unwrap());
+        assert!(!reopened.contains("mem_half").unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_end_whose_retry_succeeds_keeps_the_connection() {
+        let (dir, mut index) = index();
+        let e = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        );
+        let filled = Some(StoreError::Invalid("refill failed".into()));
+        let err = index.unsettled("ROLLBACK", &e, filled, Ok(())).to_string();
+        assert!(
+            err.contains("refill failed") && !err.contains("closed"),
+            "{err}"
+        );
+        assert!(index.add("mem_after", "after").unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 
