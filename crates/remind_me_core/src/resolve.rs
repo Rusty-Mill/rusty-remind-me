@@ -115,7 +115,7 @@ fn resolve(
             .as_deref()
             .and_then(|t| t.parse::<MemoryKind>().ok())
             .unwrap_or(MemoryKind::Unclassified);
-        if !kind.tracks_outcome() {
+        if !kind.allows_outcome(outcome) {
             return Err(KindError::OutcomeNotApplicable(kind.to_string()).into());
         }
         if let Some(replacement) = superseded_by {

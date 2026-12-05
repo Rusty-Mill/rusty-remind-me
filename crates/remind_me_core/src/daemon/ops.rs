@@ -70,6 +70,9 @@ pub enum Op {
     DecisionsLog {
         project: String,
         include_superseded: bool,
+        /// Which view; `decisions` for a client that names none.
+        #[serde(default)]
+        template: crate::decisions_log::Template,
     },
     Search {
         input: MemorySearchInput,
@@ -396,9 +399,11 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::DecisionsLog {
             project,
             include_superseded,
+            template,
         } => to_value(
-            crate::decisions_log::export(
+            crate::decisions_log::export_template(
                 store,
+                *template,
                 &crate::decisions_log::DecisionsQuery {
                     project: project.clone(),
                     include_superseded: *include_superseded,

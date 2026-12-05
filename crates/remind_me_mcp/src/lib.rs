@@ -2976,7 +2976,7 @@ fn handler_table(req_id: Value) -> Value {
                                 }
                             },
                             "project": { "type": "string", "maxLength": 200, "description": "The project this memory belongs to, e.g. a registered project name. Replaces the project detected from the writer's directory; blank is unset." },
-                            "metadata": { "type": "object", "description": "Free-form JSON stored with the memory; a decision requires a `rationale` string here, an action_item may hold due, owner and status. occurred_at: when the event happened, RFC 3339 or {from, to}. A decision's decision_ref \"next\" takes its project's next D-number; a D-number another decision in the project holds is refused." },
+                            "metadata": { "type": "object", "description": "Free-form JSON stored with the memory; a decision requires a `rationale` string here, an action_item may hold due, owner and status. occurred_at: when the event happened, RFC 3339 or {from, to}. A decision's decision_ref \"next\" takes the next global number (D1001 up, one sequence for every project; the project must be registered, tag stated/default/agreed and source set); only \"next\" issues a number of 1001 or above. A lower D-number another decision in the project holds is refused." },
                             "subject": { "type": "string", "description": "Subject of a subject-predicate-object fact. remind_me_add does not supersede a live triple with the same subject and predicate; name it in supersedes to do so." },
                             "predicate": { "type": "string", "description": "Predicate of the fact triple." },
                             "object": { "type": "string", "description": "Object of the fact triple." },
@@ -2993,7 +2993,7 @@ fn handler_table(req_id: Value) -> Value {
                                     "required": ["name"]
                                 }
                             },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "What kind of memory this is; a decision requires metadata.rationale, a dead_end metadata.tried and metadata.why_failed." },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "What kind of memory this is; a decision requires metadata.rationale, a dead_end metadata.tried and metadata.why_failed, a question metadata.blocking (y or n) and a project (metadata.question_ref \"next\" numbers it Q1001 up; a decision answering it lists it in metadata.answers)." },
                             "confidence": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "How far to trust this memory; scales its search ranking." },
                             "valid_from": { "type": "string", "description": "RFC 3339 time the memory starts to hold; omit for always." },
                             "valid_until": { "type": "string", "description": "RFC 3339 time it stops holding; after it the memory ranks last and is marked expired." },
@@ -3054,7 +3054,7 @@ fn handler_table(req_id: Value) -> Value {
                             "metadata": { "type": "object" },
                             "sensitive": { "type": "boolean", "description": "Set or clear the sensitive flag. Omit to leave it unchanged." },
                             "clear_superseded": { "type": "boolean", "default": false, "description": "Clear this memory's superseded_by flag, un-hiding it from search, entity, and subject/predicate lookups. Recovery path for a false-positive contradiction-supersession. Does not affect the memory that did the superseding." },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "Reclassify; a decision requires metadata.rationale (in this call or already stored)." },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "Reclassify; a decision requires metadata.rationale (in this call or already stored)." },
                             "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "How far to trust this memory; scales its search ranking." },
                             "valid_from": { "type": "string", "description": "RFC 3339 time the memory starts to hold." },
                             "valid_until": { "type": "string", "description": "RFC 3339 time it stops holding; after it the memory ranks last and is marked expired." },
@@ -3093,7 +3093,7 @@ fn handler_table(req_id: Value) -> Value {
                             "entity": { "type": "string", "description": "Only memories about this entity, by name or alias: linked to it, or naming it as subject or object. An unknown entity matches nothing." },
                             "topic": { "type": "string", "description": "Only memories in this topic or any topic below it, e.g. Systems Engineering. An unknown topic matches nothing." },
                             "repo": { "type": "string", "description": "Only memories written in this git repository (origin remote, any URL form, e.g. github.com/owner/repo)" },
-                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "unclassified"], "description": "Only memories of this type, e.g. decision: the live decisions (superseded ones stay hidden)" },
+                            "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "Only memories of this type, e.g. decision: the live decisions (superseded ones stay hidden)" },
                             "project": { "type": "string", "description": "Only memories written in this project (case-insensitive)" },
                             "project_status": { "type": "string", "enum": ["active", "dormant", "abandoned"], "description": "Only memories whose project is a registered project (remind_me_project, by name or alias) with this status" },
                             "branch": { "type": "string", "description": "Only memories written on this git branch" },
@@ -3271,7 +3271,7 @@ fn handler_table(req_id: Value) -> Value {
                             "file_path": { "type": "string", "description": "Destination file, inside the allowed export roots. Omit to return inline." },
                             "include_graph": { "type": "boolean", "default": true, "description": "Append entities, links and relations as record_type-tagged records" },
                             "include_deleted": { "type": "boolean", "default": false, "description": "Include soft-deleted and superseded memories. Off by default: exported records are read back as live content, so re-importing an export that carried them would resurrect deleted and stale memories. Set only for a genuine full-backup or audit export, not for moving memories between machines." },
-                            "template": { "type": "string", "enum": ["decisions"], "description": "Render through a template instead of exporting records. decisions: the project's decision memories as a markdown log. format, category, tags and include_graph do not apply." },
+                            "template": { "type": "string", "enum": ["decisions", "questions", "decisions_jsonl"], "description": "Render through a template instead of exporting records. decisions: the project's decision memories as a markdown log. questions: its questions as an OPEN_QUESTIONS.md list (open, answered, abandoned). decisions_jsonl: one JSON object per decision, non-live ones included with live false. format, category, tags and include_graph do not apply; include_deleted (superseded rows) only to decisions." },
                             "project": { "type": "string", "description": "Project the template covers; required with template." }
                         }
                     }
@@ -3726,7 +3726,7 @@ fn handler_table(req_id: Value) -> Value {
                 },
                 {
                     "name": "remind_me_reclassify",
-                    "description": "remind-me pipeline: apply memory_type classifications. Updates each memory's decay rate to match its new type.",
+                    "description": "remind-me pipeline: apply memory_type classifications. Updates each memory's decay rate to match its new type. A memory holding a global decision or question number (1001 up) keeps its type and is listed as refused.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

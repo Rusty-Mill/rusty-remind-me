@@ -3,7 +3,7 @@
 Status: design, 2026-12-02, card #1673. Option A adopted by Nano and recorded
 as D205 (2026-12-02); the approval covers only what D205 lists. D207 answers
 Q57; D208 records the build defaults from the EGM review. D209 answers Q58
-and D210 answers Q59. Nothing built, nothing renumbered.
+and D210 answers Q59. Built by card #1674 (ADR-0041); nothing renumbered.
 Home decided by Nano on 2026-12-02: remind-me holds the log, and Mill Board
 and every repo's DECISIONS.md are generated views of it (keeps D36).
 
