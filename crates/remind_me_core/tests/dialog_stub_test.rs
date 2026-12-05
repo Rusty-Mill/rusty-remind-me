@@ -240,3 +240,28 @@ fn a_stub_the_store_lacks_is_an_error_for_the_decompose_and_wiki_readers() {
     assert!(wiki.pending_batch(&store, 10).is_err());
     done(&dir);
 }
+
+#[test]
+fn the_explore_graph_labels_a_stub_with_its_store_text() {
+    use remind_me_core::graph_view::{focus_graph, Focus, MemberFilter};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("graph");
+    stub(&db, &dir, true);
+
+    let graph = focus_graph(
+        &db.store(),
+        &Focus::Memory("mem_stub".into()),
+        1,
+        10,
+        &MemberFilter::default(),
+    )
+    .unwrap();
+
+    let node = graph.nodes.iter().find(|n| n.id == "mem_stub").unwrap();
+    assert!(
+        node.label.starts_with("user: where is the pelican"),
+        "{}",
+        node.label
+    );
+    done(&dir);
+}

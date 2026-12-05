@@ -832,6 +832,94 @@ pub fn api_topics(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
     }
 }
 
+/// The filters the two Explore reads share: `project`, `category`, `source`,
+/// and a `since`/`until` window parsed as search parses it.
+fn member_filter(req: &Request) -> Result<core::graph_view::MemberFilter, (u16, Body)> {
+    let text = |name: &str| {
+        req.query_str(name)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let window = core::dialog_browse::window(req.query_str("since"), req.query_str("until"))
+        .map_err(|why| err(400, why))?;
+    Ok(core::graph_view::MemberFilter {
+        project: text("project"),
+        category: text("category"),
+        source: text("source"),
+        window,
+    })
+}
+
+fn graph_err(e: core::graph_view::GraphError) -> (u16, Body) {
+    use core::graph_view::GraphError;
+    match e {
+        GraphError::Invalid(why) => err(400, why),
+        GraphError::UnknownFocus(why) => err(404, why),
+        GraphError::Store(why) => err(500, why),
+    }
+}
+
+/// `core::graph_view::topic_members`: one page of a topic's memories, newest
+/// first. `topic` is required; `below=true` adds the topics under it;
+/// `limit` (default 50, at most 200) and `offset` page; [`member_filter`]
+/// narrows. Unknown topic: 404 (#1315, D223).
+pub fn api_topic_members(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let Some(topic) = req.query_str("topic").filter(|t| !t.trim().is_empty()) else {
+        return err(400, "Missing 'topic' parameter");
+    };
+    let limit = match int_query(req, "limit", 50) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let offset = match int_query(req, "offset", 0) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let filter = match member_filter(req) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let below = req.query_str("below") == Some("true");
+    match core::graph_view::topic_members(store, topic, below, &filter, limit, offset) {
+        Ok(page) => ok(page),
+        Err(e) => graph_err(e),
+    }
+}
+
+/// `core::graph_view::focus_graph`: the capped neighbourhood of one focus
+/// node for the Explore view. `kind` is `root` (default), `topic`, `entity`
+/// or `memory`, with `id` for all but `root`; `depth` 1-2 (default 1) and
+/// `cap` 1-500 nodes (default 100) are clamped; [`member_filter`] narrows the
+/// memory nodes. Unknown focus: 404 (#1315, D223).
+pub fn api_graph(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
+    let focus = match core::graph_view::Focus::parse(req.query_str("kind"), req.query_str("id")) {
+        Ok(f) => f,
+        Err(e) => return graph_err(e),
+    };
+    let depth = match int_query(req, "depth", 1) {
+        Ok(v) => u32::try_from(v).unwrap_or(u32::MAX),
+        Err(e) => return e,
+    };
+    let cap = match int_query(req, "cap", core::graph_view::GRAPH_CAP_DEFAULT) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let filter = match member_filter(req) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    match core::graph_view::focus_graph(store, &focus, depth, cap, &filter) {
+        Ok(graph) => ok(graph),
+        Err(e) => graph_err(e),
+    }
+}
+
 /// `entity::traverse_from_name`, shared with `remind_me_entity_traverse` —
 /// the reference explicitly notes its own traversal helper is shared the
 /// same way, and this crate has had one function for both since #16.
@@ -1784,6 +1872,16 @@ pub const ROUTES: &[Route] = &[
         methods: &["GET"],
         pattern: "/api/topics",
         handler: api_topics,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/topics/members",
+        handler: api_topic_members,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/graph",
+        handler: api_graph,
     },
     Route {
         methods: &["GET"],

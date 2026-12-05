@@ -62,6 +62,7 @@ pub mod expansion;
 pub mod export;
 pub mod extract;
 pub mod fts;
+pub mod graph_view;
 pub mod history;
 pub mod ics;
 pub mod image_import;

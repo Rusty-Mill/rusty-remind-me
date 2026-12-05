@@ -789,6 +789,9 @@ surfaces):
 | `POST` | `/api/import` | Import memories |
 | `GET` | `/api/export` | Export memories |
 | `GET` | `/api/entity`, `/api/entities`, `/api/entity/traverse` | Knowledge-graph entity endpoints |
+| `GET` | `/api/topics?parent=...` | One zoom step of the topic tree: the topics under `parent` (top level by default) with member counts |
+| `GET` | `/api/topics/members?topic=...&below=...&limit=...&offset=...` | A topic's memories, newest first; `below=true` adds its subtopics. `limit` at most 200. Filters: `project`, `category`, `source`, `since`, `until`. 404 for an unknown topic |
+| `GET` | `/api/graph?kind=root\|topic\|entity\|memory&id=...&depth=...&cap=...` | The Explore view's graph around one focus node: `{focus, depth, cap, nodes, edges, truncated}`. `depth` 1-2, `cap` 1-500 nodes (default 100), both clamped; memory nodes take the same filters as members. 404 for an unknown focus |
 | `GET` | `/api/wiki`, `/api/wiki/search`, `/api/wiki/load`, `/api/wiki/status`, `/api/wiki/{slug}` | Markdown wiki endpoints |
 | `POST` | `/api/wiki` | Create or replace a page — `{"title": ..., "content": ..., "log_note": ..., "if_version": ...}` (`remind_me_wiki_write`) |
 | `DELETE` | `/api/wiki/{slug}` | Delete a page and its index rows (`remind_me_wiki_delete`) |

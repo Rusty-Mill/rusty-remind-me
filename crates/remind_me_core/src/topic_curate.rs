@@ -57,30 +57,7 @@ pub fn level(
             return Err(format!("'{name}' is not a valid topic"));
         }
     }
-    let memories = Memories::new(store);
-    let mut topics = Vec::new();
-    for t in tree.children(&parent) {
-        if t.status == Status::Retired && !include_retired {
-            continue;
-        }
-        let mut all = HashSet::new();
-        for below in tree.subtree(&t.name) {
-            all.extend(
-                memories
-                    .linked_ids(&below.entity_id)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        topics.push(LevelTopic {
-            topic: t.name.as_str().to_string(),
-            label: t.name.label().to_string(),
-            status: t.status,
-            members: t.member_count,
-            total: all.len(),
-            children: tree.children(&Parent::Topic(t.name.clone())).count(),
-        });
-    }
-    topics.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.label.cmp(&b.label)));
+    let topics = level_rows(&tree, &Memories::new(store), &parent, include_retired)?;
     Ok(Level {
         parent: match parent {
             Parent::Root => topic::ROOT.to_string(),
@@ -88,6 +65,50 @@ pub fn level(
         },
         topics,
     })
+}
+
+/// The rows of one zoom step under `parent` in an already-read `tree`,
+/// largest first. Shared by [`level`] and the Explore graph
+/// ([`crate::graph_view`]), so both count members the same way.
+pub(crate) fn level_rows(
+    tree: &TopicTree,
+    memories: &Memories<'_>,
+    parent: &Parent,
+    include_retired: bool,
+) -> Result<Vec<LevelTopic>, String> {
+    let mut topics = Vec::new();
+    for t in tree.children(parent) {
+        if t.status == Status::Retired && !include_retired {
+            continue;
+        }
+        topics.push(LevelTopic {
+            topic: t.name.as_str().to_string(),
+            label: t.name.label().to_string(),
+            status: t.status,
+            members: t.member_count,
+            total: subtree_ids(tree, memories, &t.name)?.len(),
+            children: tree.children(&Parent::Topic(t.name.clone())).count(),
+        });
+    }
+    topics.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.label.cmp(&b.label)));
+    Ok(topics)
+}
+
+/// Ids of the memories linked to `name` or any topic below it.
+pub(crate) fn subtree_ids(
+    tree: &TopicTree,
+    memories: &Memories<'_>,
+    name: &TopicName,
+) -> Result<HashSet<String>, String> {
+    let mut all = HashSet::new();
+    for below in tree.subtree(name) {
+        all.extend(
+            memories
+                .linked_ids(&below.entity_id)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(all)
 }
 
 /// A leaf that grew past the split size.
