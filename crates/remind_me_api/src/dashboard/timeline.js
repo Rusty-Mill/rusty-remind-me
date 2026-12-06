@@ -30,6 +30,7 @@ const TLS = {
   countsKey: "",    // the project and day the rail counts are for
   counts: {},       // periodArg -> rows in that period
   countsTicket: 0,  // the latest counts read; only it may land
+  countsShown: "",  // the project and day of the counts on screen
   open: {},         // entry key -> { found, level, error } for an unfolded conversation
 };
 
@@ -104,11 +105,14 @@ function keepOpen(open, entries) {
 }
 
 /** How many rows each rail period holds, one small read each. A failed
- * count is left out rather than shown as zero. The counts on screen stay
- * until the new set lands whole, and only the latest set may land. */
+ * count is left out rather than shown as zero. A refresh of the same
+ * project and day keeps the counts on screen until the new set lands whole;
+ * another project or day hides them at once, so no count is shown under
+ * the wrong chip. Only the latest set may land. */
 async function loadTimelineCounts(today, countsKey) {
   const ticket = ++TLS.countsTicket;
   TLS.countsKey = countsKey;
+  if (countsKey !== TLS.countsShown) Object.assign(TLS, { counts: {}, countsShown: "" });
   const counts = {};
   await Promise.all(TL.railPeriods(today).map(async p => {
     try {
@@ -117,7 +121,7 @@ async function loadTimelineCounts(today, countsKey) {
     } catch (_) { /* the rail shows no count for it */ }
   }));
   if (ticket !== TLS.countsTicket) return;
-  TLS.counts = counts;
+  Object.assign(TLS, { counts, countsShown: countsKey });
   render();
 }
 

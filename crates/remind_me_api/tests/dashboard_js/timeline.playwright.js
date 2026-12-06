@@ -94,7 +94,25 @@ function lowContrast() {
   assert.equal(await chip.count(), 1, "seed an active project with a memory today");
   {
     const project = await chip.innerText();
+    const allToday = await rail.locator("[aria-current=page] .n").innerText();
+    // Hold the rail's count reads (limit=1) so the switch is caught midway:
+    // the old project's counts must not stay up under the new chip.
+    let release;
+    const held = new Promise(r => { release = r; });
+    const isCount = u => /\/api\/memories\?/.test(u) && new URL(u).searchParams.get("limit") === "1";
+    await page.route(u => isCount(u.href), async r => { await held; await r.continue(); });
     await chip.click();
+    await page.waitForFunction(() => document.querySelector(".pchip[aria-pressed=true]") && document.querySelector(".pchip[aria-pressed=true]").textContent !== "All projects");
+    await page.waitForTimeout(300);
+    assert.equal(await rail.locator(".n").count(), 0, "no counts while the new project's are on their way (was " + allToday + ")");
+    release();
+    await page.unroute(u => isCount(u.href));
+    const since = await page.evaluate(() => TL.periodWindow(TL.parsePeriod("", TL.dayKey(new Date()))));
+    const want = await page.evaluate(async ([p, w]) => {
+      const r = await fetch("/api/memories?" + new URLSearchParams({ ...w, project: p, limit: "1" }), { headers: { Authorization: "Bearer " + localStorage.getItem("remind_me_api_key") } });
+      return (await r.json()).total;
+    }, [project, since]);
+    await page.waitForFunction(w => { const n = document.querySelector(".tl-days [aria-current=page] .n"); return n && n.textContent.trim() === String(w); }, want, { timeout: 5000 });
     // Every entry left is in that project, and some are.
     await page.waitForFunction(p => {
       const metas = [...document.querySelectorAll(".tl-who .meta")].map(m => m.textContent);
@@ -144,8 +162,16 @@ function lowContrast() {
     await settled(c0 + 1, e0 + 1);
 
     const here = "Timeline test: added on the Timeline " + Date.now();
+    // A refresh of the same project and day keeps its counts up meanwhile.
+    let releaseSame;
+    const heldSame = new Promise(r => { releaseSame = r; });
+    const isCount = u => /\/api\/memories\?/.test(u) && new URL(u).searchParams.get("limit") === "1";
+    await page.route(u => isCount(u.href), async r => { await heldSame; await r.continue(); });
     await addFromRail(here);
     await page.locator("article.tl-e h3", { hasText: here }).waitFor({ timeout: 5000 });
+    assert.equal(await todayCount(), c0 + 1, "the old count stays up while the refresh is held");
+    releaseSame();
+    await page.unroute(u => isCount(u.href));
     await settled(c0 + 2, e0 + 2);
 
     await page.route("**/api/memories", r => (r.request().method() === "POST"
