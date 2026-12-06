@@ -5,9 +5,11 @@
 // command palette and its URL; the project chip filters the memory list; the
 // palette works from the keyboard alone. Admin and wiki (#1693): compile is
 // a pending count and one button, the database path shows only in Admin,
-// and the maintainer brief opens from Admin's Advanced disclosure. Today
-// (#1687): the landing screen's strip counts match the API, its tickets
-// open their memory, and an overdue reminder's Done clears it.
+// and the maintainer brief opens from Admin's Advanced disclosure.
+// Decisions (#1692): a review saves from the screen and moves the decision
+// out of its group.
+// Today (#1687): the landing screen's strip counts match the API, its
+// tickets open their memory, and an overdue reminder's Done clears it.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -271,7 +273,41 @@ async function eachScreen(page, visit) {
     await ctx.close();
   }
 
-  // 3. Today is the landing screen, and its numbers are the API's.
+  // 2b. Decisions (#1692): the strip filters by group, a due decision's
+  // review saves and moves it out of "Due for review", and the action items
+  // tab opens. Skipped where the store has no due decision.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(BASE + "/#decisions", { waitUntil: "networkidle" });
+    const strip = page.getByRole("group", { name: "Show one group" });
+    await strip.waitFor();
+    const count = async label => Number(await strip.getByRole("button", { name: new RegExp("^" + label) }).locator("b").innerText());
+    const due = await count("Due for review");
+    if (due > 0) {
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+      const ticket = page.locator("article.dec-t[data-g=due]").first();
+      await ticket.getByRole("button", { name: "Review" }).click();
+      await ticket.getByRole("button", { name: "Held up" }).click();
+      await ticket.getByLabel("Note (optional)").fill("smoke test");
+      await ticket.getByRole("button", { name: "Save review" }).click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      const after = await count("Due for review");
+      if (after !== due - 1) failures.push(`decisions: due went ${due} to ${after} after a review`);
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+    }
+    await page.getByRole("navigation", { name: "Decisions tabs" }).getByRole("link", { name: /^Action items/ }).click();
+    await page.locator("table.dec-items, main .empty").first().waitFor();
+    assert.equal(new URL(page.url()).hash, "#decisions-actions");
+    if (errors.length) failures.push(`decisions page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 2c. Today is the landing screen, and its numbers are the API's.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
@@ -286,10 +322,11 @@ async function eachScreen(page, visit) {
     const actions = (await get("/memories?memory_type=action_item&limit=100")).memories
       .filter(m => !m.outcome && !["done", "dropped"].includes(m.metadata && m.metadata.status)).length;
     assert.equal(await cell("Open actions"), String(actions), "open actions match the API");
-    const digest = await get("/digest?since_days=1");
+    const decided = (await get("/decisions")).counts;
+    const reviews = (decided.due || 0) + (decided.contradicted || 0);
     const overdue = (await get("/reminders?when=overdue&limit=100")).memories;
-    assert.equal(await cell("Waiting on you"), String(digest.reviews_due.length + overdue.length), "waiting on you matches the API");
-    assert.equal(await page.locator(".wait-i").count(), digest.reviews_due.length + overdue.length);
+    assert.equal(await cell("Waiting on you"), String(reviews + overdue.length), "waiting on you matches the API");
+    assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length);
     const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
     const recent = (await get("/memories?limit=100")).memories.filter(m => Date.parse(m.created_at) >= midnight.getTime()).length;
     assert.equal(await cell("Captured today"), String(recent), "captured today matches the API");
@@ -300,7 +337,7 @@ async function eachScreen(page, visit) {
       await page.waitForLoadState("networkidle");
       await page.waitForTimeout(200);
       assert.equal((await get("/reminders?when=overdue&limit=100")).memories.length, overdue.length - 1, "Done clears the reminder");
-      assert.equal(await page.locator(".wait-i").count(), digest.reviews_due.length + overdue.length - 1, "the panel drops it");
+      assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length - 1, "the panel drops it");
     } else {
       failures.push("today: seed an overdue reminder to exercise Done");
     }
@@ -324,7 +361,7 @@ async function eachScreen(page, visit) {
     await ctx.close();
   }
 
-  // 4. 390 px: nothing scrolls sideways on any screen.
+  // 3. 390 px: nothing scrolls sideways on any screen.
   {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1 });
     await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
@@ -338,7 +375,7 @@ async function eachScreen(page, visit) {
     await ctx.close();
   }
 
-  // 5. The compile run, against a mocked /api/wiki/compile/auto (#1693). A
+  // 4. The compile run, against a mocked /api/wiki/compile/auto (#1693). A
   // status read that began before Start and answers after it, with the older
   // running:false, must not stop the polling; the end of the run reloads the
   // pages and the backlog. Nothing here starts a real compile.

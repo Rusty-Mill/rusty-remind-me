@@ -7,13 +7,13 @@ Dated entries, newest first. One entry per merged pull request.
 ### Added
 - Today (`#today`) is the landing screen. A headline names the day, what is new and how much needs you. The control strip shows memories captured today (and the change against yesterday), decisions in the last 48 hours, open action items, and how many things wait on you.
 - A feed of today's and yesterday's memories as tickets: the kind is written out beside its colour swatch, then the first line, who wrote it, the project or source, and the local time. A ticket opens the memory.
-- Waiting on you, in magenta (reserved for this): decisions due for review (Open), and overdue reminders (Done clears the reminder). Contradiction candidates join this list once `GET /api/decisions` lands (#1692).
+- Waiting on you, in magenta (reserved for this): decisions due for review and contradicted decisions from `GET /api/decisions` (#1692; Review and Compare open Decisions, where reviews are saved), then overdue reminders (Done clears the reminder; a refusal, such as a read-only key's, is shown). The project chip narrows the decisions too.
 - One health line from `GET /api/status`: healthy or what is wrong, the version, the memory count, the last backup, and the wiki compile backlog.
 - `GET /api/memories?memory_type=` (#764 API decision, approved by Nano 2026-12-04): only memories of that type; blank means no filter. It is additive, with no MCP tool or schema change.
 
 ### Changed
 - The reminder windows that Today showed before now sit folded under "All reminders" at the foot of Today.
-- The project chip narrows Today's counts and feed. Reviews and reminders still cover every project, and the panel says so.
+- The project chip narrows Today's counts, feed and decisions. Overdue reminders cover every project, and the panel says so.
 
 ### Limits
 - Counts come from paging existing routes, 100 at a time: up to 1,000 recent memories and 500 action items. Past that, a count shows as "N+".
@@ -24,6 +24,21 @@ Dated entries, newest first. One entry per merged pull request.
 - `memories_test.rs` and the store's list test cover the `memory_type` filter.
 - `smoke.playwright.js` checks that Today is the landing view, that its numbers match the API, that Done clears an overdue reminder, that a memory added from Today joins the feed and the count, and that a ticket opens its memory by keyboard.
 - Today refreshes after every add, edit, delete, reminder change and chip change (all go through `loadMemories`). The headline keeps the "N+" of a capped count.
+
+## 2026-12-06 — The Decisions screen: open, due for review, contradicted and resolved, with review and resolve in place (Mill Board #1692, #764, D223, D232, D234)
+
+### Added
+- The Decisions view (`#decisions`). A strip counts four groups and filters to one: Due for review, Contradicted, Open and Resolved. Each decision is in exactly one, first match wins: resolved (any outcome, a replacement, or a review that found it reverted), contradicted, due, then open (D232). Due and contradicted sit in a magenta "Waiting on you" box; magenta marks nothing else, and every state is also written out. Each decision shows its D-number, project, day, tag, review state, statement, rationale, what it replaces or was replaced by, and the decisions it may contradict, each linking to the item. The project chip narrows it.
+- Review (held up, revised, didn't hold up) and Resolve (done, carded, abandoned, reverted, superseded), with an optional note, write from the screen; the decision then moves group.
+- An Action items tab (`#decisions-actions`): owner, due, status and an overdue flag, open items first. It reads `GET /api/memories?memory_type=action_item` (D223 (1), added by #1687) and keeps only action items. When the page is not the whole list (the filter is not there yet, or more pages remain), it says so and marks the count with a `+`.
+- `GET /api/decisions` (D223 (3), approved by Nano 2026-12-04): counts per group and each decision with its group, review state and due date, outcome, supersedes chain and contradiction partners. Live decisions by default; `?include_resolved=1` adds the rest; `?project=` narrows, case-insensitive. Sensitive and quarantined decisions are never listed, and a replacement is named only when it is a listed decision itself. Read-only. Contradictions are found in one pass over the contradiction queue's entity pairs plus same-claim pairs, by the same rule as the check on save, rather than one link scan per decision.
+- `POST /api/memories/{id}/review` (`{review, note?}`) and `POST /api/memories/{id}/resolve` (`{outcome, note?, superseded_by?}`) (D234, approved by Nano 2026-12-06): thin wrappers over `review::record_review` and `resolve::resolve_memory`, the paths `remind_me_resolve` uses, so a reverted review also resolves and demotes. They return the memory with its version; 404 for an unknown id, 400 for what core refuses or an unknown field. They need the API key. No MCP or schema change.
+
+### Tests
+- `decisions_view.rs`: grouping and precedence, conflict rules, filters and order (8 unit tests). `decisions_view_test.rs`: the batched contradiction pass finds exactly what `check_on_save` finds decision by decision.
+- `decisions_test.rs`: the route's groups, counts, filters and auth, and the two write routes, including refusals that change nothing.
+- `decisions.test.js`: 7 Node tests for the screen's logic; CI runs it beside `logic.test.js`.
+- `smoke.playwright.js`: on Decisions, a due decision is reviewed from the screen and leaves the due count, and the action items tab opens. It passed on this branch, with the existing contrast, 390 px and no-foreign-host checks.
 
 ## 2026-12-06 — Dashboard Admin and Wiki: compile is one button, plumbing moves to Admin (Mill Board #1693, #764, D220, D16, D233)
 

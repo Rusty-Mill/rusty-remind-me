@@ -78,16 +78,19 @@ test("isOpenAction: an outcome or a done/dropped status closes it", () => {
 
 test("waitingItems: reviews, then contradictions, then overdue reminders, each with one action", () => {
   const items = T.waitingItems({
-    reviews: [{ id: "d1", due: "2026-12-01T00:00:00Z", content: "SQLite as store" }],
-    decisions: [{ id: "d2", content: "keep sync", conflicts: ["d9"] }, { id: "d3", content: "fine", conflicts: [] }],
+    decisions: [
+      { id: "d2", group: "contradicted", content: "keep sync", conflicts: ["d9"] },
+      { id: "d3", group: "open", content: "fine", conflicts: [] },
+      { id: "d1", group: "due", review_due: "2026-12-01T00:00:00Z", content: "SQLite as store" },
+      { id: "d4", group: "resolved", content: "old" },
+    ],
     overdue: [{ id: "r1", content: "Re-enable the routine", remind_at: iso(at(5, 8)) }],
   });
-  assert.deepEqual(items.map(i => [i.kind, i.id, i.action]), [["review", "d1", "open"], ["contradiction", "d2", "compare"], ["reminder", "r1", "done"]]);
+  assert.deepEqual(items.map(i => [i.kind, i.id, i.action]), [["review", "d1", "review"], ["contradiction", "d2", "compare"], ["reminder", "r1", "done"]]);
   assert.equal(items[0].detail, "Review date 2026-12-01");
   assert.equal(items[1].detail, "Conflicts with d9");
   assert.match(items[2].detail, /^Was due 5 Dec 08:00$/);
   assert.deepEqual(T.waitingItems(), [], "nothing given, nothing waits");
-  assert.deepEqual(T.waitingItems({ decisions: null }), [], "no decisions route yet");
 });
 
 test("headline: the day, what is new, what needs Nano, in words", () => {
@@ -108,9 +111,8 @@ test("healthOf: healthy with facts, problems named, nothing for no status", () =
 
 test("waitingCapped: a full page from either source makes the count a lower bound", () => {
   const n = k => Array.from({ length: k }, (_, i) => ({ id: "m" + i }));
-  assert.equal(T.waitingCapped(n(9), n(99)), false);
-  assert.equal(T.waitingCapped(n(T.REVIEWS_CAP), []), true, "the digest lists at most 10 reviews");
-  assert.equal(T.waitingCapped([], n(T.OVERDUE_CAP)), true, "one reminders read returns at most 100");
+  assert.equal(T.waitingCapped(n(99)), false);
+  assert.equal(T.waitingCapped(n(T.OVERDUE_CAP)), true, "one reminders read returns at most 100");
   assert.equal(T.headline(NOW, { captured: 2, waiting: 10, waitingCapped: true }), "Sunday 6 December: 2 new memories, 10+ things need you");
   assert.equal(T.headline(NOW, { captured: 1000, capturedCapped: true, waiting: 0 }), "Sunday 6 December: 1000+ new memories, nothing needs you", "a capped count stays a lower bound");
 });

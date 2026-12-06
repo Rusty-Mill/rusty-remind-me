@@ -117,17 +117,17 @@ function isOpenAction(m) {
 }
 
 /** What waits on Nano, in the order he should take it: decisions due for
- * review, possible contradictions, then overdue reminders. Each carries the
- * one action its row offers. `decisions` is GET /api/decisions's list, or
- * null while that route does not exist. */
-function waitingItems({ reviews = [], decisions = null, overdue = [] } = {}) {
+ * review, contradicted decisions, then overdue reminders. Each carries the
+ * one action its row offers. `decisions` is GET /api/decisions's list; its
+ * `group` puts a decision in at most one of the first two. */
+function waitingItems({ decisions = [], overdue = [] } = {}) {
   const items = [];
-  for (const r of reviews) {
-    items.push({ kind: "review", id: r.id, heading: "Review due", text: r.content, detail: r.due ? "Review date " + r.due.slice(0, 10) : "", action: "open" });
+  for (const d of decisions.filter(d => d.group === "due")) {
+    items.push({ kind: "review", id: d.id, heading: "Review due", text: d.content || "", detail: d.review_due ? "Review date " + d.review_due.slice(0, 10) : "", action: "review" });
   }
-  for (const d of decisions || []) {
-    if (!Array.isArray(d.conflicts) || !d.conflicts.length) continue;
-    items.push({ kind: "contradiction", id: d.id, heading: "Possible contradiction", text: d.content || "", detail: "Conflicts with " + d.conflicts.join(", "), action: "compare" });
+  for (const d of decisions.filter(d => d.group === "contradicted")) {
+    const with_ = (d.conflicts || []).length ? "Conflicts with " + d.conflicts.join(", ") : "";
+    items.push({ kind: "contradiction", id: d.id, heading: "Possible contradiction", text: d.content || "", detail: with_, action: "compare" });
   }
   for (const m of overdue) {
     items.push({ kind: "reminder", id: m.id, heading: "Overdue reminder", text: m.content || "", detail: m.remind_at ? "Was due " + shortWhen(m.remind_at) : "", action: "done" });
@@ -135,14 +135,13 @@ function waitingItems({ reviews = [], decisions = null, overdue = [] } = {}) {
   return items;
 }
 
-/** Most reviews `/api/digest` lists (core MAX_DIGEST_REMINDERS), and most
- * overdue reminders one `/api/reminders` read returns. */
-const REVIEWS_CAP = 10;
+/** Most overdue reminders one `/api/reminders` read returns. GET
+ * /api/decisions is not capped. */
 const OVERDUE_CAP = 100;
 
-/** Whether either waiting source may have held more than it returned, so
- * the waiting count is a lower bound. */
-const waitingCapped = (reviews, overdue) => reviews.length >= REVIEWS_CAP || overdue.length >= OVERDUE_CAP;
+/** Whether the overdue read may have held more than it returned, so the
+ * waiting count is a lower bound. */
+const waitingCapped = overdue => overdue.length >= OVERDUE_CAP;
 
 /** Why clearing a reminder did not happen, or "" when it did: a refused
  * write (a read-only key's 403) or an outcome other than "cleared". */
@@ -185,6 +184,6 @@ function healthOf(status, pendingCompile = 0) {
 if (typeof module !== "undefined") {
   module.exports = {
     DECISION_WINDOW_MS, dayStarts, windowStart, pageReachedStart, kindOf, kindLabel, swatchOf, titleOf, writerOf,
-    clock, shortWhen, ticketOf, summarizeRecent, changeText, isOpenAction, waitingItems, REVIEWS_CAP, OVERDUE_CAP, waitingCapped, reminderRefusal, headline, healthOf,
+    clock, shortWhen, ticketOf, summarizeRecent, changeText, isOpenAction, waitingItems, OVERDUE_CAP, waitingCapped, reminderRefusal, headline, healthOf,
   };
 }
