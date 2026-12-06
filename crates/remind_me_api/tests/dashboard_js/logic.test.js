@@ -193,3 +193,47 @@ test("paletteItems: at most max entries, the search always last", () => {
   assert.equal(items.length, 6);
   assert.equal(items.at(-1).kind, "search");
 });
+
+test("compileLine: pending, idle, running, failed and finished runs", () => {
+  const now = Date.parse("2026-12-06T12:05:00Z"), start = Date.parse("2026-12-06T12:00:00Z");
+  assert.deepEqual(L.compileLine(0, null), { pending: "Every memory is in the wiki", busy: false, last: null });
+  assert.deepEqual(L.compileLine(1, { running: false, max_batches: 0 }), { pending: "1 memory pending", busy: false, last: null });
+  const running = L.compileLine(142, { running: true, max_batches: 5, started_ms: start }, now);
+  assert.equal(running.pending, "142 memories pending");
+  assert.equal(running.busy, true);
+  assert.deepEqual(running.last, { tone: "info", text: "Compiling with the local model: 5 batches asked, running 5m 00s." });
+  const failed = L.compileLine(3, { running: false, error: "no model configured" });
+  assert.deepEqual(failed.last, { tone: "err", text: "The last run could not compile: no model configured" });
+  const report = { batches: 1, sources_integrated: 4, pages_written: ["A", "A"], pending: 2 };
+  const done = L.compileLine(2, { running: false, started_ms: start, finished_ms: start + 61000, report });
+  assert.equal(done.last.tone, "ok");
+  assert.match(done.last.text, /^✓ Compiled 1 batch, 4 sources into A in 1m 01s\. 2 still pending\.$/);
+  assert.equal(L.compileLine(2, { running: false, started_ms: start, finished_ms: start, report: { ...report, stopped: "guard" } }).last.tone, "warn");
+});
+
+test("adminCommand quotes JSON for a POSIX shell", () => {
+  assert.equal(L.adminCommand("backup"), "rusty-remind-me admin backup");
+  assert.equal(L.adminCommand("archive-prune", { dry_run: true }), `rusty-remind-me admin archive-prune '{"dry_run":true}'`);
+  assert.equal(L.adminCommand("api-key", { name: "it's" }), `rusty-remind-me admin api-key '{"name":"it'\\''s"}'`);
+  assert.equal(L.shellQuote("a b"), "'a b'");
+  assert.equal(L.shellQuote("revoke-clients"), "revoke-clients");
+});
+
+test("ADMIN_ACTIONS name only verbs the CLI's admin group has", () => {
+  const verbs = ["backup", "reindex", "archive-prune", "export-memories", "revoke-clients", "api-key"];
+  for (const a of L.ADMIN_ACTIONS) assert.ok(verbs.includes(a.verb), a.verb);
+  for (const v of ["backup", "reindex", "archive-prune", "api-key", "revoke-clients"]) assert.ok(L.ADMIN_ACTIONS.some(a => a.verb === v), v);
+});
+
+test("exportFileName: dated, json or jsonl", () => {
+  const d = new Date("2026-12-06T23:59:00Z");
+  assert.equal(L.exportFileName("json", d), "remind-me-export-2026-12-06.json");
+  assert.equal(L.exportFileName("jsonl", d), "remind-me-export-2026-12-06.jsonl");
+});
+
+test("Admin pages: Server first, every page reachable by route and palette", () => {
+  assert.equal(L.ADMIN_PAGES[0].id, "server");
+  for (const p of L.ADMIN_PAGES) assert.deepEqual(L.parseRoute(L.routeHash("admin", p.id)), { view: "admin", arg: p.id });
+  assert.equal(L.paletteItems("backup")[0].arg, "server");
+  assert.equal(L.paletteItems("watermark")[0].arg, "wiki");
+});

@@ -3,7 +3,9 @@
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
 // sideways. The shell (#1686): every view is reachable by the rail, the
 // command palette and its URL; the project chip filters the memory list; the
-// palette works from the keyboard alone.
+// palette works from the keyboard alone. Admin and wiki (#1693): compile is
+// a pending count and one button, the database path shows only in Admin,
+// and the maintainer brief opens from Admin's Advanced disclosure.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -17,7 +19,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
 const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"];
-const ADMIN = ["Stats", "Projects", "Saved searches", "API key"];
+const ADMIN = ["Server", "Stats", "Wiki upkeep", "Projects", "Saved searches", "Keys and clients"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 
 /** Every element with its own text whose contrast against the colour behind
@@ -212,6 +214,36 @@ async function eachScreen(page, visit) {
       assert.equal(await chips.getByRole("button", { pressed: true }).innerText(), name, "the chip is kept");
       await chips.getByRole("button", { name: "All projects" }).click();
       await page.waitForLoadState("networkidle");
+    }
+    // Admin and wiki (#1693).
+    {
+      await page.goto(BASE + "/#wiki", { waitUntil: "networkidle" });
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      const strip = page.getByRole("region", { name: "Compile" });
+      assert.match(await strip.innerText(), /pending|Every memory is in the wiki/);
+      await strip.getByRole("button", { name: /Compile now \(local model\)|Compiling/ }).waitFor();
+      assert.equal(await page.getByText("Mark integrated").count(), 0, "no maintainer plumbing on Wiki");
+      const dbPath = await page.evaluate(() => S.admin.status && S.admin.status.database_path);
+      for (const v of VIEWS.filter(v => v !== "Admin")) {
+        await open(page, v);
+        if (dbPath && (await page.locator("#app").innerText()).includes(dbPath)) failures.push(`${theme} ${v} shows the database path`);
+      }
+      await open(page, "Admin");
+      await open(page, "Server", "Admin");
+      if (dbPath) await page.getByText(dbPath).first().waitFor();
+      await page.getByRole("button", { name: "Download JSON", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Copy: Back up now" }).waitFor();
+      await open(page, "Wiki upkeep", "Admin");
+      await page.getByText(/^Advanced:/).click();
+      await page.getByRole("button", { name: "Open the maintainer brief" }).click();
+      const brief = page.getByRole("dialog", { name: "Wiki maintainer brief" });
+      await brief.waitFor();
+      await page.waitForLoadState("networkidle");
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} maintainer brief contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-modal-brief.png` });
+      await page.keyboard.press("Escape");
+      await brief.waitFor({ state: "detached", timeout: 2000 });
     }
     if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
     await ctx.close();
