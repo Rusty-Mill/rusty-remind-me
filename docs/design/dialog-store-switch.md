@@ -58,6 +58,10 @@ session created at or after it, or one with the same body hash; otherwise it is
   the store's rowid. It is filled after each append, catches up on open, and is rebuilt by
   `rusty-remind-me dialogs reindex [--full]`. The live `dialogs.sqlite3` schema does not change
   (a table there would be a D3 schema migration). Hits pass the D175 visibility filter.
+- That index holds dialog text only. A dialog's tags and category are indexed in `memories`
+  alone, so primary search also keeps the dialogs `memories` matches by those fields (never by
+  their text), merged with the index hits and each dialog shown once (D239). Ranked and paged
+  search and the parity probe's primary side all read it this way.
 - Semantic search over dialogs stops in `primary` (D81 says keyword), so S1 already exercises the
   final read path. Setting the mode back to `shadow` brings hybrid search back. Non-dialog search
   is unchanged.
@@ -133,7 +137,7 @@ is left untouched (D225).
 | Go | Command | Pass rule |
 |---|---|---|
 | S1 on | `dialogs backfill`, `dialogs check`, `dialogs reindex --full` | `would_append 0`, zero findings, FTS rows = store rows |
-| S1 on | `dialogs parity --queries FILE` (D228) | Same dialog ids for each golden keyword query in `shadow` and `primary` (top 20), read only. The file holds representative queries with known hits; the operator checks those hits appear and reads `empty` beside `differing` (all empty is a finding). Per-query output stays with the operator (it names dialog ids, sensitive ones included); only counts are shared |
+| S1 on | `dialogs parity --queries FILE [--limit N]` (D228, D230, D240) | Same dialog ids for each keyword query in `shadow` and `primary` (top N, default 20), read only. When the tops differ but both sides filled N and each side's top is found in the other side's hits to depth min(10N, 1000), the query is `ranked_apart`: reported, not a finding. Anything else is `differing`. The file holds narrow queries with known hits plus broad ones; the operator checks those hits appear and reads `empty` and `ranked_apart` beside `differing` (all empty is a finding). Per-query output stays with the operator (it names dialog ids, sensitive ones included); only counts are shared |
 | S2 run | `dialogs check --full`, then `dialogs strip` | Zero findings; zero refusals; `strip_digest` passed to `--apply` |
 
 ## Build plan (Nano's go on S1 given, D218)

@@ -35,13 +35,17 @@ fn in_mode<T>(mode: &str, f: impl FnOnce() -> T) -> T {
 }
 
 fn capture(db: &Database, conversation: &str) -> String {
+    capture_tagged(db, conversation, &[])
+}
+
+fn capture_tagged(db: &Database, conversation: &str, tags: &[&str]) -> String {
     auto_capture(
         &db.store(),
         &AutoCaptureInput {
             conversation: conversation.into(),
             summary: "A talk.".into(),
             title: String::new(),
-            tags: vec![],
+            tags: tags.iter().map(|t| t.to_string()).collect(),
             category: "conversation".into(),
             metadata: serde_json::json!({}),
             project: None,
@@ -385,4 +389,63 @@ fn an_indexed_summary_filed_as_a_dialog_never_takes_a_dialog_hit() {
     });
     let ids: Vec<&str> = hits.iter().map(|(m, _)| m.id.as_str()).collect();
     assert_eq!(ids, ["mem_talk"]);
+}
+
+#[test]
+fn a_dialog_found_by_its_tags_is_found_in_primary() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, _, _) = vault("tags_any");
+    let tagged = in_mode("shadow", || {
+        capture_tagged(&db, "user: the totals\nassistant: summed", &["ledger"])
+    });
+    let found = in_mode("primary", || ids(&db, &input("ledger", true, false)));
+    assert!(found.contains(&tagged));
+}
+
+/// The strip runs on Unix only.
+#[cfg(unix)]
+#[test]
+fn a_dialog_found_by_its_tags_is_still_found_in_primary_after_the_strip() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, dialogs, _) = vault("tags");
+    let tagged = in_mode("shadow", || {
+        capture_tagged(&db, "user: the totals\nassistant: summed", &["ledger"])
+    });
+    let paged = |query: &str| -> BTreeSet<String> {
+        let page = queries::search_paginated(
+            &db.store(),
+            &remind_me_core::models::SearchPageInput {
+                query: query.into(),
+                limit: 50,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        page.memories.into_iter().map(|m| m.id).collect()
+    };
+    let shadow = in_mode("shadow", || ids(&db, &input("ledger", true, false)));
+    assert!(shadow.contains(&tagged), "shadow finds it by its tags");
+
+    in_mode("primary", || {
+        let dry = remind_me_core::dialog_strip::plan(&db.store()).unwrap();
+        assert_eq!(dry.findings(), 0, "{dry:?}");
+        remind_me_core::dialog_strip::apply(&db, &dry.strip_digest).unwrap();
+        // By its tags, from `memories` (D239); by its text, from the store.
+        for (query, want) in [
+            ("ledger", &tagged),
+            ("totals", &tagged),
+            ("soup", &dialogs[2]),
+        ] {
+            assert!(
+                ids(&db, &input(query, true, false)).contains(want),
+                "{query}"
+            );
+            assert!(paged(query).contains(want), "paged {query}");
+        }
+        // Each dialog once, though both paths find it.
+        let both =
+            queries::search_memories(&db.store(), &input("ledger totals", true, false)).unwrap();
+        let hits = both.iter().filter(|r| r.memory.id == tagged).count();
+        assert_eq!(hits, 1);
+    });
 }

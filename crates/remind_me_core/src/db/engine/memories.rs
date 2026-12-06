@@ -19,8 +19,8 @@ use crate::db::derived::Origin;
 use crate::db::feedback::Importance;
 use crate::db::history::Tracked;
 use crate::db::memories::{
-    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
-    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
+    by_fields, hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter,
+    ListFilter, MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::Result;
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
@@ -342,6 +342,12 @@ impl MemoryRow {
             && self.subject.is_none()
             && self.predicate.is_none()
             && self.object.is_none()
+    }
+
+    /// Whether `phrases` match this row's category or tags as
+    /// `memories_fts` indexes them (D239).
+    pub(crate) fn matches_fields(&self, phrases: &[String]) -> bool {
+        crate::fts::phrase_in_fields(phrases, &[&self.category, &self.tags])
     }
 
     pub(crate) fn is_live(&self) -> bool {
@@ -1406,13 +1412,16 @@ pub(crate) fn keyword_page(
     let keep = |key: &PageKey| filter.keeps(key, linked) && tagged(key);
     // The engine hands out whole records only: each is dropped for its key
     // at once, so at most one dialog's text is held while counting.
+    let candidates = by_fields(candidates, dialogs.map(|_| phrases));
+    let matched: HashSet<String> = candidates.iter().map(|row| row.id.clone()).collect();
     let keys = dialogs
         .unwrap_or_default()
         .iter()
+        .filter(|id| !matched.contains(*id))
         .filter_map(|id| row(core, id))
         .filter(MemoryRow::is_live)
         .map(|row| PageKey::of(&row));
-    let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+    let (total, page) = merged_page(candidates, keys, &keep, limit, offset);
     Ok((total, hydrate(page, &mut |id| Ok(row(core, id)))?))
 }
 
