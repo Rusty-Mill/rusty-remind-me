@@ -412,3 +412,23 @@ async function openDialog(captureId) {
 
 /** Closing the reader voids any open still in flight. */
 function closeDialog() { readerTicket++; S.dlg.reading = null; S.dlg.readError = null; render(); }
+
+// --- The reading ladder (#1688) -----------------------------------------------
+
+/** What the ladder of memory `m` needs beyond `m`: its capture's dialog and,
+ * for a fact or dialog row, that dialog's summary. A missing dialog or
+ * summary is null, so the rung says so; a failed request throws. */
+async function readLadder(m) {
+  const capture = captureOf(m);
+  if (!capture) return {};
+  const dialog = await api("/dialogs/" + encodeURIComponent(capture));
+  if (dialog.error && dialog.error !== "Not found") throw new Error(dialog.error);
+  const found = { dialog: dialog.error ? null : dialog, summary: null };
+  const summaryId = found.dialog && found.dialog.summary && found.dialog.summary.id;
+  if (memoryKind(m) !== "summary" && summaryId && summaryId !== m.id) {
+    const summary = await api("/memories/" + encodeURIComponent(summaryId));
+    if (summary.error && summary.error !== "Not found") throw new Error(summary.error);
+    found.summary = summary.error ? null : summary;
+  }
+  return found;
+}

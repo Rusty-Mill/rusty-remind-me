@@ -176,6 +176,82 @@ function trendPoints(values, w, h) {
   return values.map((v, i) => [values.length > 1 ? i * step : w / 2, h - ((v - min) / range) * h]);
 }
 
+// --- The reading ladder (#1688) ---------------------------------------------
+// Title, Summary, Facts, Original for one memory, from what the dashboard can
+// already read: the memory, the dialog its capture keeps and that dialog's
+// summary. Rungs in the shape stretchtext.js takes; no DOM here.
+
+const LADDER = ["Title", "Summary", "Facts", "Original"];
+
+/** What a memory is on the ladder: a capture's `summary` or `dialog` row, a
+ * `fact` decomposed from a capture, an `artifact` memory distilled from a
+ * clipped page, or a plain `memory` written directly. */
+function memoryKind(m) {
+  const md = (m && m.metadata) || {};
+  if (md.source_artifact) return "artifact";
+  if (m.capture_id && md.type === "summary") return "summary";
+  if (m.capture_id) return "dialog";
+  if (m.source_capture_id || md.source_capture_id) return "fact";
+  return "memory";
+}
+
+/** The capture whose dialog is this memory's original, if any. */
+function captureOf(m) {
+  const md = (m && m.metadata) || {};
+  if (md.source_artifact) return "";
+  return m.capture_id || m.source_capture_id || md.source_capture_id || "";
+}
+
+/** The first line of `text`, cut to `n` characters. */
+function firstLine(text, n = 120) {
+  const line = String(text || "").trim().split(/\r?\n/)[0] || "";
+  return truncate(line, n);
+}
+
+/**
+ * The four rungs for memory `m`. `found` holds what the reader fetched:
+ * `dialog`, the capture's dialog (`GET /api/dialogs/{capture}`; null when
+ * there is none to see) and `summary`, the capture's summary memory when `m`
+ * is not itself the summary (null when there is none). A rung with nothing
+ * says why, in `missing`.
+ */
+function memoryLadder(m, found = {}) {
+  const md = m.metadata || {};
+  const kind = memoryKind(m);
+  const dialog = found.dialog || null;
+  const summaryMem = kind === "summary" ? m : (found.summary || null);
+  const artifact = md.source_artifact || null;
+  const distillRole = md.distill && md.distill.role;
+  const capture = captureOf(m);
+
+  const title = md.title || (dialog && dialog.title) || (summaryMem && summaryMem.metadata && summaryMem.metadata.title) || firstLine(m.content);
+
+  let summary;
+  if (summaryMem) summary = { text: summaryMem.content };
+  else if (kind === "artifact" && distillRole === "summary") summary = { text: m.content };
+  else if (kind === "artifact") summary = { missing: "this fact's page summary is not linked from here yet." };
+  else if (kind === "memory") summary = { missing: "written directly, so there is no summary above it." };
+  else summary = { missing: "no summary has been written for this capture yet." };
+
+  let facts;
+  if (kind === "fact" || kind === "memory" || (kind === "artifact" && distillRole !== "summary")) facts = { list: [m.content] };
+  else facts = { missing: "the facts drawn from this " + (kind === "artifact" ? "page" : "capture") + " cannot be listed here yet." };
+
+  let original;
+  if (artifact) original = { missing: "the clipped page is kept in " + artifact.store + " as " + artifact.id + "; the dashboard cannot open it yet." };
+  else if (!capture) original = { missing: "written directly, not captured, so there is no original." };
+  else if (dialog && (dialog.parts || []).length) original = { verbatim: dialog.parts.map(p => p.content).join("\n\n") };
+  else original = { missing: "no dialog is kept for capture " + capture + "." };
+
+  return [{ text: title }, summary, facts, original].map((rung, i) => ({ label: LADDER[i], ...rung }));
+}
+
+/** The rung a reader opens at: Summary when there is one, else Facts. */
+function ladderStart(rungs) {
+  const has = r => Boolean(r.text || r.verbatim || (r.list && r.list.length));
+  return has(rungs[1]) ? 1 : 2;
+}
+
 // --- The shell: views, routes, project chips, the command palette ----------
 
 /** The rail's views in order, with the words a voice or a palette user may
@@ -332,6 +408,7 @@ if (typeof module !== "undefined") {
     isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, parseWikiLine, snippetParts,
     watermarkTime, proposalClaims, elapsed, isRunStatus, plural, addTag, filterEntities, topTags, memoryQuery,
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
+    memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
     compileLine, ADMIN_ACTIONS, shellQuote, adminCommand, exportFileName,
   };

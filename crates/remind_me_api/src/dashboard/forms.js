@@ -321,6 +321,26 @@ function keyForm() {
     actions(h("button", { type: "button", onclick: () => answer(false) }, "Not now"), h("button", { class: "primary", type: "submit" }, "Use this key"))));
 }
 
+// --- Reader (#1688) -----------------------------------------------------------
+
+/** Load the ladder's dialog and summary, then show it. */
+async function readerOpen(m) {
+  try { m.found = await readLadder(m.memory); } catch (e) { m.error = "Could not load the original: " + e.message; m.found = {}; }
+  const rungs = memoryLadder(m.memory, m.found);
+  if (m.level === undefined) m.level = ladderStart(rungs);
+  redraw(m);
+}
+
+/** One memory as StretchText: Title down to Original, unfolding in place. The
+ * depth lives on the modal, so a re-render opens at the same rung. */
+function readerBody(m) {
+  if (!m.found) return h("div", { class: "row meta", role: "status" }, spinner(), "Loading the ladder…");
+  return h("div", null,
+    errorNote(m),
+    stretchText(memoryLadder(m.memory, m.found), { level: m.level, key: "reader", label: "Reading depth", onLevel: n => { m.level = n; } }),
+    h("div", { class: "meta", style: "margin-top:12px" }, h("code", null, m.memory.id), " · " + memoryKind(m.memory) + " · " + formatDay(m.memory.created_at)));
+}
+
 // --- The table ------------------------------------------------------------------
 
 const MODALS = {
@@ -339,6 +359,7 @@ const MODALS = {
       Object.assign(m, { mode: "file", extract: "assistant_messages", category: "chat_import", tags: [] });
       m.distill = serverRun(m, "/research/distill/auto", () => loadMemories(), { limit: 5, preview: false });
     } },
+  read: { title: () => "Read", width: 720, body: readerBody, open: m => { readerOpen(m); } },
   deleteMemory: { title: () => "Delete memory", width: 420,
     body: m => confirmBody(m, ["Permanently delete memory ", h("code", null, m.id), "? This cannot be undone."], "Delete", () => removeMemory(m.id)) },
   deleteWiki: { title: () => "Delete wiki page", width: 440,
