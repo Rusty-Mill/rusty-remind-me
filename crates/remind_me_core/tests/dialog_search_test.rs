@@ -392,6 +392,19 @@ fn an_indexed_summary_filed_as_a_dialog_never_takes_a_dialog_hit() {
 }
 
 #[test]
+fn a_dialog_found_by_its_tags_is_found_in_primary() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, _, _) = vault("tags_any");
+    let tagged = in_mode("shadow", || {
+        capture_tagged(&db, "user: the totals\nassistant: summed", &["ledger"])
+    });
+    let found = in_mode("primary", || ids(&db, &input("ledger", true, false)));
+    assert!(found.contains(&tagged));
+}
+
+/// The strip runs on Unix only.
+#[cfg(unix)]
+#[test]
 fn a_dialog_found_by_its_tags_is_still_found_in_primary_after_the_strip() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, db, dialogs, _) = vault("tags");
