@@ -169,13 +169,16 @@ pub fn api_versions(
 /// as its own classic `<script>` block; those share one global scope and run
 /// in document order, so **the order of this array is load-bearing**. A file
 /// may use anything declared by a file above it at load time, and anything
-/// at all once the last file has run. Pure logic first (no DOM, unit-tested
-/// under Node), then the rendering core, the fetch layer, state, screens,
-/// forms, and the shell, which boots the page.
+/// at all once the last file has run. The standalone StretchText component
+/// first (#1688), then pure logic (no DOM, unit-tested under Node), the
+/// rendering core, the fetch layer, state, screens, forms, and the shell,
+/// which boots the page.
 ///
 /// Separate blocks rather than one concatenation, so a syntax error or a
 /// throw names the file it came from.
 const DASHBOARD_SOURCES: &[(&str, &str)] = &[
+    // Standalone (#1688): reads nothing from the page, so it can go first.
+    ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
     ("today_logic.js", include_str!("dashboard/today_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),

@@ -85,8 +85,10 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
     // A Windows checkout embeds the sources with CRLF line ends.
     let page = get(&server, "/").body.replace("\r\n", "\n");
 
-    // Pure logic first, the shell (which boots the page) last.
+    // The standalone component and pure logic first, the shell (which boots
+    // the page) last.
     let expected = [
+        "stretchtext.js",
         "logic.js",
         "today_logic.js",
         "dom.js",
