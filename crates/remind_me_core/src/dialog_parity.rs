@@ -30,12 +30,13 @@
 //! is opened with read-only flags and never created. Its shared lock file
 //! and SQLite's own sidecar files (`-wal`, `-shm`) may still be touched.
 
-use crate::db::memories::{KeywordFilter, Memories};
-use crate::db::sqlite::SqliteDialogIndex;
+use crate::db::dialogs::DialogStore;
+use crate::db::memories::{matches_fields, KeywordFilter, Memories};
+use crate::db::sqlite::{SqliteDialogIndex, SqliteDialogs};
 use crate::db::{Result, Store, StoreError};
 use crate::models::{Memory, DIALOG_CATEGORY};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The design's top: 20 ids per query.
 pub const DEFAULT_LIMIT: usize = 20;
@@ -107,11 +108,12 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
             "the parity limit must be 1 to {MAX_LIMIT}, not {limit}"
         )));
     }
-    if crate::dialog_reconcile::store_file(store).is_none() {
+    let Some(file) = crate::dialog_reconcile::store_file(store) else {
         return Err(StoreError::Invalid(
             "the parity probe needs the dialog store beside the database, and there is none".into(),
         ));
-    }
+    };
+    let dialogs = SqliteDialogs::open_read_only(&file)?;
     // Read only: an absent or unbuilt index is an error, never created here.
     let index = crate::dialog_index::open_built(store)?;
     let mut report = Report {
@@ -119,7 +121,7 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
         ..Report::default()
     };
     for query in queries {
-        let parity = compare(&index, store, query, limit)?;
+        let parity = compare(&index, &dialogs, store, query, limit)?;
         match (parity.same_ids, parity.same_order, parity.ranked_apart) {
             (false, _, true) => report.ranked_apart += 1,
             (false, _, false) => report.differing += 1,
@@ -143,25 +145,32 @@ pub fn depth(limit: usize) -> usize {
 /// `query` on both paths.
 fn compare(
     index: &SqliteDialogIndex,
+    dialogs: &SqliteDialogs,
     store: &Store<'_>,
     query: &str,
     limit: usize,
 ) -> Result<QueryParity> {
     let deep = depth(limit).max(limit);
     let phrases = crate::fts::query_phrases(query);
-    let shadow = from_memories(store, &phrases, deep)?;
-    let by_fields: Vec<String> = shadow
-        .iter()
-        .filter(|m| crate::fts::phrase_in_fields(&phrases, &[&m.category, &m.tags.join(" ")]))
-        .map(|m| m.id.clone())
-        .collect();
-    let all = |m: &Memory| !by_fields.contains(&m.id);
-    let indexed: Vec<String> = crate::dialog_index::ranked_in(index, store, query, deep, &all)?
-        .into_iter()
-        .map(|(m, _)| m.id)
-        .collect();
-    let shadow: Vec<String> = shadow.into_iter().map(|m| m.id).collect();
-    let primary = alternate(by_fields, indexed, deep);
+    let any = |_: &Memory| true;
+    let shadow = from_memories(store, &phrases, deep, &any)?;
+    // Primary's `memories` lane, filtered before its depth as search does,
+    // and only dialogs the store holds: one it lacks is never a match.
+    let by_fields = |m: &Memory| matches_fields(m, &phrases);
+    let mut fields = Vec::new();
+    for id in from_memories(store, &phrases, deep, &by_fields)? {
+        if dialogs.get(&id)?.is_some() {
+            fields.push(id);
+        }
+    }
+    let taken: HashSet<&String> = fields.iter().collect();
+    let not_taken = |m: &Memory| !taken.contains(&m.id);
+    let indexed: Vec<String> =
+        crate::dialog_index::ranked_in(index, store, query, deep, &not_taken)?
+            .into_iter()
+            .map(|(m, _)| m.id)
+            .collect();
+    let primary = alternate(fields, indexed, deep);
     Ok(classify(query, &shadow, &primary, limit))
 }
 
@@ -207,8 +216,14 @@ fn classify(query: &str, shadow: &[String], primary: &[String], limit: usize) ->
     }
 }
 
-/// The best `limit` store-kept dialogs for `phrases` from `memories`.
-fn from_memories(store: &Store<'_>, phrases: &[String], limit: usize) -> Result<Vec<Memory>> {
+/// The best `limit` store-kept dialog ids for `phrases` from `memories`
+/// that `keep` admits, filtered before the limit.
+fn from_memories(
+    store: &Store<'_>,
+    phrases: &[String],
+    limit: usize,
+    keep: &dyn Fn(&Memory) -> bool,
+) -> Result<Vec<String>> {
     if phrases.is_empty() {
         return Ok(Vec::new());
     }
@@ -217,11 +232,11 @@ fn from_memories(store: &Store<'_>, phrases: &[String], limit: usize) -> Result<
         include_sensitive: true,
         ..KeywordFilter::default()
     };
-    let skip = |m: &Memory| !crate::dialog::is_store_dialog(m);
+    let skip = |m: &Memory| !crate::dialog::is_store_dialog(m) || !keep(m);
     Ok(Memories::new(store)
         .keyword_hits_skipping(phrases, &filter, limit, &skip)?
         .into_iter()
-        .map(|(m, _)| m)
+        .map(|(m, _)| m.id)
         .collect())
 }
 

@@ -567,6 +567,12 @@ pub struct EntityScope {
 }
 
 /// `tags` as the JSON array the `tags` column holds.
+/// Whether `phrases` match `memory`'s category or tags as `memories_fts`
+/// indexes them, the tags as their JSON text (D239).
+pub(crate) fn matches_fields(memory: &Memory, phrases: &[String]) -> bool {
+    crate::fts::phrase_in_fields(phrases, &[&memory.category, &tags_json(&memory.tags)])
+}
+
 pub(crate) fn tags_json(tags: &[String]) -> String {
     serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
 }
@@ -1744,6 +1750,21 @@ mod tests {
             window: window(&after),
             ..PageFilter::default()
         }));
+    }
+
+    #[test]
+    fn fields_match_tags_as_their_indexed_json_text() {
+        let row = MemoryRow {
+            tags: tags_json(&["foo\nbar".to_string()]),
+            ..page_row("t", true)
+        };
+        let memory = row.to_memory();
+        let q = |text: &str| crate::fts::query_phrases(text);
+        // The JSON text reads `foo\nbar`: the words `foo` and `nbar`.
+        for (query, want) in [("foo_bar", false), ("nbar", true), ("dialog", true)] {
+            assert_eq!(matches_fields(&memory, &q(query)), want, "{query}");
+            assert_eq!(row.matches_fields(&q(query)), want, "row {query}");
+        }
     }
 
     #[test]

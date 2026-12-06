@@ -1276,7 +1276,7 @@ fn search_ranked(
         skip(m)
             || (store_dialogs
                 && crate::dialog::is_store_dialog(m)
-                && !crate::fts::phrase_in_fields(&phrases, &[&m.category, &m.tags.join(" ")]))
+                && !crate::db::memories::matches_fields(m, &phrases))
     };
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
     let mut keyword_hits =

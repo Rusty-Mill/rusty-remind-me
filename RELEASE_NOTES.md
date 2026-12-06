@@ -8,13 +8,13 @@ Dated entries, newest first. One entry per merged pull request.
 - In `primary`, ranked search (`remind_me_search` with dialogs) and the paged `GET /api/memories/search` missed dialogs that match a query only by their tags or category: those are indexed in `memories`, not in the dialog store's text index. Both now keep the dialogs `memories` matches by tags or category (never by text, which is the store's to match), merged with the store index's hits, each dialog once (D239). Found by the parity probe on the host before the switch; no dialog was ever lost.
 
 ### Changed
-- `dialogs parity`: the primary side is now what primary search ranks (the tag and category matches plus the index hits). A query whose tops differ only by ranking, with both sides full and each side's top inside the other side's hits to depth min(10N, 1000), counts as `ranked_apart` (new field, reported, not a finding). A dialog missing from either side is still `differing` (D240).
+- `dialogs parity`: the primary side is now what primary search ranks (the tag and category matches, read before the depth cut and kept only when the dialog store holds them, plus the index hits). A query whose tops differ only by ranking, with both sides full and each side's top inside the other side's hits to depth min(10N, 1000), counts as `ranked_apart` (new field, reported, not a finding). A dialog missing from either side is still `differing` (D240).
 
 ### Not in this change
 - No MCP, REST, schema or store change. The dialog index still holds text only.
 
 ### Tests
-- `fts.rs`: whole-word phrase matching per field. `db/memories.rs`: the merged page and the conformance test (both backends) keep a tag-matched dialog and move a text-only one to the store's place. `dialog_search_test.rs`: after the strip, primary ranked and paged search find a dialog by its tags and by its text, once. `dialog_parity_test.rs`: a tag-only dialog passes on both paths. `dialog_parity.rs`: `ranked_apart` versus a missing dialog, and short tops compared whole.
+- `fts.rs`: whole-word phrase matching per field. `db/memories.rs`: the merged page and the conformance test (both backends) keep a tag-matched dialog and move a text-only one to the store's place. `dialog_search_test.rs`: after the strip, primary ranked and paged search find a dialog by its tags and by its text, once. `dialog_parity_test.rs`: a tag-only dialog passes on both paths; one the store lacks differs; one ranked below the depth still leads primary. Tags match as their indexed JSON text in both search paths. `dialog_parity.rs`: `ranked_apart` versus a missing dialog, and short tops compared whole.
 
 ## 2026-12-06 — Timeline: the daily record with hanging times (Mill Board #1690, #764, D220, D221)
 
