@@ -18,8 +18,8 @@ const S = {
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
-  mem: { list: [], stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
-  browse: { q: "", category: "", tags: [], expanded: new Set() },
+  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
+  browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
   wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null },
   admin: { status: null, error: null, loading: false, exporting: "", exportError: null },
   ent: { list: [], total: 0, current: null, related: [], loading: true, q: "" },
@@ -43,25 +43,15 @@ function loadVersion() {
 
 // --- Memories ---------------------------------------------------------------
 
-let memoriesTicket = 0;
-/** The list for the current Browse filters, or a search when a query is set,
- * plus the stats, vitality and trend panels. Only the latest request may
- * land: an older one arriving late would show another project's list under
- * the pressed chip. A change to the open memory reloads it too. */
+/** The Search screen's page (search.js) and the stats, vitality and trend
+ * panels. A change to the open memory reloads it too. */
 async function loadMemories() {
-  const b = S.browse, ticket = ++memoriesTicket;
   S.mem.loading = true; render();
   if (S.view === "item" && S.arg) loadItem(S.arg);
   // Every add, edit, delete, reminder and chip change comes through here.
   if (S.view === "today") loadToday();
-  const searching = b.q.trim() !== "";
-  try {
-    const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery({ ...b, project: S.project }));
-    if (ticket !== memoriesTicket) return;
-    S.mem.list = data.memories || [];
-  } catch (e) { console.error("memories:", e); }
-  if (!searching) await loadMemoryPanels();
-  if (ticket !== memoriesTicket) return;
+  loadSearch();
+  await loadMemoryPanels();
   S.mem.loading = false; render();
 }
 
@@ -72,16 +62,19 @@ async function loadMemoryPanels() {
 }
 
 let searchTimer = 0;
-/** Browse filters changed: reload after a short pause, so typing is one fetch. */
+/** The query or chips changed: search again from the first page after a
+ * short pause, so typing is one fetch. */
 function browseChanged() {
+  S.browse.offset = 0;
   render();
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadMemories, 250);
+  searchTimer = setTimeout(loadSearch, 250);
 }
 
 /** Pick the project chip ("" for all); kept for later visits. */
 function setProject(name) {
   S.project = name;
+  S.browse.offset = 0; // a new project is a new search: back to its first page
   try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
   loadMemories();
 }

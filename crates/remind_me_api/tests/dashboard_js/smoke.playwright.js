@@ -136,7 +136,10 @@ async function eachScreen(page, visit) {
     const firstPage = page.locator("aside .sidebtn").first();
     if (await firstPage.count()) { await firstPage.click(); await page.locator("article.panel").waitFor(); }
     await page.locator(".mem, .empty, article").first().waitFor();
+    // A result's Open link: the item carries the memory's actions.
     await open(page, "Search");
+    const openItem = page.locator("main article.res").getByRole("link", { name: "Open" }).first();
+    if (await openItem.count()) { await openItem.click(); await page.locator("main h2", { hasText: /^Memory$/ }).waitFor(); }
     const clock = page.getByRole("button", { name: "Set reminder" }).first();
     if (await clock.count()) {
       await clock.click();
@@ -208,7 +211,7 @@ async function eachScreen(page, visit) {
     assert.equal(new URL(page.url()).hash, "#sources", "the palette jumps to Sources");
 
     // A memory by id, through the palette, then by its URL.
-    const id = await page.evaluate(() => S.mem.list[0] && S.mem.list[0].id);
+    const id = await page.evaluate(() => SRS.page.memories[0] && SRS.page.memories[0].id);
     if (id) {
       await page.keyboard.press("Control+k");
       await palette.waitFor();

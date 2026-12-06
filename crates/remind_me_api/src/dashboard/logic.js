@@ -124,19 +124,6 @@ function topTags(counts, n) {
   return Object.entries(counts || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
 }
 
-/** The query string for the memory list or search. Only the list reads
- * `project`; search ignores parameters it does not know. */
-function memoryQuery({ q = "", category = "", tags = [], source = "", project = "" } = {}) {
-  const qs = new URLSearchParams();
-  if (q.trim()) qs.set("q", q);
-  if (project) qs.set("project", project);
-  if (category) qs.set("category", category);
-  if (tags.length) qs.set("tags", tags.join(","));
-  if (source) qs.set("source", source);
-  qs.set("limit", "200");
-  return qs.toString();
-}
-
 /** A long text cut to `n` characters with an ellipsis. */
 const truncate = (s, n) => (s.length > n ? s.slice(0, n) + "…" : s);
 
@@ -406,7 +393,7 @@ function exportFileName(format, now = new Date()) {
 if (typeof module !== "undefined") {
   module.exports = {
     isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, parseWikiLine, snippetParts,
-    watermarkTime, proposalClaims, elapsed, isRunStatus, plural, addTag, filterEntities, topTags, memoryQuery,
+    watermarkTime, proposalClaims, elapsed, isRunStatus, plural, addTag, filterEntities, topTags,
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
