@@ -149,7 +149,7 @@ function todayView() {
   const sum = summarizeRecent(t.recent, t.now);
   const waiting = waitingItems({ reviews: t.reviews, decisions: t.decisions, overdue: t.overdue });
   return h("div", { class: "today" },
-    h("h1", { class: "today-h" }, headline(t.now, sum.today, waiting.length, waitingCapped(t.reviews, t.overdue))),
+    h("h1", { class: "today-h" }, headline(t.now, { captured: sum.today, capturedCapped: t.recentCapped, waiting: waiting.length, waitingCapped: waitingCapped(t.reviews, t.overdue) })),
     t.error && note("err", t.error),
     t.loading && !t.recent.length && h("div", { role: "status" }, spinner(), " Loading today"),
     controlStrip(sum, waiting),

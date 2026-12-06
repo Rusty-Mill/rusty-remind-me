@@ -91,9 +91,9 @@ test("waitingItems: reviews, then contradictions, then overdue reminders, each w
 });
 
 test("headline: the day, what is new, what needs Nano, in words", () => {
-  assert.equal(T.headline(NOW, 38, 3), "Sunday 6 December: 38 new memories, 3 things need you");
-  assert.equal(T.headline(NOW, 1, 1), "Sunday 6 December: 1 new memory, 1 thing needs you");
-  assert.equal(T.headline(NOW, 0, 0), "Sunday 6 December: nothing new yet, nothing needs you");
+  assert.equal(T.headline(NOW, { captured: 38, waiting: 3 }), "Sunday 6 December: 38 new memories, 3 things need you");
+  assert.equal(T.headline(NOW, { captured: 1, waiting: 1 }), "Sunday 6 December: 1 new memory, 1 thing needs you");
+  assert.equal(T.headline(NOW, { captured: 0, waiting: 0 }), "Sunday 6 December: nothing new yet, nothing needs you");
 });
 
 test("healthOf: healthy with facts, problems named, nothing for no status", () => {
@@ -111,7 +111,8 @@ test("waitingCapped: a full page from either source makes the count a lower boun
   assert.equal(T.waitingCapped(n(9), n(99)), false);
   assert.equal(T.waitingCapped(n(T.REVIEWS_CAP), []), true, "the digest lists at most 10 reviews");
   assert.equal(T.waitingCapped([], n(T.OVERDUE_CAP)), true, "one reminders read returns at most 100");
-  assert.equal(T.headline(NOW, 2, 10, true), "Sunday 6 December: 2 new memories, 10+ things need you");
+  assert.equal(T.headline(NOW, { captured: 2, waiting: 10, waitingCapped: true }), "Sunday 6 December: 2 new memories, 10+ things need you");
+  assert.equal(T.headline(NOW, { captured: 1000, capturedCapped: true, waiting: 0 }), "Sunday 6 December: 1000+ new memories, nothing needs you", "a capped count stays a lower bound");
 });
 
 test("reminderRefusal: only a cleared outcome is success", () => {

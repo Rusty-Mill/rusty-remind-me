@@ -155,11 +155,12 @@ function reminderRefusal(o) {
 }
 
 /** The page's one-line headline: the day, what is new, what needs Nano. */
-function headline(now, captured, waiting, capped = false) {
+function headline(now, { captured, capturedCapped = false, waiting, waitingCapped = false }) {
   const day = new Date(now).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  const news = captured === 0 ? "nothing new yet" : captured + (captured === 1 ? " new memory" : " new memories");
-  const n = waiting + (capped ? "+" : "");
-  const needs = waiting === 0 ? "nothing needs you" : n + (waiting === 1 && !capped ? " thing needs you" : " things need you");
+  const c = captured + (capturedCapped ? "+" : "");
+  const news = captured === 0 && !capturedCapped ? "nothing new yet" : c + (captured === 1 && !capturedCapped ? " new memory" : " new memories");
+  const n = waiting + (waitingCapped ? "+" : "");
+  const needs = waiting === 0 ? "nothing needs you" : n + (waiting === 1 && !waitingCapped ? " thing needs you" : " things need you");
   return `${day}: ${news}, ${needs}`;
 }
 

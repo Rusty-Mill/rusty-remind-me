@@ -22,7 +22,8 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - `today.test.js`: 11 Node tests for the day boundaries, the counts, tickets, open actions, the waiting list, the headline and the health line. They pass in UTC, Chicago, Kolkata and Auckland time.
 - `memories_test.rs` and the store's list test cover the `memory_type` filter.
-- `smoke.playwright.js` checks that Today is the landing view, that its numbers match the API, that Done clears an overdue reminder, and that a ticket opens its memory by keyboard.
+- `smoke.playwright.js` checks that Today is the landing view, that its numbers match the API, that Done clears an overdue reminder, that a memory added from Today joins the feed and the count, and that a ticket opens its memory by keyboard.
+- Today refreshes after every add, edit, delete, reminder change and chip change (all go through `loadMemories`). The headline keeps the "N+" of a capped count.
 
 ## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
 

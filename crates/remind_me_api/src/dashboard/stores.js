@@ -51,6 +51,8 @@ async function loadMemories() {
   const b = S.browse, ticket = ++memoriesTicket;
   S.mem.loading = true; render();
   if (S.view === "item" && S.arg) loadItem(S.arg);
+  // Every add, edit, delete, reminder and chip change comes through here.
+  if (S.view === "today") loadToday();
   const searching = b.q.trim() !== "";
   try {
     const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery({ ...b, project: S.project }));
@@ -81,7 +83,6 @@ function setProject(name) {
   S.project = name;
   try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
   loadMemories();
-  if (S.view === "today") loadToday();
 }
 
 let itemTicket = 0;
