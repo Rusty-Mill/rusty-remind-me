@@ -90,19 +90,27 @@ function actionItems(memories, now = Date.now()) {
     .sort((a, b) => (b.open - a.open) || (due(a) - due(b)));
 }
 
+/** Whether a page of GET /api/memories holds every action item: false when
+ * the server ignored the type filter (a row of another type came back) or
+ * more pages remain. Then the tab says it shows only part. */
+function actionItemsComplete(page) {
+  if (!page || !Array.isArray(page.memories)) return false;
+  return !page.has_more && page.memories.every(m => m.memory_type === "action_item");
+}
+
 if (typeof module !== "undefined") {
   const L = require("./logic.js");
   // The page shares one scope; under Node, logic.js's helpers come in here.
   globalThis.formatDay = L.formatDay;
   globalThis.isPast = L.isPast;
-  module.exports = { DECISION_GROUPS, decisionsPath, actionItemsPath, waitingCount, groupDecisions, reviewLabel, decisionName, writeRequest, actionItem, actionItems };
+  module.exports = { DECISION_GROUPS, decisionsPath, actionItemsPath, waitingCount, groupDecisions, reviewLabel, decisionName, writeRequest, actionItem, actionItems, actionItemsComplete };
 }
 
 // --- State and loading ------------------------------------------------------
 
 /** The screen's own state: what was loaded for which project, the group
  * filter, and the open action panel `{id, field, value}`. */
-const DEC = { key: null, loading: false, error: null, data: null, items: null, itemsError: null, group: "", panel: null };
+const DEC = { key: null, loading: false, error: null, data: null, items: null, itemsComplete: true, itemsError: null, group: "", panel: null };
 
 let decisionsTicket = 0;
 /** Load decisions and action items for the chip's project, unless already
@@ -117,7 +125,10 @@ async function loadDecisions(force = false) {
   if (ticket !== decisionsTicket) return;
   if (decisions.status === "fulfilled" && decisions.value && decisions.value.counts) DEC.data = decisions.value;
   else DEC.error = "Could not load decisions" + errorText(decisions);
-  if (items.status === "fulfilled" && items.value && Array.isArray(items.value.memories)) DEC.items = items.value.memories;
+  if (items.status === "fulfilled" && items.value && Array.isArray(items.value.memories)) {
+    DEC.items = items.value.memories;
+    DEC.itemsComplete = actionItemsComplete(items.value);
+  }
   else DEC.itemsError = "Could not load action items" + errorText(items);
   DEC.loading = false;
   render();
@@ -142,7 +153,7 @@ function decisionsView() {
       h("button", { type: "button", onclick: () => loadDecisions(true), disabled: DEC.loading }, DEC.loading && spinner(), "Refresh")),
     h("nav", { class: "subnav", "aria-label": "Decisions tabs" },
       h("a", { href: routeHash("decisions"), "aria-current": tab === "decisions" ? "page" : null }, "Decisions", counts && " (" + DECISION_GROUPS.reduce((n, g) => n + counts[g.id], 0) + ")"),
-      h("a", { href: routeHash("decisions", "actions"), "aria-current": tab === "actions" ? "page" : null }, "Action items", DEC.items && " (" + items.filter(i => i.open).length + " open)")),
+      h("a", { href: routeHash("decisions", "actions"), "aria-current": tab === "actions" ? "page" : null }, "Action items", DEC.items && " (" + items.filter(i => i.open).length + (DEC.itemsComplete ? "" : "+") + " open)")),
     tab === "actions" ? actionItemsTab(items) : decisionsTab());
 }
 
@@ -241,12 +252,13 @@ async function saveDecision(p) {
 function actionItemsTab(items) {
   if (DEC.itemsError) return note("err", DEC.itemsError);
   if (!DEC.items) return h("div", { role: "status" }, spinner(), " Loading action items");
-  if (!items.length) return empty("No action items", S.project ? "None recorded in " + S.project + "." : "Action items saved to remind-me show here.");
-  return h("div", { class: "table-wrap" }, h("table", { class: "dec-items" },
+  const partial = !DEC.itemsComplete && note("warn", "Some action items may be missing: this shows the ones in a single page of 100 memories. A complete list needs the action-item filter on the memory list (card #1687).");
+  if (!items.length) return h("div", null, partial, empty("No action items" + (DEC.itemsComplete ? "" : " found"), S.project ? "None recorded in " + S.project + "." : "Action items saved to remind-me show here."));
+  return h("div", { class: "stack" }, partial, h("div", { class: "table-wrap" }, h("table", { class: "dec-items" },
     h("thead", null, h("tr", null, ["Action", "Owner", "Due", "Status"].map(t => h("th", { scope: "col" }, t)))),
     h("tbody", null, items.map(it => h("tr", { class: it.open ? null : "done" },
       h("td", null, h("a", { href: routeHash("item", it.id) }, truncate(it.text, 160)), it.project && h("div", { class: "meta" }, it.project)),
       h("td", null, it.owner || h("span", { class: "meta" }, "None")),
       h("td", null, it.due ? [formatDay(it.due), it.overdue && h("span", { class: "chip due" }, "Overdue")] : h("span", { class: "meta" }, "None")),
-      h("td", null, it.status))))));
+      h("td", null, it.status)))))));
 }

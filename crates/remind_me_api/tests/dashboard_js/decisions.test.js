@@ -65,3 +65,12 @@ test("actionItems: only action items, open first by due, overdue flagged", () =>
   assert.equal(items[3].status, "done");
   assert.equal(items[3].overdue, false);
 });
+
+test("actionItemsComplete: only a full, filtered page is the whole list", () => {
+  const item = { memory_type: "action_item" };
+  assert.equal(D.actionItemsComplete({ memories: [item], has_more: false }), true);
+  assert.equal(D.actionItemsComplete({ memories: [], has_more: false }), true);
+  assert.equal(D.actionItemsComplete({ memories: [item], has_more: true }), false, "more pages");
+  assert.equal(D.actionItemsComplete({ memories: [item, { memory_type: "fact" }], has_more: false }), false, "filter ignored");
+  assert.equal(D.actionItemsComplete(null), false);
+});

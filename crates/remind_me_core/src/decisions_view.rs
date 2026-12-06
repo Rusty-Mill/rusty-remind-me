@@ -34,7 +34,7 @@ use crate::models::Memory;
 use crate::review::{self, ReviewState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const DECISION: &str = "decision";
 
@@ -88,7 +88,9 @@ pub struct DecisionEntry {
     /// `metadata.review.due`, as stored.
     pub review_due: Option<String>,
     pub outcome: Option<String>,
-    /// The decision that replaced this one.
+    /// The decision that replaced this one, when that is a listed decision
+    /// too; a hidden or non-decision successor is left out (the decision
+    /// still counts as resolved).
     pub superseded_by: Option<String>,
     /// The decisions this one replaced, by id.
     pub supersedes: Vec<String>,
@@ -147,6 +149,9 @@ pub fn view_of(
             supersedes.entry(by).or_default().push(m.id.clone());
         }
     }
+    // A replacement is named only when it is itself a listed decision: a
+    // sensitive, quarantined or deleted successor stays unmentioned.
+    let visible: HashSet<&str> = shown.iter().map(|m| m.id.as_str()).collect();
     let wanted = |m: &&&Memory| {
         (query.include_resolved || crate::decisions_log::is_live(m))
             && query.project.as_deref().is_none_or(|p| in_project(m, p))
@@ -157,7 +162,9 @@ pub fn view_of(
         .map(|m| {
             let mut replaced = supersedes.remove(m.id.as_str()).unwrap_or_default();
             replaced.sort();
-            entry(m, now, replaced, conflicts.get(m.id.as_str()))
+            let mut e = entry(m, now, replaced, conflicts.get(m.id.as_str()));
+            e.superseded_by = e.superseded_by.filter(|by| visible.contains(by.as_str()));
+            e
         })
         .collect();
     entries.sort_by(|a, b| (&b.date, &b.created_at, &b.id).cmp(&(&a.date, &a.created_at, &a.id)));
@@ -342,6 +349,35 @@ mod tests {
             project: None,
             include_resolved: true,
         }
+    }
+
+    #[test]
+    fn a_hidden_successor_is_never_named() {
+        let mut old = decision("old", "x");
+        old.superseded_by = Some("secret".into());
+        let mut secret = decision("secret", "y");
+        secret.sensitive = true;
+        let mut kept = decision("kept", "z");
+        kept.superseded_by = Some("new".into());
+        let view = view_of(
+            &[old, secret, kept, decision("new", "w")],
+            &[],
+            &all_of(),
+            now(),
+        );
+        let old = view
+            .decisions
+            .iter()
+            .find(|d| d.id == "old")
+            .expect("listed");
+        assert_eq!(old.superseded_by, None);
+        assert_eq!(old.group, DecisionGroup::Resolved, "still resolved");
+        let kept = view
+            .decisions
+            .iter()
+            .find(|d| d.id == "kept")
+            .expect("listed");
+        assert_eq!(kept.superseded_by.as_deref(), Some("new"));
     }
 
     #[test]
