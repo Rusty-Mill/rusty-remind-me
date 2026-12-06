@@ -153,6 +153,17 @@ async function eachScreen(page, visit) {
     await page.keyboard.press("Control+k");
     const palette = page.getByRole("dialog", { name: "Command palette" });
     await palette.waitFor();
+    // Arrow moves keep the selection visible when the list overflows its box.
+    await page.setViewportSize({ width: 1440, height: 320 });
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(100);
+    const shown = await page.evaluate(() => {
+      const list = document.getElementById("pal-list"), opt = list.querySelector("[aria-selected=true]");
+      const a = list.getBoundingClientRect(), b = opt.getBoundingClientRect();
+      return list.scrollHeight > list.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1;
+    });
+    if (!shown) failures.push(`${theme} palette selection is not scrolled into view`);
+    await page.setViewportSize({ width: 1440, height: 900 });
     if (theme === "light" || SHOTS) {
       await page.keyboard.type("dia");
       const bad = await page.evaluate(lowContrast);

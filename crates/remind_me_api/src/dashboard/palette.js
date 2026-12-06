@@ -42,6 +42,7 @@ function paletteKey(e) {
     e.preventDefault();
     const step = e.key === "ArrowDown" ? 1 : -1;
     p.sel = (p.sel + step + items.length) % items.length;
+    p.reveal = true;
     renderModal();
   } else if (e.key === "Tab") {
     e.preventDefault(); // the input is the palette's one stop; the page behind is inert
@@ -49,6 +50,19 @@ function paletteKey(e) {
     e.preventDefault();
     if (items[p.sel]) runPaletteEntry(items[p.sel]);
   }
+}
+
+/** After each render: the list keeps where it was scrolled (a render
+ * replaces it), and an arrow move scrolls the new selection into view. */
+function syncPaletteScroll() {
+  const p = S.palette, list = document.getElementById("pal-list");
+  if (!p || !list) return;
+  list.scrollTop = p.scroll || 0;
+  if (!p.reveal) return;
+  p.reveal = false;
+  const opt = document.getElementById("pal-" + p.sel);
+  if (opt) opt.scrollIntoView({ block: "nearest" });
+  p.scroll = list.scrollTop;
 }
 
 const PALETTE_KIND = { view: "Go to", project: "Filter", wiki: "Page", memory: "Memory", search: "Search" };
@@ -66,8 +80,8 @@ function paletteLayer() {
         placeholder: "Jump to a view, project, wiki page or memory id…", "aria-label": "Command",
         role: "combobox", "aria-expanded": "true", "aria-controls": "pal-list", "aria-autocomplete": "list",
         "aria-activedescendant": items.length ? optId(p.sel) : null,
-        oninput: e => { p.q = e.target.value; p.sel = 0; renderModal(); }, onkeydown: paletteKey }),
-      h("ul", { id: "pal-list", role: "listbox", "aria-label": "Matches" }, items.map((it, i) =>
+        oninput: e => { p.q = e.target.value; p.sel = 0; p.scroll = 0; renderModal(); }, onkeydown: paletteKey }),
+      h("ul", { id: "pal-list", role: "listbox", "aria-label": "Matches", onscroll: e => { p.scroll = e.target.scrollTop; } }, items.map((it, i) =>
         h("li", { id: optId(i), role: "option", "aria-selected": String(i === p.sel),
           onclick: () => runPaletteEntry(it), onmousemove: () => { if (p.sel !== i) { p.sel = i; renderModal(); } } },
           h("span", { class: "kind" }, PALETTE_KIND[it.kind]), h("span", null, it.label)))),

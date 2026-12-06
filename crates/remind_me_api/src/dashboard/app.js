@@ -114,7 +114,7 @@ function schedule(which) {
     const { app, modal } = pending;
     pending = { app: false, modal: false, frame: 0 };
     if (app) mount(appRoot, shell());
-    if (modal) mount(modalRoot, modalLayer());
+    if (modal) { mount(modalRoot, modalLayer()); syncPaletteScroll(); }
     // While a form, the palette or the key form is open, the page behind it
     // takes no focus or clicks, so Tab cannot leave an aria-modal dialog.
     appRoot.inert = !!(S.modal || S.palette || S.keyAsk);
