@@ -190,6 +190,8 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("api.js", include_str!("dashboard/api.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
+    ("item_logic.js", include_str!("dashboard/item_logic.js")),
+    ("item.js", include_str!("dashboard/item.js")),
     ("search.js", include_str!("dashboard/search.js")),
     ("timeline.js", include_str!("dashboard/timeline.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
@@ -681,6 +683,87 @@ pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params)
             let version = remind_me_core::version::of_memory(&memory);
             with_version(memory, version)
         }
+        Ok(None) => err(404, "Not found"),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `GET /api/memories/{memory_id}/history`: the memory's revisions, newest
+/// first, and its entities, topics and references (Mill Board #1691).
+/// Read-only, as Nano approved it on #764 (2026-12-04). `limit` defaults to
+/// 20 and is capped at `provenance::REVISIONS_MAX`.
+pub fn api_history(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let limit = match int_query(req, "limit", 20) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match core::provenance::trail(store, &params["memory_id"], limit) {
+        Ok(Some(trail)) => ok(trail),
+        Ok(None) => err(404, "Not found"),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// The body of `POST /api/memories/{memory_id}/revert`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevertBody {
+    revision_id: i64,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `POST /api/memories/{memory_id}/revert`: restore a revision through
+/// `history::revert`, the path `remind_me_revert` takes, so a revert keeps
+/// its rules (a new revision first, quarantine, dialog rows refused).
+/// Approved by Nano for the Item screen (#1691, 2026-12-06). A missing
+/// memory or revision is a 404; a revert that changes nothing is a 200
+/// with `status: no_change`.
+pub fn api_revert(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let body: RevertBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let id = &params["memory_id"];
+    let reason = body.reason.as_deref().filter(|r| !r.trim().is_empty());
+    match core::history::revert(store, id, body.revision_id, reason) {
+        Ok(core::RevertOutcome::MemoryNotFound) => err(404, "Not found"),
+        Ok(core::RevertOutcome::RevisionNotFound) => err(
+            404,
+            format!("Memory {id} has no revision {}", body.revision_id),
+        ),
+        Ok(outcome) => ok(outcome),
+        Err(StoreError::Invalid(reason)) => err(400, reason),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// The body of `POST /api/memories/{memory_id}/feedback`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackBody {
+    signal: vitality::FeedbackSignal,
+    #[serde(default)]
+    query: Option<String>,
+}
+
+/// `POST /api/memories/{memory_id}/feedback`: helpful or unhelpful through
+/// `vitality::record_feedback`, the path `remind_me_feedback` takes. With a
+/// `query` it counts for similar searches only. Approved by Nano for the
+/// Item screen (#1691, 2026-12-06).
+pub fn api_feedback(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    params: &Params,
+) -> (u16, Body) {
+    let body: FeedbackBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let id = &params["memory_id"];
+    match vitality::record_feedback(store, id, body.signal, body.query.as_deref()) {
+        Ok(Some(v)) => ok(json!({ "memory_id": id, "signal": body.signal, "vitality": v })),
         Ok(None) => err(404, "Not found"),
         Err(e) => internal_err(e),
     }
@@ -2016,6 +2099,23 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/memories",
         handler: api_add,
+    },
+    // After the bulk routes: `bulk` is not a memory id they would shadow.
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/revert",
+        handler: api_revert,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/feedback",
+        handler: api_feedback,
+    },
+    // Five segments, so it cannot shadow `/api/memories/{memory_id}`.
+    Route {
+        methods: &["GET"],
+        pattern: "/api/memories/{memory_id}/history",
+        handler: api_history,
     },
     Route {
         methods: &["GET"],
