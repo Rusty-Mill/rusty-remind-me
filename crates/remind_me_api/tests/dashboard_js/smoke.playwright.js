@@ -322,8 +322,7 @@ async function eachScreen(page, visit) {
     const actions = (await get("/memories?memory_type=action_item&limit=100")).memories
       .filter(m => !m.outcome && !["done", "dropped"].includes(m.metadata && m.metadata.status)).length;
     assert.equal(await cell("Open actions"), String(actions), "open actions match the API");
-    const decided = (await get("/decisions")).counts;
-    const reviews = (decided.due || 0) + (decided.contradicted || 0);
+    const reviews = (await get("/digest?since_days=1")).reviews_due.length;
     const overdue = (await get("/reminders?when=overdue&limit=100")).memories;
     assert.equal(await cell("Waiting on you"), String(reviews + overdue.length), "waiting on you matches the API");
     assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length);

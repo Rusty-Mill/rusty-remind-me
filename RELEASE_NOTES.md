@@ -7,13 +7,13 @@ Dated entries, newest first. One entry per merged pull request.
 ### Added
 - Today (`#today`) is the landing screen. A headline names the day, what is new and how much needs you. The control strip shows memories captured today (and the change against yesterday), decisions in the last 48 hours, open action items, and how many things wait on you.
 - A feed of today's and yesterday's memories as tickets: the kind is written out beside its colour swatch, then the first line, who wrote it, the project or source, and the local time. A ticket opens the memory.
-- Waiting on you, in magenta (reserved for this): decisions due for review and contradicted decisions from `GET /api/decisions` (#1692; Review and Compare open Decisions, where reviews are saved), then overdue reminders (Done clears the reminder; a refusal, such as a read-only key's, is shown). The project chip narrows the decisions too.
+- Waiting on you, in magenta (reserved for this): decisions due for review (Open), and overdue reminders (Done clears the reminder). Contradiction candidates join this list once `GET /api/decisions` lands (#1692).
 - One health line from `GET /api/status`: healthy or what is wrong, the version, the memory count, the last backup, and the wiki compile backlog.
 - `GET /api/memories?memory_type=` (#764 API decision, approved by Nano 2026-12-04): only memories of that type; blank means no filter. It is additive, with no MCP tool or schema change.
 
 ### Changed
 - The reminder windows that Today showed before now sit folded under "All reminders" at the foot of Today.
-- The project chip narrows Today's counts, feed and decisions. Overdue reminders cover every project, and the panel says so.
+- The project chip narrows Today's counts and feed. Reviews and reminders still cover every project, and the panel says so.
 
 ### Limits
 - Counts come from paging existing routes, 100 at a time: up to 1,000 recent memories and 500 action items. Past that, a count shows as "N+".
