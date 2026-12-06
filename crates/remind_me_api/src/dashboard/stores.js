@@ -114,10 +114,11 @@ async function loadItem(id) {
 }
 
 /** Restore revision `revisionId` (`POST /api/memories/{id}/revert`).
- * Returns the server's answer; a change reloads the memory and its history. */
+ * Returns the server's answer. Any answer but a refusal reloads the memory
+ * and its history: "no change" may mean another tab restored it first. */
 async function revertMemory(id, revisionId) {
   const o = await api("/memories/" + encodeURIComponent(id) + "/revert", { method: "POST", body: { revision_id: revisionId } });
-  if (o.status === "reverted") await loadMemories();
+  if (!o.error) await loadMemories();
   return o;
 }
 
