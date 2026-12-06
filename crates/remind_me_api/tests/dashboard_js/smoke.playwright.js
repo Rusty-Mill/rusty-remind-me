@@ -1,7 +1,9 @@
 // Browser smoke test for the dashboard: every screen and form opens without an
 // error, nothing is fetched from another host, first paint is quick, text
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
-// sideways.
+// sideways. The shell (#1686): every view is reachable by the rail, the
+// command palette and its URL; the project chip filters the memory list; the
+// palette works from the keyboard alone.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -14,7 +16,8 @@ const assert = require("node:assert/strict");
 const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
-const VIEWS = ["Browse", "Stats", "Wiki", "Entities", "Projects", "Reminders", "Searches", "Dialogs"];
+const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"];
+const ADMIN = ["Stats", "Projects", "Saved searches", "API key"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 
 /** Every element with its own text whose contrast against the colour behind
@@ -54,11 +57,17 @@ function lowContrast() {
   return bad;
 }
 
-async function open(page, name) {
-  const tabs = page.getByRole("navigation", { name: "Views" });
-  await tabs.getByRole("button", { name: new RegExp("^" + name) }).click();
+async function open(page, name, nav = "Views") {
+  const tabs = page.getByRole("navigation", { name: nav });
+  await tabs.getByRole("link", { name: new RegExp("^" + name) }).click();
   await tabs.locator("[aria-current=page]", { hasText: name }).waitFor();
   await page.waitForLoadState("networkidle");
+}
+
+/** Every screen: the rail's views, then Admin's pages. */
+async function eachScreen(page, visit) {
+  for (const v of VIEWS) { await open(page, v); await visit(v); }
+  for (const a of ADMIN) { await open(page, a, "Admin"); await visit("admin-" + a); }
 }
 
 (async () => {
@@ -99,13 +108,12 @@ async function open(page, name) {
     await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
     const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert.equal(ground, theme === "light" ? "rgb(244, 245, 247)" : "rgb(17, 19, 22)", "data-theme overrides the OS scheme");
-    for (const v of VIEWS) {
-      await open(page, v);
+    await eachScreen(page, async v => {
       const bad = await page.evaluate(lowContrast);
       if (bad.length) failures.push(`${theme} ${v} contrast: ${bad.slice(0, 5).join("; ")}`);
-      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-${v.toLowerCase()}.png`, fullPage: true });
-    }
-    await open(page, "Browse");
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-${v.toLowerCase().replace(/ /g, "-")}.png`, fullPage: true });
+    });
+    await open(page, "Search");
     for (const [button, title] of MODALS) {
       await page.locator("header.top").getByRole("button", { name: button }).click();
       const dialog = page.getByRole("dialog", { name: title });
@@ -122,7 +130,7 @@ async function open(page, name) {
     const firstPage = page.locator("aside .sidebtn").first();
     if (await firstPage.count()) { await firstPage.click(); await page.locator("article.panel").waitFor(); }
     await page.locator(".mem, .empty, article").first().waitFor();
-    await open(page, "Browse");
+    await open(page, "Search");
     const clock = page.getByRole("button", { name: "Set reminder" }).first();
     if (await clock.count()) {
       await clock.click();
@@ -149,11 +157,82 @@ async function open(page, name) {
       await page.keyboard.press("Escape");
       await reader.waitFor({ state: "detached", timeout: 2000 });
     } else failures.push("no memory to read: seed one");
-    // Typing in the search box keeps focus through the re-render.
+    // Typing in the rail's search box keeps focus through the re-render, and
+    // from another view it lands on Search.
+    await open(page, "Wiki");
     await page.getByLabel("Search memories").fill("SQLite");
     await page.waitForTimeout(400);
     await page.waitForLoadState("networkidle");
     assert.equal(await page.evaluate(() => document.activeElement.id), "search", "the search box keeps focus");
+    assert.equal(new URL(page.url()).hash, "#search");
+    await page.getByLabel("Search memories").fill("");
+    await page.waitForTimeout(400);
+    await page.waitForLoadState("networkidle");
+
+    // The palette, keyboard only: open, jump to a view by a spoken name.
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.waitFor();
+    // Arrow moves keep the selection visible when the list overflows its box.
+    await page.setViewportSize({ width: 1440, height: 320 });
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(100);
+    const shown = await page.evaluate(() => {
+      const list = document.getElementById("pal-list"), opt = list.querySelector("[aria-selected=true]");
+      const a = list.getBoundingClientRect(), b = opt.getBoundingClientRect();
+      return list.scrollHeight > list.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1;
+    });
+    if (!shown) failures.push(`${theme} palette selection is not scrolled into view`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (theme === "light" || SHOTS) {
+      await page.keyboard.type("dia");
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} palette contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-palette.png` });
+      await page.keyboard.press("Control+a");
+    }
+    // Tab stays in the palette: the page behind it is inert.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.k), "palette-q", "focus stays in the palette");
+    assert.equal(await page.evaluate(() => document.getElementById("app").inert), true, "the page behind is inert");
+    await page.keyboard.type("dialogs");
+    await page.keyboard.press("Enter");
+    await palette.waitFor({ state: "detached", timeout: 2000 });
+    assert.equal(new URL(page.url()).hash, "#sources", "the palette jumps to Sources");
+
+    // A memory by id, through the palette, then by its URL.
+    const id = await page.evaluate(() => S.mem.list[0] && S.mem.list[0].id);
+    if (id) {
+      await page.keyboard.press("Control+k");
+      await palette.waitFor();
+      await page.keyboard.type(id);
+      await page.keyboard.press("Enter");
+      await page.locator("main .mem").waitFor();
+      assert.equal(new URL(page.url()).hash, "#item-" + id);
+    }
+    await page.goto(BASE + "/#wiki-dialog-store", { waitUntil: "networkidle" });
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    if (await page.locator("aside .sidebtn").count()) await page.locator("article.panel").waitFor();
+
+    // The project chip filters the memory list and survives a reload.
+    const chips = page.getByRole("group", { name: "Project" });
+    if (await chips.count()) {
+      await open(page, "Search");
+      const all = await page.locator("main .mem").count();
+      const chip = chips.getByRole("button").nth(1);
+      const name = await chip.innerText();
+      await chip.click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      const some = await page.locator("main .mem").count();
+      if (!(some < all)) failures.push(`${theme} chip ${name} did not narrow the list (${some} of ${all})`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-chip.png` });
+      await page.reload({ waitUntil: "networkidle" });
+      assert.equal(await chips.getByRole("button", { pressed: true }).innerText(), name, "the chip is kept");
+      await chips.getByRole("button", { name: "All projects" }).click();
+      await page.waitForLoadState("networkidle");
+    }
     if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
     await ctx.close();
   }
@@ -164,17 +243,16 @@ async function open(page, name) {
     await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
     const page = await ctx.newPage();
     await page.goto(BASE + "/", { waitUntil: "networkidle" });
-    for (const v of VIEWS) {
-      await open(page, v);
+    await eachScreen(page, async v => {
       const wide = await page.evaluate(() => document.documentElement.scrollWidth);
       if (wide > 390) failures.push(`390px ${v} is ${wide}px wide`);
-      if (SHOTS && v === "Browse") await page.screenshot({ path: `${SHOTS}/mobile-browse.png` });
-    }
+      if (SHOTS && (v === "Search" || v === "Today")) await page.screenshot({ path: `${SHOTS}/mobile-${v.toLowerCase()}.png` });
+    });
     await ctx.close();
   }
 
   await browser.close();
   if (foreign.length) failures.push("requests to other hosts: " + [...new Set(foreign)].join(", "));
   if (failures.length) { console.error("FAIL\n" + failures.join("\n")); process.exit(1); }
-  console.log("ok: " + VIEWS.length + " screens, " + MODALS.length + " forms, light and dark, 390 px");
+  console.log("ok: " + (VIEWS.length + ADMIN.length) + " screens, " + MODALS.length + " forms, light and dark, 390 px");
 })().catch(e => { console.error(e); process.exit(1); });

@@ -388,7 +388,8 @@ const MODALS = {
       "Delete", () => deleteSavedSearch(m.name)) },
 };
 
-/** The modal layer: the open modal, then the key form above it if asked. */
+/** The modal layer: the open modal or the command palette, then the key
+ * form above either if asked. */
 function modalLayer() {
   const m = S.modal;
   const def = m && MODALS[m.kind];
@@ -398,5 +399,6 @@ function modalLayer() {
         h("div", { class: "row between" }, h("h2", { id: "modal-title" }, def.title(m)),
           h("button", { class: "icon", type: "button", onclick: closeModal, title: "Close", "aria-label": "Close" }, icon("x"))),
         def.body(m))),
+    S.palette && paletteLayer(),
     S.keyAsk && keyForm());
 }

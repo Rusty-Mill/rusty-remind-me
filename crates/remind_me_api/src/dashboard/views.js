@@ -14,8 +14,8 @@ const linkPill = (label, onclick) => h("button", { class: "pill", type: "button"
 
 /** Show only tagged memories: add one tag to the Browse filter. */
 function filterByTag(tag) {
-  S.view = "browse";
   if (!S.browse.tags.includes(tag)) S.browse.tags = [...S.browse.tags, tag];
+  go("search");
   browseChanged();
 }
 
@@ -35,14 +35,14 @@ function memoryCard(m) {
   return h("article", { class: "mem" },
     h("div", { class: "row" },
       catBadge(m.category),
-      h("code", { class: "meta" }, m.id),
+      h("a", { class: "meta mono", href: routeHash("item", m.id), title: "Open this memory" }, m.id),
       m.source === "chat_import" && m.metadata && m.metadata.filename && h("span", { class: "meta" }, "← " + m.metadata.filename),
       h("div", { class: "acts" },
         h("button", { type: "button", onclick: () => openModal({ kind: "read", memory: m }), title: "Read from the title down to the original" }, "Read"),
         h("button", { class: "icon", type: "button", onclick: copy, title: "Copy", "aria-label": "Copy" }, icon("copy")),
         // A summary links to its verbatim dialog by capture id (#1651).
         m.capture_id && m.metadata && m.metadata.type === "summary" &&
-          h("button", { type: "button", onclick: () => openDialog(m.capture_id), title: "Open dialog" }, "Dialog"),
+          h("button", { type: "button", onclick: () => go("sources", m.capture_id), title: "Open dialog" }, "Dialog"),
         h("button", { class: "icon" + (m.remind_at ? " on" : ""), type: "button", onclick: () => openModal({ kind: "reminder", memory: m }),
           title: m.remind_at ? "Change reminder" : "Set reminder", "aria-label": m.remind_at ? "Change reminder" : "Set reminder" }, icon("clock")),
         h("button", { class: "icon", type: "button", onclick: () => openModal({ kind: "memory", memory: m }), title: "Edit", "aria-label": "Edit" }, icon("edit")),
@@ -76,17 +76,18 @@ function browseSide() {
     h("div", { class: "row", style: "gap:4px" }, topTags(stats.tags, 15).map(([t]) => tagPill(t, () => filterByTag(t)))));
 }
 
+// The query is typed in the rail's search box (app.js), so there is one box.
 function browseView() {
   const b = S.browse, list = S.mem.list;
-  const filtered = b.q || b.category || b.tags.length;
+  const filtered = b.q || b.category || b.tags.length || S.project;
   return h("div", null,
-    h("div", { class: "row", style: "margin-bottom:12px" },
-      h("label", { class: "grow" }, h("span", { class: "lbl", hidden: true }, "Search memories"),
-        h("input", { type: "search", k: "browse-q", id: "search", value: b.q, placeholder: "Search memories… (Ctrl+K)", "aria-label": "Search memories",
-          oninput: e => { b.q = e.target.value; browseChanged(); } })),
+    h("div", { class: "row between", style: "margin-bottom:12px" },
+      h("h2", { class: "title" }, b.q.trim() ? "Search: " + b.q.trim() : "Memories"),
       // Disabled rather than hidden while the box is empty: nothing to save yet.
       h("button", { type: "button", disabled: !b.q.trim(), title: b.q.trim() ? "Save this query and its filters" : "Type a query first",
         onclick: () => openModal({ kind: "saveSearch", initial: { query: b.q, category: b.category, tags: b.tags } }) }, icon("bookmark"), "Save search")),
+    // Search has no project filter yet (#1689 adds it); say so, not filter silently.
+    S.project && b.q.trim() && note("info", "Search covers every project; the " + S.project + " chip filters the list only."),
     b.tags.length > 0 && h("div", { class: "row", style: "margin-bottom:10px" },
       h("span", { class: "meta" }, "Filtered by:"),
       b.tags.map(t => removablePill(t, () => { b.tags = b.tags.filter(x => x !== t); browseChanged(); })),
@@ -138,6 +139,7 @@ function statsView() {
     panel("Vault trend", h("div", { class: "meta", style: "margin:-6px 0 10px" }, plural(snaps.length, "daily snapshot")), trendChart(snaps)),
     panel("Top tags", bars(Object.fromEntries(topTags(st.tags, 10)))),
     panel("Server", h("div", { class: "kv" },
+      h("div", null, "Version ", h("code", null, S.version || "unknown")),
       h("div", null, "Database ", h("code", null, st.db_path || "~/.remind-me/memory.db")),
       h("div", null, "Size ", h("code", null, (st.db_size_mb || 0) + " MB")),
       h("div", null, "Search engine ", h("code", null, "SQLite FTS5")),
@@ -177,7 +179,7 @@ function digestPanel() {
 
 // --- Wiki -------------------------------------------------------------------
 
-function wikiNavigate(slug) { S.wiki.q = ""; S.wiki.results = null; openWikiPage(slug); }
+function wikiNavigate(slug) { S.wiki.q = ""; S.wiki.results = null; go("wiki", slug); }
 
 function wikiSide() {
   const w = S.wiki, pending = w.status.pending_compile || 0;
@@ -225,14 +227,14 @@ function wikiView() {
       h("div", { class: "row", style: "gap:2px" },
         h("button", { class: "icon", type: "button", title: "Edit page", "aria-label": "Edit page", onclick: () => openModal({ kind: "wikiPage", page: cur }) }, icon("edit")),
         h("button", { class: "icon del", type: "button", title: "Delete page", "aria-label": "Delete page", onclick: () => openModal({ kind: "deleteWiki", page: cur }) }, icon("trash")),
-        h("button", { type: "button", onclick: () => { w.current = null; render(); } }, icon("x"), "Close"))),
+        h("button", { type: "button", onclick: () => go("wiki") }, icon("x"), "Close"))),
     h("article", { class: "panel" }, wikiBody(cur.content),
       linkList("Links", cur.links, it => wikiNavigate(it.slug)), linkList("Backlinks", cur.backlinks, it => wikiNavigate(it.slug))));
 }
 
 // --- Entities ---------------------------------------------------------------
 
-function entityNavigate(name) { S.ent.q = ""; openEntity(name); }
+function entityNavigate(name) { S.ent.q = ""; go("explore", name); }
 
 function entitySide() {
   const e = S.ent, list = filterEntities(e.list, e.q);
@@ -257,7 +259,7 @@ function entityView() {
   return h("div", null,
     h("div", { class: "row between", style: "margin-bottom:10px;align-items:flex-start" },
       h("div", null, h("h2", { style: "font-size:20px" }, ent.name), ent.kind && h("span", { class: "meta" }, ent.kind)),
-      h("button", { type: "button", onclick: () => { e.current = null; render(); } }, icon("x"), "Close")),
+      h("button", { type: "button", onclick: () => go("explore") }, icon("x"), "Close")),
     (ent.aliases || []).length > 0 && h("div", { class: "row", style: "gap:4px;margin-bottom:10px" }, ent.aliases.map(a => h("span", { class: "pill" }, a))),
     h("section", { class: "panel" },
       h("span", { class: "lbl" }, "Facts (" + cur.facts.length + ")"),
@@ -286,7 +288,7 @@ function remindersView() {
         h("button", { type: "button", "aria-pressed": String(r.when === w), onclick: () => { r.when = w; loadReminders(); } }, label)))),
     h("p", { class: "meta", style: "margin:-6px 0 12px" }, REMINDER_WINDOWS.find(([w]) => w === r.when)[2]),
     r.error && note("err", r.error),
-    memoryList(r.list, !r.loading && empty(r.when === "overdue" ? "Nothing overdue" : "No reminders set", "Use the clock button on any memory in Browse to set one.")));
+    memoryList(r.list, !r.loading && empty(r.when === "overdue" ? "Nothing overdue" : "No reminders set", "Use the clock button on any memory in Search to set one.")));
 }
 
 // --- Projects (ADR-0027) ----------------------------------------------------
@@ -350,7 +352,7 @@ function searchesView() {
           h("div", { class: "row", style: "gap:2px" },
             h("button", { type: "button", onclick: () => runSavedSearch(x.name) }, s.running === x.name ? spinner() : icon("play"), "Run"),
             h("button", { class: "icon del", type: "button", title: "Delete", "aria-label": "Delete " + x.name, onclick: () => openModal({ kind: "deleteSearch", name: x.name }) }, icon("trash")))))),
-      s.list.length === 0 && !s.loading && empty("No saved searches yet", "Search in Browse, then use Save search to keep the query and its filters.")),
+      s.list.length === 0 && !s.loading && empty("No saved searches yet", "Search from the rail, then use Save search to keep the query and its filters.")),
     // Results below the list, not in a modal: a search is run to read them.
     run && h("section", { style: "margin-top:22px" },
       h("div", { class: "row between", style: "margin-bottom:10px" },
@@ -368,7 +370,7 @@ function dialogsView() {
   if (d.reading || d.readError) {
     const r = d.reading;
     return h("div", null,
-      h("button", { type: "button", style: "margin-bottom:14px", onclick: closeDialog }, "← Back to dialogs"),
+      h("button", { type: "button", style: "margin-bottom:14px", onclick: () => go("sources") }, "← Back to dialogs"),
       d.readError && note("err", d.readError),
       r && h("div", null,
         h("h2", { style: "font-size:22px;margin-bottom:4px" }, r.title || "Untitled dialog"),
@@ -395,7 +397,7 @@ function dialogsView() {
     d.error && note("err", d.error),
     h("div", { class: "stack" }, items.map(it =>
       h("button", { class: "mem", type: "button", style: "display:block;text-align:left;width:100%", disabled: !it.capture_id,
-        title: it.capture_id ? "Read this dialog" : "This row has no capture id", onclick: () => it.capture_id && openDialog(it.capture_id) },
+        title: it.capture_id ? "Read this dialog" : "This row has no capture id", onclick: () => it.capture_id && go("sources", it.capture_id) },
         h("div", { class: "row between" }, h("b", null, it.title || "Untitled dialog"), h("span", { class: "meta" }, it.source + " · " + when(it.created_at))),
         h("div", { class: "body", style: "color:var(--mute)" }, it.preview + (it.chars > it.preview.length ? "…" : "")),
         h("div", { class: "meta" }, it.chars.toLocaleString() + " chars"))),
@@ -403,4 +405,51 @@ function dialogsView() {
     (d.offset > 0 || d.page.has_more) && h("div", { class: "row", style: "justify-content:center;margin-top:14px" },
       h("button", { type: "button", disabled: d.offset === 0, onclick: () => setDialogOffset(Math.max(0, d.offset - DIALOG_PAGE)) }, "← Newer"),
       h("button", { type: "button", disabled: !d.page.has_more, onclick: () => setDialogOffset(d.offset + DIALOG_PAGE) }, "Older →")));
+}
+
+// --- Shell screens (#1686): Today, Item, Admin and the ones still to come ----
+
+/** A view whose slice has not shipped: what it will be, and where to go now. */
+function comingView(title, card, text, now) {
+  return h("div", { class: "empty" }, h("b", null, title + " is coming"), text + " (card " + card + ").",
+    now && h("div", { class: "row", style: "justify-content:center;margin-top:16px" },
+      now.map(([label, view]) => h("a", { class: "btn", href: routeHash(view) }, label))));
+}
+
+/** Today until its slice (#1687) lands: what is due, from the reminders screen. */
+function todayView() {
+  return h("div", null,
+    note("info", "The full Today view, a daily feed and what waits on you, is coming (card #1687). Until then it shows your reminders."),
+    h("div", { style: "margin-top:14px" }, remindersView()));
+}
+
+/** `#item-<id>`: one memory. The StretchText ladder replaces this (#1691). */
+function itemView() {
+  const it = S.item;
+  return h("div", null,
+    h("div", { class: "head" }, h("h2", null, "Memory"), h("a", { class: "btn", href: routeHash("search") }, "← Search")),
+    !S.arg && empty("No memory named", "Open one from a list, or press " + (MAC ? "⌘K" : "Ctrl K") + " and type its id."),
+    it.error && note("err", it.error),
+    it.loading && h("div", { role: "status" }, spinner(), " Loading " + it.id),
+    it.memory && memoryCard(it.memory));
+}
+
+function adminView() {
+  const page = ADMIN_PAGES.find(p => p.id === S.arg) || ADMIN_PAGES[0];
+  const body = { stats: statsView, projects: projectsView, searches: searchesView, key: keyPage }[page.id];
+  return h("div", null,
+    h("nav", { class: "subnav", "aria-label": "Admin" }, ADMIN_PAGES.map(p =>
+      h("a", { href: routeHash("admin", p.id), "aria-current": p === page ? "page" : null }, p.label))),
+    body());
+}
+
+/** The API key: change it or forget it in this browser. */
+function keyPage() {
+  return h("div", null,
+    h("div", { class: "head" }, h("h2", null, "API key")),
+    h("section", { class: "panel stack" },
+      h("p", { style: "margin:0" }, apiKey ? "A key is kept in this browser. Requests send it as a bearer token." : "No key is kept in this browser. A request that needs one asks for it."),
+      h("div", { class: "row" },
+        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && reloadAll()) }, apiKey ? "Change key" : "Enter key"),
+        apiKey && h("button", { type: "button", onclick: () => { setApiKey(""); render(); } }, "Forget key"))));
 }

@@ -192,3 +192,74 @@ test("the StretchText file stands alone", () => {
   assert.throws(() => mod.stretchText([{ label: "x" }]), /needs a document/);
   assert.throws(() => mod.stretchText([]), /at least one rung/);
 });
+
+test("parseRoute: views, arguments with dashes, encoded text and garbage", () => {
+  assert.deepEqual(L.parseRoute("#search"), { view: "search", arg: "" });
+  assert.deepEqual(L.parseRoute("#wiki-dialog-store-notes"), { view: "wiki", arg: "dialog-store-notes" });
+  assert.deepEqual(L.parseRoute("#explore-Mill%20Board"), { view: "explore", arg: "Mill Board" });
+  assert.deepEqual(L.parseRoute("#item-mem_0123abcd"), { view: "item", arg: "mem_0123abcd" });
+  assert.deepEqual(L.parseRoute("#admin-key"), { view: "admin", arg: "key" });
+  for (const bad of ["", "#", "#nowhere", "#wiki-", "#searchy", "#%E0%A4%A"]) {
+    assert.deepEqual(L.parseRoute(bad), { view: L.DEFAULT_VIEW, arg: "" }, bad);
+  }
+});
+
+test("routeHash is parseRoute's inverse", () => {
+  for (const [view, arg] of [["today", ""], ["wiki", "a-b-c"], ["explore", "Mill Board / v2"], ["sources", "cap_1#2"]]) {
+    assert.deepEqual(L.parseRoute(L.routeHash(view, arg)), { view, arg });
+  }
+  assert.equal(L.routeHash("today"), "#today");
+});
+
+test("every rail view routes, and Admin is last and quiet", () => {
+  for (const n of L.NAV) assert.equal(L.parseRoute("#" + n.id).view, n.id);
+  assert.deepEqual(L.NAV.map(n => n.label), ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"]);
+  assert.equal(L.NAV.at(-1).quiet, true);
+});
+
+test("activeProjects: active only, across stages, deduplicated and sorted", () => {
+  const byStage = {
+    idea: [{ name: "zeta", status: "active" }, { name: "old", status: "abandoned" }],
+    built: [{ name: "alpha", status: "active" }, { name: "zeta", status: "active" }, { name: "nap", status: "dormant" }],
+  };
+  assert.deepEqual(L.activeProjects(byStage), ["alpha", "zeta"]);
+  assert.deepEqual(L.activeProjects(undefined), []);
+});
+
+test("memoryQuery sends project only when one is picked", () => {
+  assert.match(L.memoryQuery({ project: "rusty-remind-me" }), /project=rusty-remind-me/);
+  assert.doesNotMatch(L.memoryQuery({ project: "" }), /project/);
+});
+
+test("paletteItems: empty lists views and projects, not every wiki page", () => {
+  const items = L.paletteItems("", { projects: ["remind-me"], pages: [{ slug: "a", title: "A" }] }, 50);
+  assert.ok(items.some(i => i.kind === "view" && i.view === "admin" && i.arg === "key"));
+  assert.ok(items.some(i => i.kind === "project" && i.project === "remind-me"));
+  assert.ok(!items.some(i => i.kind === "wiki"));
+  assert.ok(items.every(i => !("words" in i)));
+});
+
+test("paletteItems: spoken words reach the view, label prefix ranks first", () => {
+  assert.equal(L.paletteItems("dialogs")[0].view, "sources");
+  assert.equal(L.paletteItems("home")[0].view, "today");
+  assert.equal(L.paletteItems("settings")[0].view, "admin");
+  const w = L.paletteItems("dia", { pages: [{ slug: "dialog-store", title: "Dialog store" }] });
+  assert.equal(w[0].kind, "wiki");
+  assert.equal(w[0].arg, "dialog-store");
+});
+
+test("paletteItems: a memory id opens it, and any text can be searched", () => {
+  const items = L.paletteItems("  mem_0123abcd ");
+  assert.deepEqual(items[0], { kind: "memory", label: "Open memory mem_0123abcd", view: "item", arg: "mem_0123abcd" });
+  assert.equal(items.at(-1).kind, "search");
+  assert.equal(items.at(-1).query, "mem_0123abcd");
+  const none = L.paletteItems("zzqx");
+  assert.deepEqual(none.map(i => i.kind), ["search"]);
+});
+
+test("paletteItems: at most max entries, the search always last", () => {
+  const pages = Array.from({ length: 30 }, (_, i) => ({ slug: "p" + i, title: "Page " + i }));
+  const items = L.paletteItems("page", { pages }, 6);
+  assert.equal(items.length, 6);
+  assert.equal(items.at(-1).kind, "search");
+});

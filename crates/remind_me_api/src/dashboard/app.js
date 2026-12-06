@@ -2,46 +2,105 @@
 // above it. The page's <script> blocks share one global scope and run in
 // document order, so that order is load-bearing (see DASHBOARD_SOURCES in
 // routes.rs).
+//
+// The shell (#1686) is the rail (views and the search box), the project
+// chips, and hash routes: `#<view>` or `#<view>-<arg>` (parseRoute in
+// logic.js). The hash is the one source of the current view; links set it,
+// and `hashchange` applies it.
 "use strict";
 
-const VIEWS = [
-  ["browse", "Browse", browseView, browseSide],
-  ["stats", "Stats", statsView],
-  ["wiki", "Wiki", wikiView, wikiSide],
-  ["entities", "Entities", entityView, entitySide],
-  ["projects", "Projects", projectsView],
-  ["reminders", "Reminders", remindersView],
-  ["searches", "Searches", searchesView],
-  ["dialogs", "Dialogs", dialogsView],
-];
+/** Each view's screen, side list, and whether it honours the project chip.
+ * A view whose slice has not shipped shows the old screen or a note. */
+const SCREENS = {
+  today: { main: todayView },
+  search: { main: browseView, side: browseSide, byProject: true },
+  explore: { main: entityView, side: entitySide },
+  timeline: { main: () => comingView("Timeline", "#1690", "A day-by-day record of what was saved, with times hanging in the margin", [["Sources", "sources"], ["Search", "search"]]) },
+  decisions: { main: () => comingView("Decisions", "#1692", "Live decisions with their review dates and contradictions", [["Search", "search"]]) },
+  wiki: { main: wikiView, side: wikiSide },
+  sources: { main: dialogsView },
+  admin: { main: adminView },
+  item: { main: itemView },
+};
 
-/** The count a tab carries: compile backlog on Wiki, overdue on Reminders.
- * Overdue shows from every view because nothing delivered those. */
+// --- Routes -----------------------------------------------------------------
+
+/** Go to a view: set the hash, or re-apply it when it is already there (a
+ * second click on a wiki link reloads the page). */
+function go(view, arg = "") {
+  const hash = routeHash(view, arg);
+  if (window.location.hash === hash) applyRoute();
+  else window.location.hash = hash;
+}
+
+/** Make `S` match the hash and load what its argument names. */
+function applyRoute() {
+  const { view, arg } = parseRoute(window.location.hash);
+  S.view = view; S.arg = arg;
+  if (view === "wiki") { if (arg) openWikiPage(arg); else S.wiki.current = null; }
+  if (view === "explore") { if (arg) openEntity(arg); else S.ent.current = null; }
+  if (view === "sources") { if (arg) openDialog(arg); else closeDialog(); }
+  if (view === "item" && arg) loadItem(arg); // always fresh: it may have changed since
+  render();
+  const main = document.getElementById("main");
+  if (main) main.scrollTop = 0;
+}
+
+// --- The rail ---------------------------------------------------------------
+
+/** The count a view carries: compile backlog on Wiki, overdue on Today. */
 function tabBadge(view) {
   if (view === "wiki" && S.wiki.status.pending_compile > 0) {
     return h("span", { class: "badge warn", title: "Raw memories not yet compiled" }, S.wiki.status.pending_compile);
   }
-  if (view === "reminders" && S.rem.overdue > 0) return h("span", { class: "badge", title: "Overdue reminders" }, S.rem.overdue);
+  if (view === "today" && S.rem.overdue > 0) return h("span", { class: "badge", title: "Overdue reminders" }, S.rem.overdue);
   return null;
 }
 
-function topBar() {
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/** The rail's search box is the memory query: typing searches, from any view. */
+function railSearch() {
+  const b = S.browse;
+  return h("label", { class: "q" }, icon("search"),
+    h("input", { type: "search", id: "search", k: "rail-q", value: b.q, placeholder: "Search memories", "aria-label": "Search memories",
+      oninput: e => { b.q = e.target.value; if (S.view !== "search") go("search"); browseChanged(); } }),
+    h("button", { class: "kbd", type: "button", onclick: openPalette, title: "Command palette", "aria-label": "Open the command palette" }, MAC ? "⌘K" : "Ctrl K"));
+}
+
+function rail() {
   const st = S.mem.stats;
   return h("header", { class: "top" },
-    h("div", { class: "brand" }, icon("brain"), "Remind Me",
-      h("small", null, (st.total || 0) + " memories" + (st.db_path ? " · " + st.db_path.replace(/.*\//, "~/") : "") + (S.version ? " · v" + S.version : "")),
+    h("a", { class: "brand", href: routeHash("today") }, h("i", { "aria-hidden": "true" }), "remind-me",
+      h("small", null, plural(st.total || 0, "memory", "memories")),
       S.mem.loading && h("span", { role: "status", "aria-label": "Loading" }, spinner())),
-    h("nav", { class: "views", "aria-label": "Views" }, VIEWS.map(([v, label]) =>
-      h("button", { type: "button", "aria-current": S.view === v ? "page" : null, onclick: () => { S.view = v; render(); } }, label, tabBadge(v)))),
+    h("nav", { class: "views", "aria-label": "Views" }, NAV.map(n =>
+      h("a", { href: routeHash(n.id), class: n.quiet ? "quiet" : null, "aria-current": S.view === n.id ? "page" : null }, n.label, tabBadge(n.id)))),
+    railSearch(),
     h("div", { class: "quick" },
       h("button", { class: "q", type: "button", onclick: () => openModal({ kind: "import" }) }, icon("upload"), "Import"),
       h("button", { class: "primary", type: "button", onclick: () => openModal({ kind: "memory", memory: null }) }, icon("plus"), "Add")));
 }
 
-function shell() {
-  const [, , main, side] = VIEWS.find(([v]) => v === S.view);
-  return h("div", null, topBar(), h("div", { class: "shell" }, side && side(), h("main", { id: "main" }, main())));
+/** All projects, then each active one. Hidden until there is one to pick. */
+function projectChips() {
+  const names = activeProjects(S.proj.byStage);
+  if (S.project && !names.includes(S.project)) names.unshift(S.project);
+  if (!names.length) return null;
+  const chip = (name, label) => h("button", { class: "pchip", type: "button", "aria-pressed": String(S.project === name), onclick: () => setProject(name) }, label);
+  const screen = SCREENS[S.view];
+  return h("div", { class: "chips-bar" },
+    h("div", { class: "chips", role: "group", "aria-label": "Project" }, chip("", "All projects"), names.map(n => chip(n, n))),
+    S.project && !screen.byProject && h("span", { class: "meta scope", role: "status" }, "This screen shows every project"));
 }
+
+function shell() {
+  const screen = SCREENS[S.view];
+  return h("div", null, rail(), projectChips(),
+    h("div", { class: "shell" }, screen.side && screen.side(), h("main", { id: "main" }, screen.main())));
+}
+
+// --- Rendering --------------------------------------------------------------
 
 // Renders are coalesced to one per frame. The modal layer renders on its own
 // so typing in a form does not rebuild the page behind it.
@@ -55,20 +114,36 @@ function schedule(which) {
     const { app, modal } = pending;
     pending = { app: false, modal: false, frame: 0 };
     if (app) mount(appRoot, shell());
-    if (modal) mount(modalRoot, modalLayer());
+    if (modal) { mount(modalRoot, modalLayer()); syncPaletteScroll(); }
+    // While a form, the palette or the key form is open, the page behind it
+    // takes no focus or clicks, so Tab cannot leave an aria-modal dialog.
+    appRoot.inert = !!(S.modal || S.palette || S.keyAsk);
   });
 }
 function render() { schedule("app"); schedule("modal"); }
 function renderModal() { schedule("modal"); }
 
+const typing = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+
 window.addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
-    S.view = "browse"; render();
-    requestAnimationFrame(() => { const box = document.getElementById("search"); if (box) box.focus(); });
+    if (S.palette) closePalette(); else if (!S.keyAsk) openPalette();
+    return;
   }
-  if (e.key === "Escape" && S.modal && !S.keyAsk) closeModal();
+  // "/" jumps to the search box, as on most sites, unless something is typed into.
+  if (e.key === "/" && !typing(e.target) && !S.modal && !S.palette) {
+    e.preventDefault();
+    document.getElementById("search").focus();
+    return;
+  }
+  if (e.key === "Escape" && !S.keyAsk) {
+    if (S.palette) closePalette();
+    else if (S.modal) closeModal();
+  }
 });
+
+window.addEventListener("hashchange", applyRoute);
 
 // Pages and the compile backlog are also written from Claude sessions, so
 // they re-read when the tab regains focus; an open compile brief does too,
@@ -78,12 +153,18 @@ window.addEventListener("focus", () => {
   if (S.modal && S.modal.kind === "compile") compileRun(S.modal, false);
 });
 
+/** Every loader the page starts with; the key page re-runs them. */
+function reloadAll() {
+  loadMemories();
+  loadWiki();
+  loadEntities();
+  loadReminders();
+  loadSavedSearches();
+  loadProjects();
+  loadDialogs();
+}
+
+applyRoute();
 render();
 loadVersion();
-loadMemories();
-loadWiki();
-loadEntities();
-loadReminders();
-loadSavedSearches();
-loadProjects();
-loadDialogs();
+reloadAll();

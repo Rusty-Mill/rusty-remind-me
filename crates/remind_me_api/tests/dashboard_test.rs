@@ -95,6 +95,7 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         "stores.js",
         "views.js",
         "forms.js",
+        "palette.js",
         "app.js",
     ];
 

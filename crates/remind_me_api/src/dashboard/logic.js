@@ -124,10 +124,12 @@ function topTags(counts, n) {
   return Object.entries(counts || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
 }
 
-/** The query string for the memory list or search. */
-function memoryQuery({ q = "", category = "", tags = [], source = "" } = {}) {
+/** The query string for the memory list or search. Only the list reads
+ * `project`; search ignores parameters it does not know. */
+function memoryQuery({ q = "", category = "", tags = [], source = "", project = "" } = {}) {
   const qs = new URLSearchParams();
   if (q.trim()) qs.set("q", q);
+  if (project) qs.set("project", project);
   if (category) qs.set("category", category);
   if (tags.length) qs.set("tags", tags.join(","));
   if (source) qs.set("source", source);
@@ -250,11 +252,105 @@ function ladderStart(rungs) {
   return has(rungs[1]) ? 1 : 2;
 }
 
+// --- The shell: views, routes, project chips, the command palette ----------
+
+/** The rail's views in order, with the words a voice or a palette user may
+ * say for each. `quiet` sits apart at the end. */
+const NAV = [
+  { id: "today", label: "Today", words: ["home", "daily", "reminders", "due"] },
+  { id: "search", label: "Search", words: ["find", "browse", "memories"] },
+  { id: "explore", label: "Explore", words: ["entities", "graph", "map"] },
+  { id: "timeline", label: "Timeline", words: ["journal", "history", "days"] },
+  { id: "decisions", label: "Decisions", words: ["decided", "choices"] },
+  { id: "wiki", label: "Wiki", words: ["pages", "notes", "compile"] },
+  { id: "sources", label: "Sources", words: ["dialogs", "captures", "conversations"] },
+  { id: "admin", label: "Admin", words: ["settings"], quiet: true },
+];
+
+/** Admin's pages: `#admin-<id>`. The first is the default. */
+const ADMIN_PAGES = [
+  { id: "stats", label: "Stats", words: ["statistics", "backup", "server", "status", "digest"] },
+  { id: "projects", label: "Projects", words: ["proposals", "stages"] },
+  { id: "searches", label: "Saved searches", words: ["watch", "watches"] },
+  { id: "key", label: "API key", words: ["key", "token", "login"] },
+];
+
+/** `#item-<id>` opens one memory; it has no rail entry. */
+const ROUTE_VIEWS = [...NAV.map(n => n.id), "item"];
+const DEFAULT_VIEW = "today";
+
+/** A location hash as `{view, arg}`: `#wiki-some-page` is the wiki at
+ * `some-page`. Anything unknown is the default view, so a stale link lands
+ * somewhere rather than nowhere. */
+function parseRoute(hash) {
+  let raw = String(hash || "").replace(/^#/, "");
+  try { raw = decodeURIComponent(raw); } catch (_) { /* keep it as typed */ }
+  for (const view of ROUTE_VIEWS) {
+    if (raw === view) return { view, arg: "" };
+    if (raw.startsWith(view + "-") && raw.length > view.length + 1) return { view, arg: raw.slice(view.length + 1) };
+  }
+  return { view: DEFAULT_VIEW, arg: "" };
+}
+
+/** The hash for a view and its optional argument; inverse of parseRoute. */
+function routeHash(view, arg = "") {
+  return "#" + view + (arg ? "-" + encodeURIComponent(arg) : "");
+}
+
+/** The chip row: active project names from GET /api/projects' `by_stage`,
+ * deduplicated and sorted. */
+function activeProjects(byStage) {
+  const names = Object.values(byStage || {}).flat()
+    .filter(p => p && p.name && p.status === "active").map(p => p.name);
+  return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b));
+}
+
+const MEMORY_ID_RE = /^mem_[0-9a-f]{6,}$/i;
+
+/** The palette's entries for `query`, best first, at most `max`.
+ * `projects`: names; `pages`: wiki `{slug, title}`. A memory id opens that
+ * memory; any other text also offers a memory search. An entry is
+ * `{kind, label, view, arg}` (kind `project` carries `project` instead). */
+function paletteItems(query, { projects = [], pages = [] } = {}, max = 10) {
+  const q = String(query || "").trim().toLowerCase();
+  const views = [
+    ...NAV.map(n => ({ kind: "view", label: n.label, words: n.words, view: n.id, arg: "" })),
+    ...ADMIN_PAGES.map(p => ({ kind: "view", label: "Admin: " + p.label, words: p.words, view: "admin", arg: p.id })),
+  ];
+  const all = [
+    ...views,
+    ...projects.map(name => ({ kind: "project", label: "Project: " + name, words: [], project: name })),
+    { kind: "project", label: "All projects", words: ["everything"], project: "" },
+    ...pages.map(p => ({ kind: "wiki", label: "Wiki: " + p.title, words: [p.slug], view: "wiki", arg: p.slug })),
+  ];
+  if (!q) return all.filter(it => it.kind !== "wiki").slice(0, max).map(strip);
+  const head = [];
+  if (MEMORY_ID_RE.test(q)) head.push({ kind: "memory", label: "Open memory " + query.trim(), view: "item", arg: query.trim() });
+  const ranked = all.map(it => ({ it, rank: matchRank(it, q) })).filter(x => x.rank < 3)
+    .sort((a, b) => a.rank - b.rank).map(x => strip(x.it));
+  const tail = [{ kind: "search", label: "Search memories for \u201c" + query.trim() + "\u201d", view: "search", arg: "", query: query.trim() }];
+  return [...head, ...ranked].slice(0, max - 1).concat(tail);
+}
+
+/** 0: the label starts with the query, 1: every query word starts a word of
+ * the label or an alias, 2: the label contains it, 3: no match. */
+function matchRank(item, q) {
+  const label = item.label.toLowerCase();
+  const bare = label.replace(/^[^:]+:\s*/, "");
+  if (label.startsWith(q) || bare.startsWith(q)) return 0;
+  const words = [...label.split(/[^a-z0-9_]+/), ...item.words.map(w => w.toLowerCase())].filter(Boolean);
+  if (q.split(/\s+/).every(t => words.some(w => w.startsWith(t)))) return 1;
+  return label.includes(q) ? 2 : 3;
+}
+
+const strip = ({ words, ...rest }) => rest;
+
 if (typeof module !== "undefined") {
   module.exports = {
     isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, parseWikiLine, snippetParts,
     watermarkTime, proposalClaims, elapsed, isRunStatus, plural, addTag, filterEntities, topTags, memoryQuery,
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
+    NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
   };
 }
