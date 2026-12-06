@@ -38,6 +38,7 @@ function memoryCard(m) {
       h("a", { class: "meta mono", href: routeHash("item", m.id), title: "Open this memory" }, m.id),
       m.source === "chat_import" && m.metadata && m.metadata.filename && h("span", { class: "meta" }, "← " + m.metadata.filename),
       h("div", { class: "acts" },
+        h("button", { type: "button", onclick: () => openModal({ kind: "read", memory: m }), title: "Read from the title down to the original" }, "Read"),
         h("button", { class: "icon", type: "button", onclick: copy, title: "Copy", "aria-label": "Copy" }, icon("copy")),
         // A summary links to its verbatim dialog by capture id (#1651).
         m.capture_id && m.metadata && m.metadata.type === "summary" &&
