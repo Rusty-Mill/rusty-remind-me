@@ -96,6 +96,8 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         "api.js",
         "stores.js",
         "views.js",
+        "item_logic.js",
+        "item.js",
         "search.js",
         "forms.js",
         "wiki.js",

@@ -219,6 +219,31 @@ details.adv[open] summary{margin-bottom:8px}
   .quick{margin-left:0}
 }
 
+/* The Item screen (#1691): content and history, then a quiet metadata column.
+   One column under 900 px, metadata after the content. */
+.item-cols{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:22px;align-items:start}
+@media (max-width:900px){.item-cols{grid-template-columns:minmax(0,1fr)}}
+.item-main{display:flex;flex-direction:column;gap:16px;min-width:0}
+.gate p{margin:6px 0 12px;color:var(--mute)}
+.item-acts{display:flex;flex-direction:column;gap:8px}
+.item-acts label.type{gap:6px;font-size:13px;color:var(--mute)}
+.item-acts select{width:auto;min-height:36px;color:var(--ink)}
+.item-acts button.del:hover:not(:disabled){color:var(--red);border-color:var(--red)}
+.item-acts .rate{gap:6px}
+button.quiet{background:none;border-color:var(--line);color:var(--ink);font-size:13px;min-height:32px;padding:4px 8px}
+.item-hist h3{font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px}
+.revs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.revs li{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px;overflow-wrap:anywhere}
+.revs details{margin-top:6px}
+.revs summary{cursor:pointer;color:var(--cyan);min-height:28px}
+.rev-body{background:var(--sunk);border-radius:5px;padding:10px;margin:6px 0;font-size:13px;max-height:40vh;overflow-y:auto}
+.item-meta{font-size:13px;border-left:1px solid var(--line);padding-left:16px;overflow-wrap:anywhere}
+@media (max-width:900px){.item-meta{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:12px}}
+.item-meta dl{margin:0}
+.item-meta dt{color:var(--mute);font-size:12px;margin-top:10px}
+.item-meta dt:first-child{margin-top:0}
+.item-meta dd{margin:2px 0 0;display:flex;flex-wrap:wrap;gap:2px 8px}
+.item-meta dd>*+*::before{content:"·";display:inline-block;color:var(--mute);margin-right:8px}
 /* Today (#1687): the control strip, the day feed of tickets, and the magenta
    waiting-on-you panel. Magenta is reserved for what waits on Nano. */
 .today-h{font-size:28px;line-height:1.1;letter-spacing:-.02em;margin:2px 0 14px;text-wrap:balance}

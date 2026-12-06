@@ -122,9 +122,7 @@ function chipRow(f) {
       onclick: () => { if (S.project) setProject(""); setSearch(SL.emptyFilters()); } }, "Clear all"));
 }
 
-/** The memory types a type chip can name (kinds::MemoryKind). */
-const MEMORY_TYPES = ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker",
-  "work_log", "dead_end", "question", "unclassified"];
+// The memory types a type chip can name are MEMORY_TYPES, from item_logic.js.
 /** The writer kinds; a model or importer by id is typed. */
 const WRITERS = ["human", "model", "hook", "unknown"];
 

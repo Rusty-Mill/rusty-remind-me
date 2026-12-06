@@ -139,8 +139,8 @@ async function eachScreen(page, visit) {
     // A result's Open link: the item carries the memory's actions.
     await open(page, "Search");
     const openItem = page.locator("main article.res").getByRole("link", { name: "Open" }).first();
-    if (await openItem.count()) { await openItem.click(); await page.locator("main h2", { hasText: /^Memory$/ }).waitFor(); }
-    const clock = page.getByRole("button", { name: "Set reminder" }).first();
+    if (await openItem.count()) { await openItem.click(); await page.locator("main .item").waitFor(); }
+    const clock = page.getByRole("button", { name: /^(Remind me|Change reminder)$/ }).first();
     if (await clock.count()) {
       await clock.click();
       await page.getByRole("dialog", { name: "Set reminder" }).waitFor();
@@ -217,7 +217,7 @@ async function eachScreen(page, visit) {
       await palette.waitFor();
       await page.keyboard.type(id);
       await page.keyboard.press("Enter");
-      await page.locator("main .mem").waitFor();
+      await page.locator("main .item").waitFor();
       assert.equal(new URL(page.url()).hash, "#item-" + id);
     }
     await page.goto(BASE + "/#wiki-dialog-store", { waitUntil: "networkidle" });
@@ -357,7 +357,7 @@ async function eachScreen(page, visit) {
     const href = await first.getAttribute("href");
     await first.focus();
     await page.keyboard.press("Enter");
-    await page.locator("main .mem").waitFor();
+    await page.locator("main .item").waitFor();
     assert.equal(new URL(page.url()).hash, href);
     if (errors.length) failures.push(`today page errors: ${errors.join("; ")}`);
     await ctx.close();

@@ -14,7 +14,7 @@ const S = {
   arg: "",           // the route's argument: a wiki slug, entity, capture or memory id, admin page
   project: savedProject, // the project chip, "" for all; every screen reads it
   palette: null,     // the open command palette, {q, sel}; see palette.js
-  item: { id: "", memory: null, error: null, loading: false },
+  item: { id: "", memory: null, error: null, loading: false }, // filled by loadItem; see item.js
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
@@ -80,22 +80,65 @@ function setProject(name) {
 }
 
 let itemTicket = 0;
-/** One memory by id, for `#item-<id>`. Only the latest request may land. */
+/** One memory by id, for `#item-<id>`, then its trail (revisions, topics,
+ * entities, references; #1691) and its reading ladder. Reloading the same
+ * memory keeps what is on screen, the reading depth and a reveal. Only the
+ * latest request may land. */
 async function loadItem(id) {
   const ticket = ++itemTicket;
-  S.item = { id, memory: null, error: null, loading: true }; render();
+  if (S.item.id === id) Object.assign(S.item, { error: null, loading: true });
+  else S.item = { id, memory: null, error: null, loading: true, trail: null, trailError: null, found: null, level: 2, revealed: false, done: null };
+  render();
+  const it = S.item, live = () => ticket === itemTicket && S.item === it;
   try {
     const data = await api("/memories/" + encodeURIComponent(id));
-    if (ticket !== itemTicket) return;
-    S.item = data.error ? { id, memory: null, error: data.error === "Not found" ? "No memory " + id : data.error, loading: false }
-      : { id, memory: data, error: null, loading: false };
-  } catch (e) { if (ticket === itemTicket) S.item = { id, memory: null, error: "Could not load the memory: " + e.message, loading: false }; }
+    if (!live()) return;
+    it.loading = false;
+    if (data.error) { Object.assign(it, { memory: null, error: data.error === "Not found" ? "No memory " + id : data.error }); render(); return; }
+    it.memory = data;
+  } catch (e) { if (live()) Object.assign(it, { memory: null, loading: false, error: "Could not load the memory: " + e.message }); render(); return; }
   render();
+  const [trail, found] = await Promise.all([
+    api("/memories/" + encodeURIComponent(id) + "/history").catch(e => ({ error: e.message })),
+    readLadder(it.memory).catch(e => ({ error: e.message })),
+  ]);
+  if (!live()) return;
+  if (trail.error) Object.assign(it, { trail: null, trailError: "Could not load the history: " + trail.error });
+  else Object.assign(it, { trail, trailError: null });
+  it.found = found.error ? { error: "Could not load the original: " + found.error } : found;
+  render();
+}
+
+/** Restore revision `revisionId` (`POST /api/memories/{id}/revert`).
+ * Returns the server's answer. Any answer but a refusal reloads the memory
+ * and its history: "no change" may mean another tab restored it first. */
+async function revertMemory(id, revisionId) {
+  const o = await api("/memories/" + encodeURIComponent(id) + "/revert", { method: "POST", body: { revision_id: revisionId } });
+  if (!o.error) await loadMemories();
+  return o;
+}
+
+/** Mark a memory helpful or unhelpful (`POST /api/memories/{id}/feedback`). */
+async function rateMemory(id, signal) {
+  const o = await api("/memories/" + encodeURIComponent(id) + "/feedback", { method: "POST", body: { signal } });
+  if (!o.error) await loadMemories();
+  return o;
+}
+
+/** Set one memory's type (`POST /api/memories/bulk/reclassify`). Returns a
+ * refusal in words, or "". */
+async function reclassifyMemory(id, memoryType) {
+  const o = await api("/memories/bulk/reclassify", { method: "POST", body: { classifications: [{ memory_id: id, memory_type: memoryType }] } });
+  await loadMemories();
+  if (o.error) return o.error;
+  if ((o.refused || []).length) return "A dialog is kept verbatim, so its type does not change.";
+  if ((o.not_found || []).length) return "No memory " + id;
+  return "";
 }
 
 async function addMemory(mem) { await api("/memories", { method: "POST", body: mem }); await loadMemories(); }
 async function updateMemory(id, updates) { await api("/memories/" + id, { method: "PUT", body: updates }); await loadMemories(); }
-async function removeMemory(id) { await api("/memories/" + id, { method: "DELETE" }); await loadMemories(); }
+async function removeMemory(id) { const o = await api("/memories/" + id, { method: "DELETE" }); await loadMemories(); return o; }
 
 // --- Wiki -------------------------------------------------------------------
 
