@@ -2,6 +2,23 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-06 — Timeline: the daily record with hanging times (Mill Board #1690, #764, D220, D221)
+
+### Added
+- **Timeline** screen (`#timeline`): direction C's daily record in A's tokens. A day rail on the left holds Today, Yesterday, the five weekdays before and Last week, each with its count; "Any day" opens any past day as its own page (`#timeline-2026-11-03`; a week is `#timeline-2026-11-22+7`, grouped by day). Each entry hangs its local time in the margin and shows its kind as a word, its title and summary, who wrote it, the surface and the project. Decisions are underlined, never marked by colour alone.
+- A captured conversation is one entry, however many rows it left (summary, dialog parts, facts drawn from it). **Unfold** opens it in place as StretchText (#1688), from its summary down to the original dialog; **Fold** closes it. Other entries open in `#item-<id>`.
+- Filters: the shared project chip (read server-side) and a writer row (Everyone, then each writer that day with a count). ← and → step a day (or a week) when nothing else has the keyboard; "Newer" stops at today.
+- `GET /api/memories` takes `since` and `until`, parsed as search and `GET /api/dialogs` parse them (the read-only window approved on #764). A window lists newest first by instant through the search's dated listing, so visibility rules, the dialog store bound and the other filters (`project`, `category`, `source`, `tags`, `include_sensitive`) hold; raw dialog rows are kept, as in the plain list. A bad bound is a 400. Without them the route is unchanged. Core: `queries::list_memories_in`, which `dialog_browse::list` now also uses.
+
+### Not in this change
+- No MCP tool or schema changed. The writer filter is applied in the page over the day's rows, so its counts stay whole; a day over 1,000 rows shows the newest 1,000 and says so.
+- The rail's counts load once per day and project; they do not refresh as memories arrive.
+
+### Tests
+- `memories_window_test.rs` (new): a day window with `until` exclusive and raw dialogs kept, the project chip, paging with a whole-window total, `source` and `category` inside a window, sensitive rows, a bad or backwards bound, and no window being the plain list. `dialogs_test.rs` passes unchanged over the shared path.
+- `timeline.test.js` (new, Node; CI now runs every `dashboard_js/*.test.js`): periods and their routes, local-midnight windows across a month, labels, the rail, stepping, hanging times, writer labels, conversation grouping and its lead row, writer counts and day groups. Passes in UTC and Pacific/Auckland.
+- `timeline.playwright.js` (new, run by hand against a seeded server): the rail and counts, hanging times, unfold to Original and fold, the writer and project filters, ← and →, a past day and Last week, AA contrast in light and dark with a conversation open, and no sideways scroll at 390 px. Passed.
+
 ## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
 
 ### Added

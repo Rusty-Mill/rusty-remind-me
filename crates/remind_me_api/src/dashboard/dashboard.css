@@ -191,3 +191,32 @@ svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(
   main{padding:14px 12px 32px}
   .quick{margin-left:0}
 }
+
+/* Timeline (#1690): C's daily record in A's tokens. Times hang in a margin
+   column in the numeral face; the kind is a word, never only a colour. */
+.tl-days nav{display:flex;flex-direction:column;gap:2px;margin-bottom:16px}
+.tl-days a.sidebtn{text-decoration:none}
+.tl-days a.sidebtn[aria-current=page]{background:var(--ink);color:var(--card);font-weight:600}
+.tl-go input{width:100%}
+.tl-head h2{font-size:26px}
+.tl-date{font-size:14px;margin-top:2px}
+.tl-writers{margin:0 0 14px}
+.tl-n{font:700 14px/1 var(--num);opacity:.8}
+.tl-j,.tl-day{border-top:2px solid var(--ink)}
+.tl-dh{font-size:15px;font-weight:700;padding:12px 0 2px}
+.tl-day+.tl-day{margin-top:18px}
+.tl-e{display:grid;grid-template-columns:76px minmax(0,1fr);gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.tl-t{font:700 30px/1 var(--num);letter-spacing:.01em;padding-top:2px}
+.tl-k{font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--cyan)}
+.tl-e.decision .tl-k{color:var(--ink);text-decoration:underline;text-decoration-color:var(--mag);text-decoration-thickness:2px;text-underline-offset:3px}
+.tl-b h3{font-size:16px;font-weight:600;margin:2px 0;overflow-wrap:anywhere}
+.tl-s{margin:2px 0 6px;color:var(--mute);overflow-wrap:anywhere}
+.tl-who{justify-content:space-between}
+.tl-who .meta{overflow-wrap:anywhere}
+.tl-ladder{margin-top:10px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:6px}
+@media (max-width:760px){
+  .tl-days nav{flex-direction:row;overflow-x:auto;gap:4px}
+  .tl-days a.sidebtn{width:auto;flex:none;gap:8px}
+  .tl-e{grid-template-columns:54px minmax(0,1fr);gap:10px}
+  .tl-t{font-size:22px}
+}
