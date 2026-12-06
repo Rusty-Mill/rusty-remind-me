@@ -12,11 +12,11 @@
 /** Each view's screen, side list, and whether it honours the project chip.
  * A view whose slice has not shipped shows the old screen or a note. */
 const SCREENS = {
-  today: { main: todayView },
+  today: { main: todayView, byProject: true },
   search: { main: browseView, side: browseSide, byProject: true },
   explore: { main: entityView, side: entitySide },
   timeline: { main: () => comingView("Timeline", "#1690", "A day-by-day record of what was saved, with times hanging in the margin", [["Sources", "sources"], ["Search", "search"]]) },
-  decisions: { main: () => comingView("Decisions", "#1692", "Live decisions with their review dates and contradictions", [["Search", "search"]]) },
+  decisions: { main: decisionsView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
   sources: { main: dialogsView },
   admin: { main: adminView },
@@ -41,6 +41,7 @@ function applyRoute() {
   if (view === "explore") { if (arg) openEntity(arg); else S.ent.current = null; }
   if (view === "sources") { if (arg) openDialog(arg); else closeDialog(); }
   if (view === "item" && arg) loadItem(arg); // always fresh: it may have changed since
+  if (view === "today") loadToday();
   render();
   const main = document.getElementById("main");
   if (main) main.scrollTop = 0;
@@ -162,6 +163,7 @@ function reloadAll() {
   loadSavedSearches();
   loadProjects();
   loadDialogs();
+  loadServerStatus();
 }
 
 applyRoute();

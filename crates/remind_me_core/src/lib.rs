@@ -35,6 +35,7 @@ pub mod dead_ends;
 pub mod decision_ref;
 pub mod decisions_backfill;
 pub mod decisions_log;
+pub mod decisions_view;
 pub mod dialog;
 pub mod dialog_apply;
 pub mod dialog_backfill;

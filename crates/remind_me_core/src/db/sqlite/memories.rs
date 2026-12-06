@@ -807,7 +807,11 @@ impl MemoryStore for SqliteTables {
         if !filter.include_sensitive {
             clause.push_str(" AND sensitive = 0");
         }
-        for (column, value) in [("category", &filter.category), ("source", &filter.source)] {
+        for (column, value) in [
+            ("category", &filter.category),
+            ("source", &filter.source),
+            ("memory_type", &filter.memory_type),
+        ] {
             if let Some(v) = value {
                 bind.push(text(v));
                 clause.push_str(&format!(" AND {column} = ?{}", bind.len()));

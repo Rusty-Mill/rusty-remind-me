@@ -1,5 +1,6 @@
 // Dashboard: the screens. Each is a function of `S` that returns nodes and
-// calls stores.js or `openModal` for anything it does.
+// calls stores.js or `openModal` for anything it does. Wiki is in wiki.js,
+// Admin in admin.js.
 "use strict";
 
 const note = (kind, text) => h("div", { class: "note " + kind, role: kind === "err" ? "alert" : "status" }, text);
@@ -97,140 +98,6 @@ function browseView() {
 }
 
 // --- Stats ------------------------------------------------------------------
-
-/** Horizontal bars, each with its count as text beside it. */
-function bars(data, keepOrder) {
-  const entries = keepOrder ? Object.entries(data || {}) : Object.entries(data || {}).sort((a, b) => b[1] - a[1]);
-  const max = Math.max(1, ...entries.map(([, n]) => n));
-  return h("div", { class: "bars" }, entries.map(([label, n]) =>
-    h("div", { class: "bar" }, h("span", { title: label }, label),
-      h("div", { class: "track", "aria-hidden": "true" }, h("div", { class: "fill", style: `width:${(n / max) * 100}%` })),
-      h("b", null, n))));
-}
-
-/** The vault-size line over daily snapshots, oldest left. */
-function trendChart(snapshots) {
-  if (!snapshots.length) return h("div", { class: "meta" }, "No snapshots yet. One is taken each day.");
-  const W = 300, H = 100;
-  const pts = trendPoints(snapshots.map(s => Number(s.total_memories) || 0), W, H).map(p => p.join(",")).join(" ");
-  const svg = h("svg:svg", { class: "trend", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
-    "aria-label": `Total memories from ${snapshots[0].total_memories} to ${snapshots[snapshots.length - 1].total_memories}` },
-    h("svg:polygon", { points: `${pts} ${W},${H} 0,${H}` }),
-    h("svg:polyline", { points: pts, "vector-effect": "non-scaling-stroke" }));
-  return h("div", null, svg, h("div", { class: "row between meta", style: "margin-top:8px" },
-    h("span", null, (snapshots[0].captured_at || "").slice(0, 10)), h("span", null, (snapshots[snapshots.length - 1].captured_at || "").slice(0, 10))));
-}
-
-function statsView() {
-  const st = S.mem.stats, v = S.mem.vitality, snaps = S.mem.trend.snapshots || [];
-  const tile = (label, value) => h("div", { class: "tile" }, h("span", { class: "lbl" }, label), h("div", { class: "v" }, value));
-  const panel = (title, ...body) => h("section", { class: "panel", style: "margin-top:14px" }, h("h3", null, title), ...body);
-  return h("div", null,
-    h("div", { class: "head" }, h("h2", null, "Memory statistics")),
-    h("div", { class: "tiles" },
-      tile("Total memories", st.total || 0), tile("Categories", Object.keys(st.categories || {}).length),
-      tile("Unique tags", Object.keys(st.tags || {}).length), tile("Sources", Object.keys(st.sources || {}).length)),
-    h("div", { class: "grid2" },
-      h("section", { class: "panel" }, h("h3", null, "By category"), bars(st.categories)),
-      h("section", { class: "panel" }, h("h3", null, "By source"), bars(st.sources))),
-    panel("Vitality distribution",
-      h("div", { class: "meta", style: "margin:-6px 0 10px" }, "Vault health " + (v.vault_health_score || "0%") + " · " + (v.active_count || 0) + " active · " + (v.dormant_count || 0) + " dormant"),
-      bars(v.vitality_buckets, true)),
-    panel("Vault trend", h("div", { class: "meta", style: "margin:-6px 0 10px" }, plural(snaps.length, "daily snapshot")), trendChart(snaps)),
-    panel("Top tags", bars(Object.fromEntries(topTags(st.tags, 10)))),
-    panel("Server", h("div", { class: "kv" },
-      h("div", null, "Version ", h("code", null, S.version || "unknown")),
-      h("div", null, "Database ", h("code", null, st.db_path || "~/.remind-me/memory.db")),
-      h("div", null, "Size ", h("code", null, (st.db_size_mb || 0) + " MB")),
-      h("div", null, "Search engine ", h("code", null, "SQLite FTS5")),
-      h("div", null, "API ", h("code", null, window.location.origin)))),
-    digestPanel());
-}
-
-// remind_me_digest and remind_me_server_status, on demand.
-function digestPanel() {
-  const o = S.ops, d = o.digest, s = o.status;
-  const state = (label, active, text) => h("div", null, label + " ", h("code", null, text), active ? " ✓" : "");
-  return h("section", { class: "panel", style: "margin-top:14px" },
-    h("div", { class: "row between", style: "margin-bottom:12px" }, h("h3", { style: "margin:0" }, "Digest and server status"),
-      h("button", { class: "primary", type: "button", disabled: o.running, onclick: runDigest }, o.running ? spinner() : icon("play"), d ? "Run again" : "Run")),
-    o.error && note("err", o.error),
-    !d && !o.error && h("div", { class: "meta" }, "Runs remind_me_digest and remind_me_server_status. A digest never includes sensitive memories."),
-    d && h("div", { class: "grid2" },
-      h("div", null, h("span", { class: "lbl" }, (d.recent_total || 0) + " new in " + d.since_days + " days"),
-        h("div", { class: "stack tight facts" }, (d.recent_memories || []).map(m => h("div", null, catBadge(m.category), h("div", null, truncate(m.content, 160)))),
-          (d.recent_memories || []).length === 0 && h("div", { class: "meta" }, "Nothing new in this window."))),
-      h("div", null, h("span", { class: "lbl" }, "Reminders"),
-        h("div", { class: "kv", style: "margin-bottom:12px" },
-          h("div", null, (d.reminders_overdue || []).length + " overdue · " + (d.reminders_upcoming || []).length + " upcoming"),
-          (d.reminders_overdue || []).map(r => h("div", null, "Overdue " + formatWhen(r.remind_at) + ": " + r.content)),
-          (d.reminders_upcoming || []).map(r => h("div", null, "Upcoming " + formatWhen(r.remind_at) + ": " + r.content))),
-        s && h("div", null, h("span", { class: "lbl" }, "Server status"), h("div", { class: "kv" },
-          h("div", null, "Version ", h("code", null, s.version)),
-          h("div", null, "Memories ", h("code", null, s.memory_count)),
-          h("div", null, "Schema ", h("code", null, s.schema_version), s.schema_current ? " (current)" : h("b", { style: "color:var(--red)" }, " not current: this build expects " + s.expected_schema_version)),
-          h("div", null, "Backups ", h("code", null, s.backup_count), s.latest_backup ? " · latest " + formatWhen(s.latest_backup.created_at) : ""),
-          state("Scheduler", s.scheduler && s.scheduler.running, s.scheduler && s.scheduler.running ? "running" : "stopped"),
-          state("Watcher", s.watcher && s.watcher.running, s.watcher && s.watcher.running ? "running" : (s.watcher && s.watcher.enabled ? "configured, not running" : "off")),
-          // A subsystem this build never had says "not implemented", not "stopped".
-          ["mcp", "dashboard", "embeddings"].map(k => s[k] && h("div", { title: s[k].reason || "" },
-            k.charAt(0).toUpperCase() + k.slice(1) + " ", h("code", null, s[k].state === "active" ? "active" : "not implemented"))))))));
-}
-
-// --- Wiki -------------------------------------------------------------------
-
-function wikiNavigate(slug) { S.wiki.q = ""; S.wiki.results = null; go("wiki", slug); }
-
-function wikiSide() {
-  const w = S.wiki, pending = w.status.pending_compile || 0;
-  const list = w.results || w.pages;
-  return h("aside", { class: "side" },
-    h("input", { type: "search", k: "wiki-q", value: w.q, placeholder: "Search wiki…", "aria-label": "Search wiki", style: "margin-bottom:10px",
-      oninput: e => { w.q = e.target.value; wikiQueryChanged(); } }),
-    h("button", { type: "button", style: "width:100%;justify-content:center;margin-bottom:10px", onclick: () => openModal({ kind: "wikiPage", page: null }) }, icon("plus"), "New page"),
-    pending > 0 && h("button", { class: "note warn", type: "button", style: "width:100%;margin-bottom:12px;text-align:left", onclick: () => openModal({ kind: "compile" }) },
-      plural(pending, "raw memory", "raw memories") + " not yet compiled. Compile →"),
-    h("span", { class: "lbl" }, plural(list.length, "page")),
-    h("div", { class: "stack tight" }, list.map(p =>
-      h("button", { class: "sidebtn", type: "button", style: "display:block", "aria-current": String(!!w.current && w.current.slug === p.slug), onclick: () => wikiNavigate(p.slug) },
-        p.title,
-        p.summary && h("span", { class: "sub" }, p.snippet ? snippetParts(p.snippet).map(s => (s.bold ? h("b", null, s.text) : s.text)) : p.summary))),
-      !w.loading && list.length === 0 && h("div", { class: "meta" }, w.q ? "No matches." : "No pages yet.")));
-}
-
-function wikiBody(content) {
-  return h("div", { class: "wiki" }, content.split("\n").map(line => {
-    const p = parseWikiLine(line);
-    if (p.kind === "heading") return h("h" + p.level, null, p.text);
-    if (p.kind === "blank") return h("div", { class: "gap" });
-    return h("p", null, p.parts.map(x => (x.link ? h("button", { class: "link", type: "button", onclick: () => wikiNavigate(x.link) }, x.text) : x.text)));
-  }));
-}
-
-const linkList = (label, items, go) => items && items.length > 0 && h("div", { style: "margin-top:16px" },
-  h("span", { class: "lbl" }, label), h("div", { class: "row", style: "gap:6px" }, items.map(it => linkPill(it.title || it.name, () => go(it)))));
-
-function wikiView() {
-  const w = S.wiki, cur = w.current;
-  if (!cur) {
-    const none = w.pages.length === 0;
-    return h("div", { class: "empty" },
-      h("b", null, none ? "The wiki has no pages yet" : "Pick a page"),
-      none ? "Compile pages from your memories, or write the first one yourself." : "Choose a page from the list.",
-      none && h("div", { class: "row", style: "justify-content:center;margin-top:16px" },
-        h("button", { class: "primary", type: "button", onclick: () => openModal({ kind: "compile" }) }, icon("play"), "Compile"),
-        h("button", { type: "button", onclick: () => openModal({ kind: "wikiPage", page: null }) }, icon("plus"), "New page")));
-  }
-  return h("div", null,
-    h("div", { class: "row between", style: "margin-bottom:10px" },
-      h("span", { class: "meta" }, "Updated " + (cur.updated_at || "").replace("T", " ").slice(0, 16)),
-      h("div", { class: "row", style: "gap:2px" },
-        h("button", { class: "icon", type: "button", title: "Edit page", "aria-label": "Edit page", onclick: () => openModal({ kind: "wikiPage", page: cur }) }, icon("edit")),
-        h("button", { class: "icon del", type: "button", title: "Delete page", "aria-label": "Delete page", onclick: () => openModal({ kind: "deleteWiki", page: cur }) }, icon("trash")),
-        h("button", { type: "button", onclick: () => go("wiki") }, icon("x"), "Close"))),
-    h("article", { class: "panel" }, wikiBody(cur.content),
-      linkList("Links", cur.links, it => wikiNavigate(it.slug)), linkList("Backlinks", cur.backlinks, it => wikiNavigate(it.slug))));
-}
 
 // --- Entities ---------------------------------------------------------------
 
@@ -407,7 +274,7 @@ function dialogsView() {
       h("button", { type: "button", disabled: !d.page.has_more, onclick: () => setDialogOffset(d.offset + DIALOG_PAGE) }, "Older →")));
 }
 
-// --- Shell screens (#1686): Today, Admin and the ones still to come ----------
+// --- Shell screens (#1686): the ones still to come ----------------------------
 // The Item screen is item.js (#1691).
 
 /** A view whose slice has not shipped: what it will be, and where to go now. */
@@ -417,29 +284,3 @@ function comingView(title, card, text, now) {
       now.map(([label, view]) => h("a", { class: "btn", href: routeHash(view) }, label))));
 }
 
-/** Today until its slice (#1687) lands: what is due, from the reminders screen. */
-function todayView() {
-  return h("div", null,
-    note("info", "The full Today view, a daily feed and what waits on you, is coming (card #1687). Until then it shows your reminders."),
-    h("div", { style: "margin-top:14px" }, remindersView()));
-}
-
-function adminView() {
-  const page = ADMIN_PAGES.find(p => p.id === S.arg) || ADMIN_PAGES[0];
-  const body = { stats: statsView, projects: projectsView, searches: searchesView, key: keyPage }[page.id];
-  return h("div", null,
-    h("nav", { class: "subnav", "aria-label": "Admin" }, ADMIN_PAGES.map(p =>
-      h("a", { href: routeHash("admin", p.id), "aria-current": p === page ? "page" : null }, p.label))),
-    body());
-}
-
-/** The API key: change it or forget it in this browser. */
-function keyPage() {
-  return h("div", null,
-    h("div", { class: "head" }, h("h2", null, "API key")),
-    h("section", { class: "panel stack" },
-      h("p", { style: "margin:0" }, apiKey ? "A key is kept in this browser. Requests send it as a bearer token." : "No key is kept in this browser. A request that needs one asks for it."),
-      h("div", { class: "row" },
-        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && reloadAll()) }, apiKey ? "Change key" : "Enter key"),
-        apiKey && h("button", { type: "button", onclick: () => { setApiKey(""); render(); } }, "Forget key"))));
-}
