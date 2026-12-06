@@ -136,7 +136,7 @@ function wikiPageForm(m) {
     actions(cancel(), h("button", { class: "primary", type: "button", disabled: !ok, onclick: save }, busyLabel(m, page ? "Save page" : "Create page"))));
 }
 
-// --- Compile the wiki -----------------------------------------------------------
+// --- The wiki maintainer brief (Admin, Wiki upkeep) ---------------------------------
 // Phase one returns a brief for Claude: this page has no model to write pages,
 // so it offers "copy this to Claude" plus the mechanical half, marking the
 // batch integrated once the pages exist. A mark never leaves its own brief on
@@ -173,11 +173,11 @@ function compilePanel(m) {
       h("button", { type: "button", disabled: m.busy, onclick: () => { m.notice = null; compileRun(m, false); } }, "Refresh"),
       brief && h("button", { type: "button", onclick: copy }, icon(m.copied ? "check" : "copy"), m.copied ? "Copied" : "Copy brief"),
       brief && h("button", { class: "primary", type: "button", disabled: m.busy,
-        onclick: () => (m.confirm ? compileRun(m, true, o.through) : (m.confirm = true, renderModal())) }, busyLabel(m, m.confirm ? "Yes, mark integrated" : "Mark integrated"))),
-    serverRunPanel(m.auto, autoCompileBody));
+        onclick: () => (m.confirm ? compileRun(m, true, o.through) : (m.confirm = true, renderModal())) }, busyLabel(m, m.confirm ? "Yes, mark integrated" : "Mark integrated"))));
 }
 
-// --- Server runs: local-model wiki compile and research distill -------------------
+// --- Server runs: research distill --------------------------------------------------
+// (The local-model wiki compile is the Wiki screen's one button, wiki.js.)
 // The server runs each on its own thread at `path`; the panel loads its status,
 // polls while it runs, starts one, and calls `onFinished` when it ends.
 // Closing the modal stops the polling, not the run; reopening picks it up.
@@ -219,21 +219,6 @@ const clampPages = v => Math.min(20, Math.max(1, parseInt(v, 10) || 1));
 const numberBox = (label, run, key) => h("label", { class: "row meta" }, label,
   h("input", { type: "number", k: "n-" + key, min: 1, max: 20, value: run[key], disabled: run.status && run.status.running, style: "width:64px",
     oninput: e => { run[key] = clampPages(e.target.value); } }));
-
-function autoCompileBody(run) {
-  const s = run.status, running = !!(s && s.running), report = s && !s.running && s.report;
-  return [
-    h("p", null, h("b", null, "Or let the local model write them. "),
-      "The server's model writes the pages and marks each batch itself. A batch takes several minutes; a rewrite that would lose part of a page stops the run and leaves its batch pending."),
-    run.error && note("err", run.error),
-    running && h("div", { class: "note info row" }, spinner(), "Compiling with the local model: " + plural(s.max_batches, "batch", "batches") + " asked, running " + elapsed(s.started_ms) + "."),
-    s && !s.running && s.error && note("err", "The last run could not compile: " + s.error),
-    report && note(report.stopped ? "warn" : "ok", compileSummary(report, s)),
-    actions(numberBox("Batches", run, "batches"),
-      h("button", { class: "primary", type: "button", disabled: running || !s, onclick: () => run.start({ max_batches: run.batches }) },
-        running ? spinner() : icon("play"), "Run with local model")),
-  ];
-}
 
 // Research distill (#1311): the local model turns clipped pages into research
 // memories, a few per run. Preview lists the pages without calling the model.
@@ -367,11 +352,8 @@ const MODALS = {
     open: m => { m.value = toLocalInputValue(m.memory.remind_at); } },
   wikiPage: { title: m => (m.page ? "Edit wiki page" : "New wiki page"), width: 720, body: wikiPageForm,
     open: m => Object.assign(m, { title: m.page ? m.page.title : "", content: m.page ? m.page.content : "" }) },
-  compile: { title: () => "Compile the wiki", width: 720, body: compilePanel,
-    open: m => {
-      m.auto = serverRun(m, "/wiki/compile/auto", () => { loadWiki(); compileRun(m, false); }, { batches: 1 });
-      compileRun(m, false);
-    } },
+  compile: { title: () => "Wiki maintainer brief", width: 720, body: compilePanel,
+    open: m => compileRun(m, false) },
   saveSearch: { title: () => "Save search", width: 540, body: saveSearchForm,
     open: m => Object.assign(m, { query: m.initial.query || "", category: m.initial.category || "", tags: [...(m.initial.tags || [])], watch: !!m.initial.watch }) },
   import: { title: () => "Import chat history", width: 580, body: importForm,

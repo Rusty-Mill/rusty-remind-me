@@ -97,6 +97,8 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         "views.js",
         "search.js",
         "forms.js",
+        "wiki.js",
+        "admin.js",
         "palette.js",
         "app.js",
     ];

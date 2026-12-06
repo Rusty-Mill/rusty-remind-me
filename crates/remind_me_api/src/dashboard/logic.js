@@ -256,10 +256,12 @@ const NAV = [
 
 /** Admin's pages: `#admin-<id>`. The first is the default. */
 const ADMIN_PAGES = [
-  { id: "stats", label: "Stats", words: ["statistics", "backup", "server", "status", "digest"] },
+  { id: "server", label: "Server", words: ["status", "backup", "export", "reindex", "prune", "maintenance"] },
+  { id: "stats", label: "Stats", words: ["statistics", "vitality", "digest", "health"] },
+  { id: "wiki", label: "Wiki upkeep", words: ["brief", "watermark", "integrated", "compile"] },
   { id: "projects", label: "Projects", words: ["proposals", "stages"] },
   { id: "searches", label: "Saved searches", words: ["watch", "watches"] },
-  { id: "key", label: "API key", words: ["key", "token", "login"] },
+  { id: "key", label: "Keys and clients", words: ["key", "token", "login", "clients", "revoke", "oauth"] },
 ];
 
 /** `#item-<id>` opens one memory; it has no rail entry. */
@@ -332,6 +334,62 @@ function matchRank(item, q) {
 
 const strip = ({ words, ...rest }) => rest;
 
+// --- Wiki compile (#1693) ---------------------------------------------------
+
+/** The Wiki screen's one compile line, from the pending count and the
+ * local-model run's status (`GET /api/wiki/compile/auto`; null until read).
+ * `pending` says what waits, `busy` whether a run is going, `last` what the
+ * last finished run did, if anything. */
+function compileLine(pending, run, now = Date.now()) {
+  const n = Number(pending) || 0;
+  const line = {
+    pending: n ? plural(n, "memory", "memories") + " pending" : "Every memory is in the wiki",
+    busy: !!(run && run.running),
+    last: null,
+  };
+  if (!run) return line;
+  if (run.running) {
+    line.last = { tone: "info", text: "Compiling with the local model: " + plural(run.max_batches || 1, "batch", "batches") + " asked, running " + elapsed(run.started_ms, 0, now) + "." };
+  } else if (run.error) {
+    line.last = { tone: "err", text: "The last run could not compile: " + run.error };
+  } else if (run.report) {
+    line.last = { tone: run.report.stopped ? "warn" : "ok", text: compileSummary(run.report, run) };
+  }
+  return line;
+}
+
+// --- Admin actions without an HTTP route (#1693) ----------------------------
+
+/** The admin verbs the dashboard cannot run: each is an MCP admin tool with
+ * no HTTP route, run through `rusty-remind-me admin <verb>` on the server.
+ * `args` is an example argument object; `{}` means none. */
+const ADMIN_ACTIONS = [
+  { verb: "backup", label: "Back up now", text: "A WAL-safe online backup beside the database. Older ones past the retention count are pruned.", args: {} },
+  { verb: "reindex", label: "Reindex embeddings", text: "Embeds every memory that has no vector yet; existing ones are kept.", args: {} },
+  { verb: "archive-prune", label: "Prune transcript archives", text: "Applies the archive retention limits, oldest first. Dry run by default; memories are untouched.", args: { dry_run: true } },
+  { verb: "api-key", label: "Issue an API key", text: "Issues a named read or read-write key. The key is printed once; only its hash is stored.", args: { action: "issue", name: "laptop", scope: "read" } },
+  { verb: "api-key", label: "List or revoke API keys", text: "Lists keys by name, or revokes one.", args: { action: "revoke", name: "laptop" } },
+  { verb: "revoke-clients", label: "Connected clients", text: "Lists the remote connector's OAuth clients with their token counts; with a client_id, revokes that one.", args: {} },
+];
+
+/** One argument for a POSIX shell, single-quoted where it needs it. */
+function shellQuote(s) {
+  const t = String(s);
+  return /^[A-Za-z0-9_\-.\/:=@]+$/.test(t) ? t : "'" + t.replace(/'/g, "'\\''") + "'";
+}
+
+/** The command that runs an admin verb on the server. */
+function adminCommand(verb, args = {}) {
+  const json = Object.keys(args || {}).length ? " " + shellQuote(JSON.stringify(args)) : "";
+  return "rusty-remind-me admin " + shellQuote(verb) + json;
+}
+
+/** The download name for an export taken at `now`. */
+function exportFileName(format, now = new Date()) {
+  const ext = format === "jsonl" ? "jsonl" : "json";
+  return "remind-me-export-" + now.toISOString().slice(0, 10) + "." + ext;
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, parseWikiLine, snippetParts,
@@ -339,5 +397,6 @@ if (typeof module !== "undefined") {
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
+    compileLine, ADMIN_ACTIONS, shellQuote, adminCommand, exportFileName,
   };
 }

@@ -187,6 +187,8 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("views.js", include_str!("dashboard/views.js")),
     ("search.js", include_str!("dashboard/search.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
+    ("wiki.js", include_str!("dashboard/wiki.js")),
+    ("admin.js", include_str!("dashboard/admin.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
