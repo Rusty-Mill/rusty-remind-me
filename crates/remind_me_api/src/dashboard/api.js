@@ -1,7 +1,8 @@
 // Dashboard: the fetch layer and the API key.
 //
 // The one place that knows the key exists, where it is kept and what a 401
-// means. Everything else calls `api(path, opts)` and gets parsed JSON. A 401
+// means. Everything else calls `api(path, opts)` and gets parsed JSON, or the
+// response itself with `raw: true` (a download that is not JSON). A 401
 // opens the in-page key form (forms.js) and retries once with what is typed.
 "use strict";
 
@@ -39,5 +40,5 @@ async function api(path, opts = {}) {
   });
   let res = await send();
   if (res.status === 401 && (await askForKey())) res = await send();
-  return res.json();
+  return opts.raw ? res : res.json();
 }

@@ -17,6 +17,27 @@ Dated entries, newest first. One entry per merged pull request.
 - `decisions.test.js`: 7 Node tests for the screen's logic; CI runs it beside `logic.test.js`.
 - `smoke.playwright.js`: on Decisions, a due decision is reviewed from the screen and leaves the due count, and the action items tab opens. It passed on this branch, with the existing contrast, 390 px and no-foreign-host checks.
 
+## 2026-12-06 — Dashboard Admin and Wiki: compile is one button, plumbing moves to Admin (Mill Board #1693, #764, D220, D16, D233)
+
+### Changed
+- Wiki is for browsing and reading: the page list, search, the reader with links and backlinks, and edit, delete and new page. Above it, one line says how many memories are pending, next to one "Compile now (local model)" button. The button starts the existing auto-compile run (`POST /api/wiki/compile/auto`, 5 batches a click). Progress, the last run's outcome and any error show under it, and the pages reload when the run ends. The run still starts only from a click (D16).
+- The maintainer brief, the watermark and "Mark integrated" moved off the Wiki screen to Admin › Wiki upkeep, behind an Advanced disclosure. The dialog is now called "Wiki maintainer brief" and no longer has the local-model panel.
+- Admin has six pages: Server, Stats, Wiki upkeep, Projects, Saved searches, and Keys and clients. Server is the default.
+  - Server shows the server status (version, schema, memories, subsystems), storage and backups, and export. The database path shows only here; it is gone from Stats.
+  - Stats keeps tiles, bars, vitality, trend, top tags and the digest.
+- Backup, reindex, archive pruning, API key issue, list and revoke, and connected clients and revocation are MCP admin tools with no HTTP route, so no button can run them yet. Admin shows the exact `rusty-remind-me admin <verb>` command for each, with a Copy button. Nano chose this for now and one `POST /api/admin/{verb}` route behind an admin-only key scope for later (D233, card #1696).
+
+### Added
+- Export download on Admin › Server: JSON or JSONL from the existing `GET /api/export`, fetched with the browser's key.
+- `wiki.js` and `admin.js` in `DASHBOARD_SOURCES`, after `forms.js`. `api(path, {raw: true})` returns the response itself, for a download that is not JSON.
+
+No route, query parameter or schema changed.
+
+### Tests
+- `logic.test.js`: the compile line (idle, running, failed, finished, stopped), shell quoting of admin commands, that admin actions name only real CLI verbs, export file names, and that the Admin pages are reachable by route and palette (31 tests in all).
+- `smoke.playwright.js`: visits the six Admin pages, checks the Wiki compile strip and button, checks that no everyday screen shows the database path, and opens the maintainer brief from Advanced, in light and dark mode.
+- `dashboard_test.rs`: the new script order.
+
 ## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
 
 ### Added

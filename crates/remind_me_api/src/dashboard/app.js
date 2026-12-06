@@ -162,6 +162,7 @@ function reloadAll() {
   loadSavedSearches();
   loadProjects();
   loadDialogs();
+  loadServerStatus();
 }
 
 applyRoute();
