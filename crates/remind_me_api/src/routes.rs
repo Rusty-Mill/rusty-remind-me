@@ -184,6 +184,8 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("api.js", include_str!("dashboard/api.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
+    ("item_logic.js", include_str!("dashboard/item_logic.js")),
+    ("item.js", include_str!("dashboard/item.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
     ("app.js", include_str!("dashboard/app.js")),
@@ -539,6 +541,22 @@ pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params)
             let version = remind_me_core::version::of_memory(&memory);
             with_version(memory, version)
         }
+        Ok(None) => err(404, "Not found"),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `GET /api/memories/{memory_id}/history`: the memory's revisions, newest
+/// first, and its entities, topics and references (Mill Board #1691).
+/// Read-only, as Nano approved it on #764 (2026-12-04). `limit` defaults to
+/// 20 and is capped at `provenance::REVISIONS_MAX`.
+pub fn api_history(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let limit = match int_query(req, "limit", 20) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match core::provenance::trail(store, &params["memory_id"], limit) {
+        Ok(Some(trail)) => ok(trail),
         Ok(None) => err(404, "Not found"),
         Err(e) => internal_err(e),
     }
@@ -1858,6 +1876,12 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/memories",
         handler: api_add,
+    },
+    // Five segments, so it cannot shadow `/api/memories/{memory_id}`.
+    Route {
+        methods: &["GET"],
+        pattern: "/api/memories/{memory_id}/history",
+        handler: api_history,
     },
     Route {
         methods: &["GET"],

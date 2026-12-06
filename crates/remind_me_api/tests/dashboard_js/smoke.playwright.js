@@ -208,7 +208,7 @@ async function eachScreen(page, visit) {
       await palette.waitFor();
       await page.keyboard.type(id);
       await page.keyboard.press("Enter");
-      await page.locator("main .mem").waitFor();
+      await page.locator("main .item").waitFor();
       assert.equal(new URL(page.url()).hash, "#item-" + id);
     }
     await page.goto(BASE + "/#wiki-dialog-store", { waitUntil: "networkidle" });

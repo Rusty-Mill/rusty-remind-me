@@ -2,6 +2,24 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-06 — The Item screen: content first, where it came from, and its history (Mill Board #1691, #764, D220, D223, D235)
+
+### Added
+- `#item-<id>` is now the Item screen of direction A. The memory reads as StretchText, opened at the Facts rung. Beside it, a quiet column says who wrote it and through which client, its session, rung and source (with a link to its dialog), type and category, project, topics, entities (each links to Explore), references (issues and PRs link to GitHub, URLs open), vitality and confidence, its validity window, whether it is sensitive, and when it was saved and edited.
+- Actions under the content: Edit, Remind me, Reclassify (sets `memory_type` through `POST /api/memories/bulk/reclassify`) and Delete behind a confirm. A refused delete or reclassify, such as a dialog row's, now says why.
+- History: every revision, newest first, with which fields the edit after it changed (content, category, tags, metadata, sensitive, project) and the version itself.
+- A sensitive memory's content stays hidden, in the ladder and in every revision, until "Reveal content" is pressed; Edit waits for the reveal too, because its form shows the content. "Hide content again" hides it.
+- `GET /api/memories/{memory_id}/history` (D223, approved read-only by Nano on #764, 2026-12-04): `{memory_id, revisions, entities, topics, references}`. `limit` defaults to 20 and is capped at 50 (D235). An unknown or deleted memory is a 404. Built on `remind_me_core::provenance::trail`, which only reads what the store already holds. No MCP tool or schema change.
+
+### Not in this change
+- Revert and helpful/unhelpful feedback have no dashboard route: #764's approval covered read-only routes only (D235). The screen offers the `remind_me_revert` and `remind_me_feedback` calls to copy for an agent instead. Adding `POST` routes for them is a question for Nano.
+
+### Tests
+- `history_test.rs` (new): links, topics and references; one revision per edit, newest first; the cap of 50; 404 for unknown and deleted; a bad limit is a 400; the key is required.
+- `item.test.js` (new, 9 Node tests): which fields each revision changed (key order is not a change, pre-v33 revisions skip project), reference links (only http(s) and GitHub `owner/repo#n`), validity, the metadata rows, the MCP call text. CI now runs every `dashboard_js/*.test.js`.
+- `item.playwright.js` (new, run by hand against a server): opens at Facts, the metadata rows, one revision per edit, reclassify by keyboard, the sensitive gate in ladder and history, AA contrast in light and dark, 390 px without sideways scroll, an unknown id. Passed three runs in a row.
+- `smoke.playwright.js` waits for the new screen when the palette opens a memory; `dashboard_test.rs` checks the two new files are served after `views.js`.
+
 ## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
 
 ### Added

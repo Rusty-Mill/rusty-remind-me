@@ -407,7 +407,8 @@ function dialogsView() {
       h("button", { type: "button", disabled: !d.page.has_more, onclick: () => setDialogOffset(d.offset + DIALOG_PAGE) }, "Older →")));
 }
 
-// --- Shell screens (#1686): Today, Item, Admin and the ones still to come ----
+// --- Shell screens (#1686): Today, Admin and the ones still to come ----------
+// The Item screen is item.js (#1691).
 
 /** A view whose slice has not shipped: what it will be, and where to go now. */
 function comingView(title, card, text, now) {
@@ -421,17 +422,6 @@ function todayView() {
   return h("div", null,
     note("info", "The full Today view, a daily feed and what waits on you, is coming (card #1687). Until then it shows your reminders."),
     h("div", { style: "margin-top:14px" }, remindersView()));
-}
-
-/** `#item-<id>`: one memory. The StretchText ladder replaces this (#1691). */
-function itemView() {
-  const it = S.item;
-  return h("div", null,
-    h("div", { class: "head" }, h("h2", null, "Memory"), h("a", { class: "btn", href: routeHash("search") }, "← Search")),
-    !S.arg && empty("No memory named", "Open one from a list, or press " + (MAC ? "⌘K" : "Ctrl K") + " and type its id."),
-    it.error && note("err", it.error),
-    it.loading && h("div", { role: "status" }, spinner(), " Loading " + it.id),
-    it.memory && memoryCard(it.memory));
 }
 
 function adminView() {

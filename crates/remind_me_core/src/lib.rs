@@ -86,6 +86,7 @@ pub mod project_backfill;
 pub mod project_proposals;
 pub mod project_tool;
 pub mod promotion;
+pub mod provenance;
 pub mod quarantine;
 pub mod query_expansion;
 pub mod questions_log;
