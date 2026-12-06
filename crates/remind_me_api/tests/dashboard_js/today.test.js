@@ -105,3 +105,19 @@ test("healthOf: healthy with facts, problems named, nothing for no status", () =
   assert.deepEqual(bad.problems, ["schema out of date"]);
   assert.deepEqual(bad.parts, ["1 memory", "last backup 6 Dec 03:00"]);
 });
+
+test("waitingCapped: a full page from either source makes the count a lower bound", () => {
+  const n = k => Array.from({ length: k }, (_, i) => ({ id: "m" + i }));
+  assert.equal(T.waitingCapped(n(9), n(99)), false);
+  assert.equal(T.waitingCapped(n(T.REVIEWS_CAP), []), true, "the digest lists at most 10 reviews");
+  assert.equal(T.waitingCapped([], n(T.OVERDUE_CAP)), true, "one reminders read returns at most 100");
+  assert.equal(T.headline(NOW, 2, 10, true), "Sunday 6 December: 2 new memories, 10+ things need you");
+});
+
+test("reminderRefusal: only a cleared outcome is success", () => {
+  assert.equal(T.reminderRefusal({ outcome: "cleared", memory_id: "m" }), "");
+  assert.equal(T.reminderRefusal({ error: "This key is read-only" }), "This key is read-only", "a 403 is shown, not swallowed");
+  assert.equal(T.reminderRefusal({ outcome: "not_found" }), "That memory no longer exists.");
+  assert.equal(T.reminderRefusal({ outcome: "rejected", reason: "bad time" }), "bad time");
+  assert.equal(T.reminderRefusal(null), "No answer from the server.");
+});

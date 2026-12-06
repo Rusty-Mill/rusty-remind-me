@@ -13,7 +13,7 @@
 const TODAY_RECENT_PAGES = 10;
 const TODAY_ACTION_PAGES = 5;
 
-S.today = { loading: false, error: null, now: Date.now(), recent: [], recentCapped: false, actions: 0, actionsCapped: false, reviews: [], decisions: null, overdue: [], status: null, busy: "" };
+S.today = { loading: false, error: null, now: Date.now(), recent: [], recentCapped: false, actions: 0, actionsCapped: false, reviews: [], decisions: null, overdue: [], status: null, busy: "", doneError: null };
 
 /** Read up to `maxPages` pages of GET /api/memories with `params`, stopping
  * once `enough(page)` says the rest cannot matter. `capped` when it stopped
@@ -37,21 +37,26 @@ let todayTicket = 0;
 async function loadToday() {
   const t = S.today, ticket = ++todayTicket, now = Date.now(), start = windowStart(now);
   const scope = S.project ? { project: S.project } : {};
-  t.loading = true; t.error = null; render();
+  t.loading = true; t.error = null; t.doneError = null; render();
   try {
     const [recent, actions, digest, overdue, status] = await Promise.all([
       pagedMemories(scope, TODAY_RECENT_PAGES, page => pageReachedStart(page, start)),
       pagedMemories({ ...scope, memory_type: "action_item" }, TODAY_ACTION_PAGES),
       api("/digest?since_days=1"),
-      api("/reminders?when=overdue&limit=100"),
+      api("/reminders?when=overdue&limit=" + OVERDUE_CAP),
       api("/status"),
     ]);
     if (ticket !== todayTicket) return;
+    // A failed read must not read as "nothing waiting": api() resolves with
+    // the error body rather than throwing.
+    for (const [name, data] of [["reviews", digest], ["reminders", overdue]]) {
+      if (!data || data.error) throw new Error(name + ": " + ((data && data.error) || "no answer"));
+    }
     Object.assign(t, {
       now, recent: recent.memories, recentCapped: recent.capped,
       actions: actions.memories.filter(isOpenAction).length, actionsCapped: actions.capped,
-      reviews: (digest && digest.reviews_due) || [],
-      overdue: (overdue && overdue.memories) || [],
+      reviews: digest.reviews_due || [],
+      overdue: overdue.memories || [],
       status: status && !status.error ? status : null,
     });
   } catch (e) {
@@ -63,9 +68,15 @@ async function loadToday() {
 
 /** An overdue reminder is done: clear it, then recount. */
 async function finishReminder(id) {
-  S.today.busy = id; render();
-  try { await setReminder(id, null); } finally { S.today.busy = ""; }
+  const t = S.today;
+  t.busy = id; t.doneError = null; render();
+  let refusal;
+  try { refusal = reminderRefusal(await setReminder(id, null)); }
+  catch (e) { refusal = "Request failed: " + e.message; }
+  finally { t.busy = ""; }
+  // Reload first: loadToday clears the last refusal, and this one must show.
   await loadToday();
+  if (refusal) { t.doneError = "Could not mark the reminder done: " + refusal; render(); }
 }
 
 // --- Rendering --------------------------------------------------------------
@@ -82,7 +93,7 @@ function controlStrip(sum, waiting) {
     stripCell("Captured today", sum.today + more, { swatch: "var(--cyan-fill)", sub: t.recentCapped ? "" : changeText(sum.today, sum.yesterday) }),
     stripCell("Decisions, 48 h", sum.decisions48 + more, { swatch: "var(--cyan-fill)" }),
     stripCell("Open actions", t.actions + (t.actionsCapped ? "+" : ""), { swatch: "var(--yellow)" }),
-    stripCell("Waiting on you", waiting.length, { swatch: "var(--mag)", wait: true }));
+    stripCell("Waiting on you", waiting.length + (waitingCapped(t.reviews, t.overdue) ? "+" : ""), { swatch: "var(--mag)", wait: true }));
 }
 
 function ticket(tk) {
@@ -115,6 +126,7 @@ function waitAction(item) {
 function waitingPanel(waiting) {
   return h("section", { class: "waits", "aria-labelledby": "waits-h" },
     h("h2", { id: "waits-h" }, "Waiting on you"),
+    S.today.doneError && note("err", S.today.doneError),
     S.project && h("p", { class: "meta" }, "Reviews and reminders cover every project."),
     waiting.length === 0 && h("p", { class: "meta quiet" }, "Nothing is waiting on you. Reviews that fall due, possible contradictions and overdue reminders land here."),
     waiting.map(item => h("div", { class: "wait-i" },
@@ -137,7 +149,7 @@ function todayView() {
   const sum = summarizeRecent(t.recent, t.now);
   const waiting = waitingItems({ reviews: t.reviews, decisions: t.decisions, overdue: t.overdue });
   return h("div", { class: "today" },
-    h("h1", { class: "today-h" }, headline(t.now, sum.today, waiting.length)),
+    h("h1", { class: "today-h" }, headline(t.now, sum.today, waiting.length, waitingCapped(t.reviews, t.overdue))),
     t.error && note("err", t.error),
     t.loading && !t.recent.length && h("div", { role: "status" }, spinner(), " Loading today"),
     controlStrip(sum, waiting),

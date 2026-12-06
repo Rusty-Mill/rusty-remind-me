@@ -135,11 +135,31 @@ function waitingItems({ reviews = [], decisions = null, overdue = [] } = {}) {
   return items;
 }
 
+/** Most reviews `/api/digest` lists (core MAX_DIGEST_REMINDERS), and most
+ * overdue reminders one `/api/reminders` read returns. */
+const REVIEWS_CAP = 10;
+const OVERDUE_CAP = 100;
+
+/** Whether either waiting source may have held more than it returned, so
+ * the waiting count is a lower bound. */
+const waitingCapped = (reviews, overdue) => reviews.length >= REVIEWS_CAP || overdue.length >= OVERDUE_CAP;
+
+/** Why clearing a reminder did not happen, or "" when it did: a refused
+ * write (a read-only key's 403) or an outcome other than "cleared". */
+function reminderRefusal(o) {
+  if (!o) return "No answer from the server.";
+  if (o.error) return o.error;
+  if (o.outcome === "cleared") return "";
+  if (o.outcome === "not_found") return "That memory no longer exists.";
+  return o.reason || "The server did not clear the reminder.";
+}
+
 /** The page's one-line headline: the day, what is new, what needs Nano. */
-function headline(now, captured, waiting) {
+function headline(now, captured, waiting, capped = false) {
   const day = new Date(now).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
   const news = captured === 0 ? "nothing new yet" : captured + (captured === 1 ? " new memory" : " new memories");
-  const needs = waiting === 0 ? "nothing needs you" : waiting + (waiting === 1 ? " thing needs you" : " things need you");
+  const n = waiting + (capped ? "+" : "");
+  const needs = waiting === 0 ? "nothing needs you" : n + (waiting === 1 && !capped ? " thing needs you" : " things need you");
   return `${day}: ${news}, ${needs}`;
 }
 
@@ -164,6 +184,6 @@ function healthOf(status, pendingCompile = 0) {
 if (typeof module !== "undefined") {
   module.exports = {
     DECISION_WINDOW_MS, dayStarts, windowStart, pageReachedStart, kindOf, kindLabel, swatchOf, titleOf, writerOf,
-    clock, shortWhen, ticketOf, summarizeRecent, changeText, isOpenAction, waitingItems, headline, healthOf,
+    clock, shortWhen, ticketOf, summarizeRecent, changeText, isOpenAction, waitingItems, REVIEWS_CAP, OVERDUE_CAP, waitingCapped, reminderRefusal, headline, healthOf,
   };
 }
