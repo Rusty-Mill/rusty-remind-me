@@ -56,6 +56,9 @@ async function call(method, path, body) {
   await call("PUT", "/memories/" + plain.id, { content: "SQLite is the store backend (R4), see Rusty-Mill/rusty-remind-me#425" });
   const secret = await call("POST", "/memories", { content: "The router admin password hint is the dog's name", sensitive: true });
   await call("PUT", "/memories/" + secret.id, { content: "The router admin password hint is the cat's name" });
+  // Sanitised later: no longer sensitive, but its earlier versions were.
+  const cleaned = await call("POST", "/memories", { content: "Door code is 4417", sensitive: true });
+  await call("PUT", "/memories/" + cleaned.id, { content: "Door code is kept in the safe", sensitive: false });
 
   const browser = await chromium.launch();
   const failures = [];
@@ -114,6 +117,7 @@ async function call(method, path, body) {
     assert.doesNotMatch(text, /password hint/, "nothing of the content shows");
     assert.match(text, /Content hidden: reveal it above/);
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled(), "the edit form would show the content");
+    assert.ok(await page.getByRole("button", { name: "Remind me" }).isDisabled(), "the reminder form previews the content");
     bad = await page.evaluate(lowContrast);
     if (bad.length) failures.push(`${theme} sensitive contrast: ${bad.slice(0, 5).join("; ")}`);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-item-sensitive.png`, fullPage: true });
@@ -123,6 +127,18 @@ async function call(method, path, body) {
     await page.getByRole("button", { name: "Hide content again" }).click();
     await page.getByRole("button", { name: "Reveal content" }).waitFor();
     assert.doesNotMatch(await page.locator("#app").innerText(), /password hint/);
+
+    // A sanitised memory: its sensitive earlier version stays hidden.
+    // Only the hash changes, so the page is not reloaded: wait for this memory.
+    await page.goto(`${BASE}/#item-${cleaned.id}`, { waitUntil: "networkidle" });
+    await page.locator(".item-meta", { hasText: cleaned.id }).waitFor();
+    await page.locator(".revs li").first().waitFor();
+    assert.match(await page.locator("#app").innerText(), /kept in the safe/);
+    assert.doesNotMatch(await page.locator("#app").innerText(), /4417/);
+    await page.getByRole("button", { name: "Reveal earlier versions" }).click();
+    await page.getByRole("button", { name: "Hide earlier versions again" }).waitFor();
+    await page.locator(".revs summary").first().click();
+    assert.match(await page.locator(".revs").innerText(), /4417/);
 
     // An unknown id says so.
     await page.goto(`${BASE}/#item-mem_does_not_exist`, { waitUntil: "networkidle" });

@@ -24,7 +24,7 @@ function itemView() {
       h("div", { class: "item-main" },
         hidden ? sensitiveGate(it) : itemReader(it),
         itemActions(it),
-        itemHistory(it, hidden)),
+        itemHistory(it)),
       itemMeta(m, it)));
 }
 
@@ -54,7 +54,7 @@ function itemReader(it) {
 // --- Actions ------------------------------------------------------------------
 
 function itemActions(it) {
-  const m = it.memory;
+  const m = it.memory, hidden = m.sensitive && !it.revealed;
   const type = it.type || m.memory_type || "unclassified";
   const reclassify = async () => {
     it.done = null; it.busy = true; render();
@@ -66,9 +66,11 @@ function itemActions(it) {
   return h("section", { class: "item-acts", "aria-label": "Actions" },
     h("div", { class: "row" },
       // The edit form shows the content, so a hidden memory is revealed first.
-      h("button", { type: "button", disabled: m.sensitive && !it.revealed, title: m.sensitive && !it.revealed ? "Reveal the content to edit it" : null,
+      h("button", { type: "button", disabled: hidden, title: hidden ? "Reveal the content to edit it" : null,
         onclick: () => openModal({ kind: "memory", memory: m }) }, icon("edit"), "Edit"),
-      h("button", { type: "button", onclick: () => openModal({ kind: "reminder", memory: m }) }, icon("clock"), m.remind_at ? "Change reminder" : "Remind me"),
+      // The reminder form previews the content too.
+      h("button", { type: "button", disabled: hidden, title: hidden ? "Reveal the content to set a reminder" : null,
+        onclick: () => openModal({ kind: "reminder", memory: m }) }, icon("clock"), m.remind_at ? "Change reminder" : "Remind me"),
       h("label", { class: "row type" }, h("span", null, "Type"),
         h("select", { k: "item-type", onchange: e => { it.type = e.target.value; render(); } },
           MEMORY_TYPES.map(t => h("option", { value: t, selected: t === type ? true : null }, t.replace("_", " "))))),
@@ -96,14 +98,22 @@ function copyButton(label, text) {
 
 // --- History ------------------------------------------------------------------
 
-/** Every revision, newest first, with what the edit after it replaced. */
-function itemHistory(it, hidden) {
-  const trail = it.trail;
+/** Every revision, newest first, with what the edit after it replaced. A
+ * version stays hidden while the memory or that version is sensitive and
+ * nothing is revealed: clearing the flag must not expose what it covered. */
+function itemHistory(it) {
+  const trail = it.trail, m = it.memory;
+  const secret = r => (m.sensitive || r.sensitive) && !it.revealed;
+  const ownGate = !m.sensitive && trail && trail.revisions.some(r => r.sensitive);
   return h("section", { class: "item-hist", "aria-labelledby": "item-hist-h" },
     h("h3", { id: "item-hist-h" }, "History"),
     it.trailError && note("err", it.trailError),
     !trail && !it.trailError && h("div", { class: "meta", role: "status" }, spinner(), " Loading history"),
     trail && trail.revisions.length === 0 && h("p", { class: "meta" }, "Not edited since it was saved."),
+    ownGate && h("div", { class: "row", style: "margin-bottom:8px" },
+      h("span", { class: "meta" }, "Some earlier versions were marked sensitive."),
+      h("button", { type: "button", k: "hist-reveal", onclick: () => { it.revealed = !it.revealed; render(); } },
+        it.revealed ? "Hide earlier versions again" : "Reveal earlier versions")),
     trail && trail.revisions.length > 0 && h("ol", { class: "revs" },
       revisionChanges(it.memory, trail.revisions).map(({ revision: r, changed }) =>
         h("li", null,
@@ -112,7 +122,7 @@ function itemHistory(it, hidden) {
               h("span", { class: "meta" }, " · changed " + (changed.length ? changed.join(", ") : "nothing tracked"))),
             copyButton("Copy revert call", mcpCall("remind_me_revert", { memory_id: it.memory.id, revision_id: r.id }))),
           r.revision_reason && h("div", { class: "meta" }, r.revision_reason),
-          hidden ? h("div", { class: "meta" }, "Content hidden: reveal it above.")
+          secret(r) ? h("div", { class: "meta" }, "Content hidden: " + (m.sensitive ? "reveal it above." : "this version was marked sensitive."))
             : h("details", null, h("summary", null, "This version"),
               h("pre", { class: "rev-body" }, r.content),
               h("div", { class: "meta" }, "category " + r.category + " · tags " + (tagList(r.tags).join(", ") || "none")))))),
