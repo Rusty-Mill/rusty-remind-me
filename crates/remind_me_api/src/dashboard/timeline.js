@@ -18,7 +18,9 @@ const TIMELINE_MAX_ROWS = 1000;
 const TIMELINE_PAGE = 100;
 
 const TLS = {
-  key: "",          // the project and period loaded (or loading)
+  key: "",          // the project and period loaded (or loading); "" after a write
+  shown: "",        // the key of the entries on screen
+  ticket: 0,        // the latest page load; only it may land
   period: null,
   entries: [],
   capped: false,
@@ -27,6 +29,7 @@ const TLS = {
   writer: "",       // the writer filter, "" for everyone
   countsKey: "",    // the project and day the rail counts are for
   counts: {},       // periodArg -> rows in that period
+  countsTicket: 0,  // the latest counts read; only it may land
   open: {},         // entry key -> { found, level, error } for an unfolded conversation
 };
 
@@ -51,43 +54,71 @@ function timelineWant() {
   return period;
 }
 
+/** A memory was added, edited or deleted (stores.js calls this after every
+ * write, whether it took or not): what is loaded may be out of date, so the
+ * next render of the screen reads the page and the counts again. */
+function timelineStale() {
+  TLS.key = "";
+  TLS.countsKey = "";
+  if (S.view === "timeline") render();
+}
+
 /** Every row of a period, newest first, read a page at a time up to
- * TIMELINE_MAX_ROWS. Only the latest request lands. */
+ * TIMELINE_MAX_ROWS. Only the latest request lands, so a read started
+ * before a write cannot land after the one started after it. */
 async function loadTimeline(period, key) {
-  // Another day or project: drop the old entries rather than show them
-  // under the new heading while this one loads.
-  Object.assign(TLS, { key, period, entries: [], capped: false, loading: true, error: null, open: {} });
+  const ticket = ++TLS.ticket;
+  // The same page again (after a write) keeps its entries and what is
+  // unfolded until the fresh rows land. Another day or project drops them
+  // rather than show them under the new heading.
+  const fresh = key === TLS.shown ? {} : { entries: [], capped: false, open: {} };
+  Object.assign(TLS, { key, period, loading: true, error: null, ...fresh });
   queueMicrotask(render);
   const rows = [];
   let capped = false;
   try {
     for (let offset = 0; ; offset += TIMELINE_PAGE) {
       const page = await api("/memories?" + timelineQuery(period, { limit: String(TIMELINE_PAGE), offset: String(offset) }));
-      if (TLS.key !== key) return;
+      if (ticket !== TLS.ticket) return;
       if (page.error) throw new Error(page.error);
       rows.push(...(page.memories || []));
       if (!page.has_more) break;
       if (rows.length >= TIMELINE_MAX_ROWS) { capped = true; break; }
     }
-    Object.assign(TLS, { entries: TL.journalEntries(rows), capped, loading: false });
+    const entries = TL.journalEntries(rows);
+    const open = keepOpen(TLS.open, entries);
+    Object.assign(TLS, { entries, open, capped, shown: key, loading: false });
+    for (const e of entries) if (open[e.key]) readSlot(e, open[e.key]);
   } catch (e) {
-    if (TLS.key !== key) return;
-    Object.assign(TLS, { entries: [], capped: false, loading: false, error: "Could not load this day: " + e.message });
+    if (ticket !== TLS.ticket) return;
+    Object.assign(TLS, { entries: [], capped: false, shown: "", open: {}, loading: false, error: "Could not load this day: " + e.message });
   }
   render();
 }
 
+/** The unfolded conversations still on the page, at the depth they were
+ * read to, each to be read again: a write may have changed its rows. */
+function keepOpen(open, entries) {
+  const keys = new Set(entries.map(e => e.key));
+  return Object.fromEntries(Object.keys(open).filter(k => keys.has(k)).map(k => [k, { found: null, level: open[k].level, error: null }]));
+}
+
 /** How many rows each rail period holds, one small read each. A failed
- * count is left out rather than shown as zero. */
+ * count is left out rather than shown as zero. The counts on screen stay
+ * until the new set lands whole, and only the latest set may land. */
 async function loadTimelineCounts(today, countsKey) {
-  Object.assign(TLS, { countsKey, counts: {} });
+  const ticket = ++TLS.countsTicket;
+  TLS.countsKey = countsKey;
+  const counts = {};
   await Promise.all(TL.railPeriods(today).map(async p => {
     try {
       const page = await api("/memories?" + timelineQuery(p, { limit: "1" }));
-      if (TLS.countsKey === countsKey && !page.error) TLS.counts[TL.periodArg(p)] = page.total;
+      if (!page.error) counts[TL.periodArg(p)] = page.total;
     } catch (_) { /* the rail shows no count for it */ }
   }));
-  if (TLS.countsKey === countsKey) render();
+  if (ticket !== TLS.countsTicket) return;
+  TLS.counts = counts;
+  render();
 }
 
 /** Open or fold a conversation's ladder; opening reads its dialog. */
@@ -95,6 +126,11 @@ async function toggleTimelineEntry(entry) {
   if (TLS.open[entry.key]) { delete TLS.open[entry.key]; render(); return; }
   const slot = { found: null, level: undefined, error: null };
   TLS.open[entry.key] = slot; render();
+  await readSlot(entry, slot);
+}
+
+/** Read an unfolded conversation's ladder into its slot. */
+async function readSlot(entry, slot) {
   try { slot.found = await readLadder(entry.lead); } catch (e) { slot.error = "Could not load the conversation: " + e.message; slot.found = {}; }
   if (slot.level === undefined) slot.level = ladderStart(memoryLadder(entry.lead, slot.found));
   render();

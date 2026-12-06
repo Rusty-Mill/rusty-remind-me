@@ -115,6 +115,65 @@ function lowContrast() {
   await page.waitForFunction(() => document.querySelector("main h2").textContent === "Today");
   assert.equal(await page.getByRole("button", { name: /^Newer day/ }).isDisabled(), true);
 
+  // A write anywhere refreshes the loaded day (Codex on #492): add from
+  // another screen and come back, add while here, a refused add changes
+  // nothing, and a delete from the memory's own screen is gone on return.
+  {
+    const todayCount = async () => Number((await rail.locator("[aria-current=page] .n").innerText()).trim());
+    const entryCount = () => page.locator("article.tl-e").count();
+    const settled = async (count, entries) => page.waitForFunction(([c, e]) => {
+      const n = document.querySelector(".tl-days [aria-current=page] .n");
+      return n && Number(n.textContent) === c && document.querySelectorAll("article.tl-e").length === e;
+    }, [count, entries], { timeout: 5000 });
+    const addFromRail = async text => {
+      await page.locator("header.top").getByRole("button", { name: "Add" }).click();
+      const form = page.getByRole("dialog", { name: "Add memory" });
+      await form.getByRole("textbox").first().fill(text);
+      await form.getByRole("button", { name: /^(Add|Save)/ }).last().click();
+      await form.waitFor({ state: "detached", timeout: 3000 });
+    };
+    const c0 = await todayCount(), e0 = await entryCount();
+    const before = errors.length;
+
+    const away = "Timeline test: added from Search " + Date.now();
+    await page.goto(BASE + "/#search");
+    await page.locator("main").waitFor();
+    await addFromRail(away);
+    await page.goto(BASE + "/#timeline");
+    await page.locator("article.tl-e h3", { hasText: away }).waitFor({ timeout: 5000 });
+    await settled(c0 + 1, e0 + 1);
+
+    const here = "Timeline test: added on the Timeline " + Date.now();
+    await addFromRail(here);
+    await page.locator("article.tl-e h3", { hasText: here }).waitFor({ timeout: 5000 });
+    await settled(c0 + 2, e0 + 2);
+
+    await page.route("**/api/memories", r => (r.request().method() === "POST"
+      ? r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "refused by the test" }) })
+      : r.continue()));
+    const refused = "Timeline test: refused " + Date.now();
+    await addFromRail(refused);
+    await page.waitForLoadState("networkidle");
+    await settled(c0 + 2, e0 + 2);
+    assert.equal(await page.locator("article.tl-e h3", { hasText: refused }).count(), 0, "a refused add shows nothing");
+    await page.unroute("**/api/memories");
+
+    await page.locator("article.tl-e", { has: page.locator("h3", { hasText: here }) }).getByRole("link", { name: /^Open/ }).click();
+    await page.locator("main").getByRole("button", { name: "Delete" }).first().click();
+    const confirm = page.getByRole("dialog", { name: "Delete memory" });
+    await confirm.getByRole("button", { name: "Delete" }).click();
+    await confirm.waitFor({ state: "detached", timeout: 3000 });
+    await page.goto(BASE + "/#timeline");
+    await settled(c0 + 1, e0 + 1);
+    assert.equal(await page.locator("article.tl-e h3", { hasText: here }).count(), 0, "the deleted entry is gone");
+    // Expected here and nowhere else: the refused add's 500, and the 404 of
+    // the deleted memory's own screen re-reading it after the delete.
+    const block = errors.splice(before);
+    const unexpected = block.filter(m => !/status of (500|404)/.test(m));
+    assert.deepEqual(unexpected, [], "page errors while writing");
+    assert.ok(block.some(m => /status of 500/.test(m)), "the refused add was sent");
+  }
+
   // Any past day opens as a page; the week before last groups by day.
   await page.goto(BASE + "/#timeline-2020-01-15", { waitUntil: "networkidle" });
   await page.waitForFunction(() => document.querySelector("main h2").textContent === "Wednesday 15 January 2020");
