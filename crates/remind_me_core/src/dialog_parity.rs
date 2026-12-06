@@ -154,24 +154,29 @@ fn compare(
     let phrases = crate::fts::query_phrases(query);
     let any = |_: &Memory| true;
     let shadow = from_memories(store, &phrases, deep, &any)?;
-    // Primary's `memories` lane, filtered before its depth as search does,
-    // and only dialogs the store holds: one it lacks is never a match.
+    // Primary's `memories` lane, filtered before its depth as search does.
     let by_fields = |m: &Memory| matches_fields(m, &phrases);
-    let mut fields = Vec::new();
-    for id in from_memories(store, &phrases, deep, &by_fields)? {
-        if dialogs.get(&id)?.is_some() {
-            fields.push(id);
-        }
-    }
+    let fields = held(dialogs, from_memories(store, &phrases, deep, &by_fields)?)?;
     let taken: HashSet<&String> = fields.iter().collect();
     let not_taken = |m: &Memory| !taken.contains(&m.id);
-    let indexed: Vec<String> =
-        crate::dialog_index::ranked_in(index, store, query, deep, &not_taken)?
-            .into_iter()
-            .map(|(m, _)| m.id)
-            .collect();
+    let ranked = crate::dialog_index::ranked_in(index, store, query, deep, &not_taken)?;
+    let indexed = held(dialogs, ranked.into_iter().map(|(m, _)| m.id).collect())?;
     let primary = alternate(fields, indexed, deep);
     Ok(classify(query, &shadow, &primary, limit))
+}
+
+/// The `ids` the dialog store holds, in order. Primary search cannot read
+/// a dialog's text without its store row, so a hit from either lane whose
+/// row is gone (a `memories` match never moved, or a stale index entry) is
+/// not a primary hit, and the query differs.
+fn held(dialogs: &SqliteDialogs, ids: Vec<String>) -> Result<Vec<String>> {
+    let mut kept = Vec::with_capacity(ids.len());
+    for id in ids {
+        if dialogs.get(&id)?.is_some() {
+            kept.push(id);
+        }
+    }
+    Ok(kept)
 }
 
 /// `first` and `second` in turn, `first` leading, as primary search merges

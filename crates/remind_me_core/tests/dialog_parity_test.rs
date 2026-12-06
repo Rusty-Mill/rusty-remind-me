@@ -130,6 +130,35 @@ fn a_tagged_dialog_the_store_lacks_differs() {
 }
 
 #[test]
+fn a_stale_index_entry_without_a_store_row_differs() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = vault("stale_index");
+    // The index still names a dialog whose store row is gone, as no write
+    // path leaves it: the disposable store's delete guard is dropped first.
+    let file = dir.join("remind_me.db.dialogs").join("dialogs.sqlite3");
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    conn.execute_batch("DROP TRIGGER dialogs_no_delete")
+        .unwrap();
+    let gone: String = conn
+        .query_row(
+            "SELECT id FROM dialogs ORDER BY created_at, id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute("DELETE FROM dialogs WHERE id = ?1", [&gone])
+        .unwrap();
+    drop(conn);
+
+    let report = probe(&db.store(), &queries(&["walrus"]), 20).unwrap();
+
+    assert_eq!(report.differing, 1, "{report:?}");
+    assert!(report.queries[0].memories.contains(&gone));
+    assert!(!report.queries[0].store.contains(&gone));
+    done(&dir);
+}
+
+#[test]
 fn a_tagged_dialog_ranked_below_the_depth_is_still_in_primary() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = vault("tag_deep");
