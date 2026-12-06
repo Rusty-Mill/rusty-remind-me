@@ -363,6 +363,15 @@ pub struct PageFilter {
     pub entity: Option<EntityScope>,
     /// Keep quarantined memories too; they are left out by default (D202).
     pub include_quarantined: bool,
+    /// Only this project, ignoring case, as [`crate::context::ScopeFilter`]
+    /// matches it (#1689, D237).
+    pub project: Option<String>,
+    /// Only this exact `written_by`, as `ScopeFilter` matches it.
+    pub written_by: Option<String>,
+    /// Only this `memory_type`.
+    pub memory_type: Option<String>,
+    /// Only rows inside this window; the default admits every row.
+    pub window: crate::time_window::TimeWindow,
 }
 
 impl PageFilter {
@@ -383,6 +392,26 @@ impl PageFilter {
                 .entity
                 .as_ref()
                 .is_none_or(|scope| linked.contains(&key.id) || names(&scope.canonical))
+            && self.keeps_scope(key)
+    }
+
+    /// The project, writer, type and window part of [`Self::keeps`].
+    fn keeps_scope(&self, key: &PageKey) -> bool {
+        self.project.as_deref().is_none_or(|w| {
+            key.project
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(w))
+        }) && self
+            .written_by
+            .as_deref()
+            .is_none_or(|w| key.written_by == w)
+            && self
+                .memory_type
+                .as_deref()
+                .is_none_or(|w| key.memory_type == w)
+            && self.window.contains(&key.created_at, &key.updated_at, || {
+                crate::kinds::OccurredAt::of_json(&key.metadata)
+            })
     }
 }
 
@@ -396,6 +425,11 @@ pub(crate) struct PageKey {
     pub(crate) metadata: String,
     pub(crate) subject: Option<String>,
     pub(crate) object: Option<String>,
+    pub(crate) project: Option<String>,
+    pub(crate) written_by: String,
+    pub(crate) memory_type: String,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
 }
 
 impl PageKey {
@@ -407,6 +441,11 @@ impl PageKey {
             metadata: row.metadata.clone(),
             subject: row.subject.clone(),
             object: row.object.clone(),
+            project: row.project.clone(),
+            written_by: row.written_by.clone(),
+            memory_type: row.memory_type.clone(),
+            created_at: row.created_at.clone(),
+            updated_at: row.updated_at.clone(),
         }
     }
 
@@ -1615,6 +1654,53 @@ mod tests {
     /// The key of a store dialog `id`, as a backend reads it: no text.
     fn dialog_key(id: &str) -> PageKey {
         PageKey::of(&page_row(id, true))
+    }
+
+    #[test]
+    fn a_page_filter_keeps_by_project_writer_type_and_window() {
+        let key = PageKey {
+            project: Some("Alpha".into()),
+            written_by: "human".into(),
+            memory_type: "decision".into(),
+            ..PageKey::of(&page_row("k", false))
+        };
+        let none = HashSet::new();
+        let keeps = |filter: PageFilter| filter.keeps(&key, &none);
+        let window = |since: &str| {
+            crate::time_window::TimeWindow::resolve(
+                &crate::time_window::RawTimeWindow {
+                    since: Some(since.into()),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            )
+            .unwrap()
+        };
+        assert!(keeps(PageFilter::default()));
+        assert!(keeps(PageFilter {
+            project: Some(String::from("alpha")),
+            written_by: Some(String::from("human")),
+            memory_type: Some(String::from("decision")),
+            window: window("2000-01-01T00:00:00Z"),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            project: Some(String::from("beta")),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            written_by: Some(String::from("model")),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            memory_type: Some(String::from("fact")),
+            ..PageFilter::default()
+        }));
+        let after = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+        assert!(!keeps(PageFilter {
+            window: window(&after),
+            ..PageFilter::default()
+        }));
     }
 
     #[test]

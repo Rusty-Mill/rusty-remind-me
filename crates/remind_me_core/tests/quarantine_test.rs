@@ -503,6 +503,7 @@ fn the_paged_api_search_leaves_held_memories_out() {
             category: None,
             tags: None,
             entity: None,
+            chips: Default::default(),
             limit: 10,
             offset: 0,
         },

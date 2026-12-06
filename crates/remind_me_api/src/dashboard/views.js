@@ -61,41 +61,6 @@ function memoryCard(m) {
 
 const memoryList = (list, emptyNode) => h("div", { class: "stack" }, list.map(memoryCard), list.length === 0 && emptyNode);
 
-// --- Browse -----------------------------------------------------------------
-
-function browseSide() {
-  const b = S.browse, stats = S.mem.stats;
-  const pick = c => { b.category = b.category === c ? "" : c; browseChanged(); };
-  return h("aside", { class: "side" },
-    h("span", { class: "lbl" }, "Categories"),
-    h("div", { class: "stack tight", style: "margin-bottom:18px" },
-      h("button", { class: "sidebtn", type: "button", "aria-current": String(!b.category), onclick: () => pick("") }, "All", h("span", { class: "n" }, stats.total || 0)),
-      Object.keys(stats.categories || {}).map(c =>
-        h("button", { class: "sidebtn", type: "button", "aria-current": String(b.category === c), onclick: () => pick(c) }, c, h("span", { class: "n" }, stats.categories[c])))),
-    h("span", { class: "lbl" }, "Popular tags"),
-    h("div", { class: "row", style: "gap:4px" }, topTags(stats.tags, 15).map(([t]) => tagPill(t, () => filterByTag(t)))));
-}
-
-// The query is typed in the rail's search box (app.js), so there is one box.
-function browseView() {
-  const b = S.browse, list = S.mem.list;
-  const filtered = b.q || b.category || b.tags.length || S.project;
-  return h("div", null,
-    h("div", { class: "row between", style: "margin-bottom:12px" },
-      h("h2", { class: "title" }, b.q.trim() ? "Search: " + b.q.trim() : "Memories"),
-      // Disabled rather than hidden while the box is empty: nothing to save yet.
-      h("button", { type: "button", disabled: !b.q.trim(), title: b.q.trim() ? "Save this query and its filters" : "Type a query first",
-        onclick: () => openModal({ kind: "saveSearch", initial: { query: b.q, category: b.category, tags: b.tags } }) }, icon("bookmark"), "Save search")),
-    // Search has no project filter yet (#1689 adds it); say so, not filter silently.
-    S.project && b.q.trim() && note("info", "Search covers every project; the " + S.project + " chip filters the list only."),
-    b.tags.length > 0 && h("div", { class: "row", style: "margin-bottom:10px" },
-      h("span", { class: "meta" }, "Filtered by:"),
-      b.tags.map(t => removablePill(t, () => { b.tags = b.tags.filter(x => x !== t); browseChanged(); })),
-      h("button", { class: "link", type: "button", onclick: () => { b.tags = []; browseChanged(); } }, "Clear all")),
-    h("div", { class: "meta", style: "margin-bottom:10px" }, plural(list.length, "memory", "memories") + (filtered ? " matching filters" : "")),
-    memoryList(list, !S.mem.loading && empty("No memories found", "Try another search or fewer filters.")));
-}
-
 // --- Stats ------------------------------------------------------------------
 
 /** Horizontal bars, each with its count as text beside it. */

@@ -1476,6 +1476,7 @@ mod tests {
                     tags: None,
                     include_sensitive: false,
                     watch: false,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1509,6 +1510,7 @@ mod tests {
                     tags: None,
                     include_sensitive: false,
                     watch: false,
+                    ..Default::default()
                 },
             )
             .unwrap();

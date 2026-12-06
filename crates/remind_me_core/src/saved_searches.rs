@@ -32,6 +32,7 @@ use crate::db::queries::search_memories;
 use crate::db::saved_searches::SavedSearches;
 use crate::db::Result;
 use crate::db::Store;
+use crate::db::StoreError;
 use crate::models::{
     AnswerPinnedInput, AnsweredScope, MemorySearchInput, PinnedAnswer, SaveSearchInput,
     SavedSearch, SavedSearchFilters, PIN_EVIDENCE_MAX, POLL_RESULT_LIMIT,
@@ -99,6 +100,16 @@ fn save_in(
             category: input.category.clone(),
             tags: input.tags.clone(),
             include_sensitive: input.include_sensitive,
+            entity: input
+                .entity
+                .clone()
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty()),
+            chips: input
+                .chips
+                .clone()
+                .validated()
+                .map_err(StoreError::Invalid)?,
             pin,
         },
         watch: input.watch,
@@ -138,12 +149,28 @@ pub fn delete_saved_search(store: &Store<'_>, name: &str) -> Result<bool> {
 /// `limit` and `token_budget` are overridable so polling can ask for a wider,
 /// untruncated result set without those choices leaking into what a caller
 /// gets from running the search by hand.
-pub fn build_search_input(saved: &SavedSearch, limit: Option<usize>) -> MemorySearchInput {
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] when the stored date chips no longer resolve.
+pub fn build_search_input(saved: &SavedSearch, limit: Option<usize>) -> Result<MemorySearchInput> {
+    let f = &saved.filters;
     let mut input = MemorySearchInput {
         query: saved.query.clone(),
-        category: saved.filters.category.clone(),
-        tags: saved.filters.tags.clone(),
-        include_sensitive: saved.filters.include_sensitive,
+        category: f.category.clone(),
+        tags: f.tags.clone(),
+        include_sensitive: f.include_sensitive,
+        scope: crate::context::ScopeFilter {
+            project: f.chips.project.clone(),
+            written_by: f.chips.written_by.clone(),
+            ..Default::default()
+        },
+        filters: crate::models::SearchFilters {
+            entity: f.entity.clone(),
+            memory_type: f.chips.memory_type.clone(),
+            ..Default::default()
+        },
+        window: f.chips.window(Utc::now()).map_err(StoreError::Invalid)?,
         ..Default::default()
     };
     if let Some(limit) = limit {
@@ -155,7 +182,7 @@ pub fn build_search_input(saved: &SavedSearch, limit: Option<usize>) -> MemorySe
     // Dormant memories are still matches: a watch that stopped reporting a
     // memory because it decayed would look like the memory had been deleted.
     input.include_dormant = true;
-    input
+    Ok(input)
 }
 
 /// Run a saved search and return its matches — **all** of them, watched or
@@ -164,7 +191,7 @@ pub fn run_saved_search(
     store: &Store<'_>,
     saved: &SavedSearch,
 ) -> Result<Vec<crate::models::MemorySearchResult>> {
-    search_memories(store, &build_search_input(saved, None))
+    search_memories(store, &build_search_input(saved, None)?)
 }
 
 /// What one poll of a watched search found.
@@ -188,7 +215,7 @@ pub struct PollOutcome {
 /// transport is the scheduler's half (#117); keeping it out of here means the
 /// diff logic is complete and testable without one.
 pub fn poll_saved_search(store: &Store<'_>, saved: &SavedSearch) -> Result<PollOutcome> {
-    let results = search_memories(store, &build_search_input(saved, Some(POLL_RESULT_LIMIT)))?;
+    let results = search_memories(store, &build_search_input(saved, Some(POLL_RESULT_LIMIT))?)?;
     let current: Vec<String> = results.into_iter().map(|r| r.memory.id).collect();
     let repo = SavedSearches::new(store);
     let now = Utc::now().to_rfc3339();
@@ -486,7 +513,7 @@ fn new_results(
     pin: &PinnedAnswer,
     answered: Option<DateTime<Utc>>,
 ) -> Result<Vec<String>> {
-    let results = search_memories(store, &build_search_input(saved, Some(POLL_RESULT_LIMIT)))?;
+    let results = search_memories(store, &build_search_input(saved, Some(POLL_RESULT_LIMIT))?)?;
     let mut fresh: Vec<(DateTime<Utc>, String)> = results
         .into_iter()
         .map(|r| r.memory)

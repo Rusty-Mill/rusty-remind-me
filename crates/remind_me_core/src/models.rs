@@ -1862,15 +1862,89 @@ pub struct BulkTagResult {
 /// [`crate::fts::extract_entity_token`]); `entity` carries that token
 /// separately so the entity-scoped path can apply its own rules
 /// (superseded exclusion) rather than folding them into the FTS predicate.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchPageInput {
     pub query: String,
     pub category: Option<String>,
     /// A memory must carry *all* of these tags to match.
     pub tags: Option<Vec<String>>,
     pub entity: Option<String>,
+    /// Project, writer, type and date (#1689, D237).
+    pub chips: SearchChips,
     pub limit: usize,
     pub offset: usize,
+}
+
+/// The dashboard Search screen's project, writer, type and date filters
+/// (#1689, D237), as a request or a saved search carries them. Blank is
+/// unset. `since` and `until` stay as typed (RFC 3339, an age or a date
+/// phrase), so a saved "past 7 days" means the last seven days whenever it
+/// runs; [`Self::window`] resolves them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchChips {
+    /// Matched ignoring case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Matched exactly: `human`, `hook`, `model`, `model:<id>`, `importer:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+impl SearchChips {
+    /// The chips with blank values dropped, each checked: a writer this
+    /// product defines, a known memory type and a window that resolves now.
+    ///
+    /// # Errors
+    ///
+    /// Names the chip that is not valid.
+    pub fn validated(self) -> Result<Self, String> {
+        let set = |v: Option<String>| v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let chips = Self {
+            project: set(self.project),
+            written_by: set(self.written_by),
+            memory_type: set(self.memory_type),
+            since: set(self.since),
+            until: set(self.until),
+        };
+        if let Some(w) = chips
+            .written_by
+            .as_deref()
+            .filter(|w| !crate::context::is_valid_written_by(w))
+        {
+            return Err(format!(
+                "written_by {w:?} is not human, hook, model, model:<id> or importer:<name>"
+            ));
+        }
+        if let Some(t) = &chips.memory_type {
+            t.parse::<crate::kinds::MemoryKind>()
+                .map_err(|e| e.to_string())?;
+        }
+        chips.window(chrono::Utc::now())?;
+        Ok(chips)
+    }
+
+    /// `since`/`until` resolved against `now`.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::time_window::TimeWindow::resolve`].
+    pub fn window(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::time_window::TimeWindow, String> {
+        let raw = crate::time_window::RawTimeWindow {
+            since: self.since.clone(),
+            until: self.until.clone(),
+            time_field: None,
+        };
+        crate::time_window::TimeWindow::resolve(&raw, now)
+    }
 }
 
 /// A page of [`SearchPageInput`] results, with the same pagination envelope
@@ -2023,6 +2097,12 @@ pub struct SavedSearchFilters {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub include_sensitive: bool,
+    /// Only memories about this entity (#1689, D237).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// Project, writer, type and date (#1689, D237).
+    #[serde(default, flatten)]
+    pub chips: SearchChips,
     /// Set when the saved search is a pinned question (card #61): the
     /// answer and the evidence it was built from. Kept in the `filters`
     /// JSON, so no column.
@@ -2124,7 +2204,7 @@ pub struct SavedSearch {
 }
 
 /// Request to create or update a saved search.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SaveSearchInput {
     pub name: String,
     pub query: String,
@@ -2134,6 +2214,12 @@ pub struct SaveSearchInput {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub include_sensitive: bool,
+    /// Only memories about this entity (#1689, D237).
+    #[serde(default)]
+    pub entity: Option<String>,
+    /// Project, writer, type and date (#1689, D237).
+    #[serde(default, flatten)]
+    pub chips: SearchChips,
     #[serde(default)]
     pub watch: bool,
 }

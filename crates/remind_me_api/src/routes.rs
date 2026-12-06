@@ -23,9 +23,9 @@ use remind_me_core::{
     self as core, context_brief, digest, export, importer, saved_searches, stats, vitality,
     BulkImportDirInput, BulkTagInput, ChatImportInput, EntityTraverseInput, ExportFormat,
     ExportInput, MemoryAddInput, MemoryListInput, MemoryUpdateInput, ReclassifyInput,
-    ReminderWindow, SaveSearchInput, SearchPageInput, SetReminderInput, SetReminderOutcome,
-    UpdateOutcome, BULK_IDS_MAX, LIST_LIMIT_MAX, LIST_LIMIT_MIN, REMINDER_LIMIT_MAX,
-    REMINDER_LIMIT_MIN,
+    ReminderWindow, SaveSearchInput, SearchChips, SearchPageInput, SetReminderInput,
+    SetReminderOutcome, UpdateOutcome, BULK_IDS_MAX, LIST_LIMIT_MAX, LIST_LIMIT_MIN,
+    REMINDER_LIMIT_MAX, REMINDER_LIMIT_MIN,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -180,10 +180,12 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     // Standalone (#1688): reads nothing from the page, so it can go first.
     ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
+    ("search_logic.js", include_str!("dashboard/search_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
+    ("search.js", include_str!("dashboard/search.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
     ("app.js", include_str!("dashboard/app.js")),
@@ -445,11 +447,14 @@ fn optional_str(body: &Value, key: &str) -> Result<Option<String>, (u16, Body)> 
 /// separate, still-open gap; the extraction itself,
 /// [`remind_me_core::fts::extract_entity_token`], is written to be shared
 /// once that lands, rather than reimplemented a second time here).
+///
+/// Filters: `category`, `tags`, and the Search screen's chips (#1689, D237):
+/// `project` (any case), `written_by` (exact), `memory_type`, and a
+/// `since`/`until` window parsed as MCP search parses it. A blank `q` lists
+/// the filtered memories newest first; with no filter either it is a 400,
+/// as before. A bad chip is a 400 naming it.
 pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let raw_query = req.query_str("q").unwrap_or("").trim();
-    if raw_query.is_empty() {
-        return err(400, "Missing 'q' parameter");
-    }
     let limit = match int_query(req, "limit", 50) {
         Ok(v) => v.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX),
         Err(e) => return e,
@@ -459,17 +464,41 @@ pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
         Err(e) => return e,
     };
 
+    let param = |name: &str| req.query_str(name).map(str::to_string);
+    let chips = SearchChips {
+        project: param("project"),
+        written_by: param("written_by"),
+        memory_type: param("memory_type"),
+        since: param("since"),
+        until: param("until"),
+    };
+    let category = param("category").filter(|c| !c.trim().is_empty());
+    let tags = req.query_list("tags").filter(|t| !t.is_empty());
+    if raw_query.is_empty()
+        && category.is_none()
+        && tags.is_none()
+        && chips == SearchChips::default()
+    {
+        return err(400, "Missing 'q' parameter");
+    }
+    let chips = match chips.validated() {
+        Ok(chips) => chips,
+        Err(why) => return err(400, why),
+    };
+
     let (entity, query) = core::fts::extract_entity_token(raw_query);
     let input = SearchPageInput {
         query,
-        category: req.query_str("category").map(str::to_string),
-        tags: req.query_list("tags"),
+        category,
+        tags,
         entity,
+        chips,
         limit,
         offset,
     };
     match queries::search_paginated(store, &input) {
         Ok(result) => ok(result),
+        Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
     }
 }
@@ -1668,6 +1697,7 @@ pub fn api_save_search(
     }
     match saved_searches::save_search(store, &input) {
         Ok(saved) => ok(saved),
+        Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
     }
 }

@@ -45,6 +45,7 @@ fn save(store: &Store<'_>, name: &str, query: &str, watch: bool) -> SavedSearch 
             tags: None,
             include_sensitive: false,
             watch,
+            ..Default::default()
         },
     )
     .unwrap()
@@ -72,6 +73,7 @@ fn a_saved_search_round_trips_with_its_filters() {
             tags: Some(vec!["australia".into(), "photo".into()]),
             include_sensitive: true,
             watch: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -197,6 +199,7 @@ fn running_a_search_applies_its_stored_filters() {
             tags: None,
             include_sensitive: false,
             watch: false,
+            ..Default::default()
         },
     )
     .unwrap();
