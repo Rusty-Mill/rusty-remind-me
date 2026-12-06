@@ -3,7 +3,9 @@
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
 // sideways. The shell (#1686): every view is reachable by the rail, the
 // command palette and its URL; the project chip filters the memory list; the
-// palette works from the keyboard alone.
+// palette works from the keyboard alone. Today (#1687): the landing screen's
+// strip counts match the API, its tickets open their memory, and an overdue
+// reminder's Done clears it.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &

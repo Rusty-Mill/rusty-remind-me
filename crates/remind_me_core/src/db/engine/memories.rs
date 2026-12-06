@@ -1248,6 +1248,12 @@ pub(crate) fn list_page(
         .filter(|row| filter.include_quarantined || !row.quarantined())
         .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
         .filter(|row| filter.source.as_ref().is_none_or(|s| &row.source == s))
+        .filter(|row| {
+            filter
+                .memory_type
+                .as_ref()
+                .is_none_or(|t| &row.memory_type == t)
+        })
         .filter(|row| row.in_scope(&filter.scope))
         .filter(|row| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id)))
         .collect();

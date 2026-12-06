@@ -88,12 +88,14 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
     // Pure logic first, the shell (which boots the page) last.
     let expected = [
         "logic.js",
+        "today_logic.js",
         "dom.js",
         "api.js",
         "stores.js",
         "views.js",
         "forms.js",
         "palette.js",
+        "today.js",
         "app.js",
     ];
 

@@ -170,8 +170,8 @@ pub struct CreatedMemory {
     pub created_at: String,
 }
 
-/// Which memories a listing takes: live ones, of `category` and `source`
-/// when given, carrying every one of `tags`, and sensitive or quarantined
+/// Which memories a listing takes: live ones, of `category`, `source` and
+/// `memory_type` when given, carrying every one of `tags`, and sensitive or quarantined
 /// ones only when asked.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListFilter {
@@ -184,6 +184,8 @@ pub struct ListFilter {
     pub source: Option<String>,
     pub tags: Vec<String>,
     pub scope: crate::context::ScopeFilter,
+    /// Only memories of this `memory_type` (`decision`, `action_item`, …).
+    pub memory_type: Option<String>,
 }
 
 /// An edit to a memory's fields: each `Some` field is written, the rest keep
@@ -1970,6 +1972,15 @@ mod tests {
             serde_json::to_value(page).unwrap()
         ]));
         seen.push(serde_json::to_value(as_values(m.exportable(true, None, &[]).unwrap())).unwrap());
+        // `page` is shadowed above, so this reads the list directly.
+        let by_type = ListFilter {
+            include_sensitive: true,
+            memory_type: text("decision"),
+            ..ListFilter::default()
+        };
+        let (total, memories) = m.list_page(&by_type, 10, 0).unwrap();
+        let ids: Vec<String> = memories.into_iter().map(|m| m.id).collect();
+        seen.push(serde_json::json!([total, ids]));
         seen
     }
 
@@ -2033,6 +2044,11 @@ mod tests {
             ids,
             ["a", "b", "c", "e"],
             "an export with deleted rows keeps the tombstone"
+        );
+        assert_eq!(
+            seen[16],
+            serde_json::json!([1, ["a"]]),
+            "by memory_type: a became a decision"
         );
     }
 

@@ -81,6 +81,7 @@ function setProject(name) {
   S.project = name;
   try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
   loadMemories();
+  if (S.view === "today") loadToday();
 }
 
 let itemTicket = 0;
