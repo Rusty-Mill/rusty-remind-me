@@ -23,9 +23,9 @@ use remind_me_core::{
     self as core, context_brief, digest, export, importer, saved_searches, stats, vitality,
     BulkImportDirInput, BulkTagInput, ChatImportInput, EntityTraverseInput, ExportFormat,
     ExportInput, MemoryAddInput, MemoryListInput, MemoryUpdateInput, ReclassifyInput,
-    ReminderWindow, SaveSearchInput, SearchPageInput, SetReminderInput, SetReminderOutcome,
-    UpdateOutcome, BULK_IDS_MAX, LIST_LIMIT_MAX, LIST_LIMIT_MIN, REMINDER_LIMIT_MAX,
-    REMINDER_LIMIT_MIN,
+    ReminderWindow, SaveSearchInput, SearchChips, SearchPageInput, SetReminderInput,
+    SetReminderOutcome, UpdateOutcome, BULK_IDS_MAX, LIST_LIMIT_MAX, LIST_LIMIT_MIN,
+    REMINDER_LIMIT_MAX, REMINDER_LIMIT_MIN,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -184,13 +184,20 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
         "timeline_logic.js",
         include_str!("dashboard/timeline_logic.js"),
     ),
+    ("today_logic.js", include_str!("dashboard/today_logic.js")),
+    ("search_logic.js", include_str!("dashboard/search_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
+    ("search.js", include_str!("dashboard/search.js")),
     ("timeline.js", include_str!("dashboard/timeline.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
+    ("wiki.js", include_str!("dashboard/wiki.js")),
+    ("admin.js", include_str!("dashboard/admin.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
+    ("today.js", include_str!("dashboard/today.js")),
+    ("decisions.js", include_str!("dashboard/decisions.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
 
@@ -317,10 +324,10 @@ pub fn api_vitality(
 /// `queries::list_memories`, reused verbatim — so this route's `limit` cap is
 /// this crate's existing [`LIST_LIMIT_MAX`] (100), not the reference's 200:
 /// one core function, one bound, across MCP and HTTP. Filters: `category`,
-/// `source`, `tags`, `project` and `include_sensitive`, and a `since`/`until`
-/// window parsed as search parses it (#1690, approved on #764), which lists
-/// newest first by instant through `queries::list_memories_in`. A bad bound
-/// is a 400.
+/// `source`, `tags`, `project`, `memory_type` and `include_sensitive`, and a
+/// `since`/`until` window parsed as search parses it (#1690, approved on
+/// #764), which lists newest first by instant through
+/// `queries::list_memories_in`. A bad bound is a 400.
 pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let limit = match int_query(req, "limit", 20) {
         Ok(v) => v,
@@ -344,6 +351,9 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         category: req.query_str("category").map(str::to_string),
         source: req.query_str("source").map(str::to_string),
         tags: req.query_list("tags"),
+        // `?memory_type=` (#764 API decision, 2026-12-04): Today's open
+        // action items and decisions. Blank is no filter.
+        memory_type: req.query_str("memory_type").map(str::to_string),
         // The dashboard is the same single user, but "don't surface by
         // default" means the same thing here as it does over MCP: opt in
         // explicitly with ?include_sensitive=1 or it stays hidden.
@@ -457,11 +467,14 @@ fn optional_str(body: &Value, key: &str) -> Result<Option<String>, (u16, Body)> 
 /// separate, still-open gap; the extraction itself,
 /// [`remind_me_core::fts::extract_entity_token`], is written to be shared
 /// once that lands, rather than reimplemented a second time here).
+///
+/// Filters: `category`, `tags`, and the Search screen's chips (#1689, D237):
+/// `project` (any case), `written_by` (exact), `memory_type`, and a
+/// `since`/`until` window parsed as MCP search parses it. A blank `q` lists
+/// the filtered memories newest first; with no filter either it is a 400,
+/// as before. A bad chip is a 400 naming it.
 pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let raw_query = req.query_str("q").unwrap_or("").trim();
-    if raw_query.is_empty() {
-        return err(400, "Missing 'q' parameter");
-    }
     let limit = match int_query(req, "limit", 50) {
         Ok(v) => v.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX),
         Err(e) => return e,
@@ -471,17 +484,41 @@ pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
         Err(e) => return e,
     };
 
+    let param = |name: &str| req.query_str(name).map(str::to_string);
+    let chips = SearchChips {
+        project: param("project"),
+        written_by: param("written_by"),
+        memory_type: param("memory_type"),
+        since: param("since"),
+        until: param("until"),
+    };
+    let category = param("category").filter(|c| !c.trim().is_empty());
+    let tags = req.query_list("tags").filter(|t| !t.is_empty());
+    if raw_query.is_empty()
+        && category.is_none()
+        && tags.is_none()
+        && chips == SearchChips::default()
+    {
+        return err(400, "Missing 'q' parameter");
+    }
+    let chips = match chips.validated() {
+        Ok(chips) => chips,
+        Err(why) => return err(400, why),
+    };
+
     let (entity, query) = core::fts::extract_entity_token(raw_query);
     let input = SearchPageInput {
         query,
-        category: req.query_str("category").map(str::to_string),
-        tags: req.query_list("tags"),
+        category,
+        tags,
         entity,
+        chips,
         limit,
         offset,
     };
     match queries::search_paginated(store, &input) {
         Ok(result) => ok(result),
+        Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
     }
 }
@@ -490,10 +527,15 @@ pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
 // Dialogs (#1651): read-only browse and reader
 // ---------------------------------------------------------------------------
 
+/// Whether `?<name>=1|true|yes` opts in.
+fn query_flag(req: &Request, name: &str) -> bool {
+    req.query_str(name)
+        .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+}
+
 /// `?include_sensitive=1|true|yes` opts in, as on `GET /api/memories`.
 fn include_sensitive(req: &Request) -> bool {
-    req.query_str("include_sensitive")
-        .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+    query_flag(req, "include_sensitive")
 }
 
 /// `core::dialog_browse::list`: dialog rows latest first, a page at a time
@@ -542,6 +584,94 @@ pub fn api_dialog(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Param
         Ok(None) => err(404, "Not found"),
         Err(e) => internal_err(e),
     }
+}
+
+/// `core::decisions_view::view`, the dashboard's Decisions screen (#1692,
+/// approved read-only on #764): decisions grouped open, due, contradicted
+/// and resolved, with counts. Live decisions only unless
+/// `?include_resolved=1`; `?project=` narrows, case-insensitive. Sensitive
+/// and quarantined decisions are never listed.
+pub fn api_decisions(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let query = core::decisions_view::ViewQuery {
+        project: req
+            .query_str("project")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string),
+        include_resolved: query_flag(req, "include_resolved"),
+    };
+    match core::decisions_view::view(store, &query) {
+        Ok(view) => ok(view),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// Body of `POST /api/memories/{id}/resolve`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveBody {
+    outcome: String,
+    note: Option<String>,
+    superseded_by: Option<String>,
+}
+
+/// Body of `POST /api/memories/{id}/review`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewBody {
+    review: String,
+    note: Option<String>,
+}
+
+/// A resolve or review's result: the memory as it now stands with its
+/// version, 404 when no live memory has the id, 400 for what core refuses.
+fn written(result: Result<Option<remind_me_core::Memory>, StoreError>) -> (u16, Body) {
+    match result {
+        Ok(Some(memory)) => {
+            let version = remind_me_core::version::of_memory(&memory);
+            with_version(memory, version)
+        }
+        Ok(None) => err(404, "Not found"),
+        Err(StoreError::Invalid(why)) => err(400, why),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `core::resolve::resolve_memory`, as `remind_me_resolve` with `outcome`
+/// calls it: close a decision or action item (Nano, 2026-12-06, #1692).
+/// `superseded_by` only with outcome `superseded`.
+pub fn api_resolve(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let body: ResolveBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let id = &params["memory_id"];
+    let note = body.note.as_deref();
+    written(match body.superseded_by.as_deref() {
+        Some(by) => core::resolve::resolve_memory_superseded_by(store, id, &body.outcome, note, by),
+        None => core::resolve::resolve_memory(store, id, &body.outcome, note),
+    })
+}
+
+/// `core::review::record_review`, as `remind_me_resolve` with `review` calls
+/// it: whether a decision held up. `reverted` also resolves it as reverted
+/// (Nano, 2026-12-06, #1692).
+pub fn api_review(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let body: ReviewBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    written(core::review::record_review(
+        store,
+        &params["memory_id"],
+        &body.review,
+        body.note.as_deref(),
+    ))
 }
 
 pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params) -> (u16, Body) {
@@ -1680,6 +1810,7 @@ pub fn api_save_search(
     }
     match saved_searches::save_search(store, &input) {
         Ok(saved) => ok(saved),
+        Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
     }
 }
@@ -1823,6 +1954,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         methods: &["GET"],
+        pattern: "/api/decisions",
+        handler: api_decisions,
+    },
+    Route {
+        methods: &["GET"],
         pattern: "/api/saved-searches",
         handler: api_saved_searches,
     },
@@ -1860,6 +1996,16 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/memories/bulk/reclassify",
         handler: api_bulk_reclassify,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/resolve",
+        handler: api_resolve,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/review",
+        handler: api_review,
     },
     Route {
         methods: &["GET"],

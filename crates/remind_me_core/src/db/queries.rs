@@ -337,6 +337,7 @@ pub fn list_memories(store: &Store<'_>, input: &MemoryListInput) -> Result<Memor
         source: input.source.clone().filter(|s| !s.is_empty()),
         tags: input.tags.clone().unwrap_or_default(),
         scope: input.scope.resolve(store)?,
+        memory_type: input.memory_type.clone().filter(|t| !t.is_empty()),
     };
     let (total, mut memories) = Memories::new(store).list_page(&filter, limit, input.offset)?;
     crate::dialog_read::bodies_from_store(store, &mut memories)?;
@@ -389,6 +390,10 @@ pub fn list_memories_in(
         include_sensitive: input.include_sensitive,
         include_raw: true,
         scope: input.scope.clone(),
+        filters: crate::models::SearchFilters {
+            memory_type: input.memory_type.clone().filter(|t| !t.is_empty()),
+            ..Default::default()
+        },
         window,
         ..Default::default()
     };
@@ -1686,13 +1691,27 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
     let offset = input.offset;
 
     // Deliberately narrower than `list_memories`: the reference's `api_search`
-    // supports `category` and `tags`, not `source`.
+    // supports `category` and `tags`, not `source`. Project, writer, type
+    // and date are the Search screen's chips (#1689, D237).
+    let chips = input
+        .chips
+        .clone()
+        .validated()
+        .map_err(StoreError::Invalid)?;
     let mut filter = PageFilter {
         category: input.category.clone().filter(|c| !c.is_empty()),
         tags: input.tags.clone().unwrap_or_default(),
         entity: None,
         // The paged API has no opt-in: a held memory stays out (D202).
         include_quarantined: false,
+        // Nor an opt-in for sensitive rows: hidden, as on `GET /memories`.
+        include_sensitive: false,
+        window: chips
+            .window(chrono::Utc::now())
+            .map_err(StoreError::Invalid)?,
+        project: chips.project,
+        written_by: chips.written_by,
+        memory_type: chips.memory_type,
     };
     if let Some(entity_query) = &input.entity {
         let Some(entity) = crate::entity::resolve_entity(store, entity_query)? else {

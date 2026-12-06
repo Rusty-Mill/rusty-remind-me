@@ -3,7 +3,13 @@
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
 // sideways. The shell (#1686): every view is reachable by the rail, the
 // command palette and its URL; the project chip filters the memory list; the
-// palette works from the keyboard alone.
+// palette works from the keyboard alone. Admin and wiki (#1693): compile is
+// a pending count and one button, the database path shows only in Admin,
+// and the maintainer brief opens from Admin's Advanced disclosure.
+// Decisions (#1692): a review saves from the screen and moves the decision
+// out of its group.
+// Today (#1687): the landing screen's strip counts match the API, its
+// tickets open their memory, and an overdue reminder's Done clears it.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -17,7 +23,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
 const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"];
-const ADMIN = ["Stats", "Projects", "Saved searches", "API key"];
+const ADMIN = ["Server", "Stats", "Wiki upkeep", "Projects", "Saved searches", "Keys and clients"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 
 /** Every element with its own text whose contrast against the colour behind
@@ -130,7 +136,10 @@ async function eachScreen(page, visit) {
     const firstPage = page.locator("aside .sidebtn").first();
     if (await firstPage.count()) { await firstPage.click(); await page.locator("article.panel").waitFor(); }
     await page.locator(".mem, .empty, article").first().waitFor();
+    // A result's Open link: the item carries the memory's actions.
     await open(page, "Search");
+    const openItem = page.locator("main article.res").getByRole("link", { name: "Open" }).first();
+    if (await openItem.count()) { await openItem.click(); await page.locator("main h2", { hasText: /^Memory$/ }).waitFor(); }
     const clock = page.getByRole("button", { name: "Set reminder" }).first();
     if (await clock.count()) {
       await clock.click();
@@ -202,7 +211,7 @@ async function eachScreen(page, visit) {
     assert.equal(new URL(page.url()).hash, "#sources", "the palette jumps to Sources");
 
     // A memory by id, through the palette, then by its URL.
-    const id = await page.evaluate(() => S.mem.list[0] && S.mem.list[0].id);
+    const id = await page.evaluate(() => SRS.page.memories[0] && SRS.page.memories[0].id);
     if (id) {
       await page.keyboard.press("Control+k");
       await palette.waitFor();
@@ -233,7 +242,124 @@ async function eachScreen(page, visit) {
       await chips.getByRole("button", { name: "All projects" }).click();
       await page.waitForLoadState("networkidle");
     }
+    // Admin and wiki (#1693).
+    {
+      await page.goto(BASE + "/#wiki", { waitUntil: "networkidle" });
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      const strip = page.getByRole("region", { name: "Compile" });
+      assert.match(await strip.innerText(), /pending|Every memory is in the wiki/);
+      await strip.getByRole("button", { name: /Compile now \(local model\)|Compiling/ }).waitFor();
+      assert.equal(await page.getByText("Mark integrated").count(), 0, "no maintainer plumbing on Wiki");
+      const dbPath = await page.evaluate(() => S.admin.status && S.admin.status.database_path);
+      for (const v of VIEWS.filter(v => v !== "Admin")) {
+        await open(page, v);
+        if (dbPath && (await page.locator("#app").innerText()).includes(dbPath)) failures.push(`${theme} ${v} shows the database path`);
+      }
+      await open(page, "Admin");
+      await open(page, "Server", "Admin");
+      if (dbPath) await page.getByText(dbPath).first().waitFor();
+      await page.getByRole("button", { name: "Download JSON", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Copy: Back up now" }).waitFor();
+      await open(page, "Wiki upkeep", "Admin");
+      await page.getByText(/^Advanced:/).click();
+      await page.getByRole("button", { name: "Open the maintainer brief" }).click();
+      const brief = page.getByRole("dialog", { name: "Wiki maintainer brief" });
+      await brief.waitFor();
+      await page.waitForLoadState("networkidle");
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} maintainer brief contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-modal-brief.png` });
+      await page.keyboard.press("Escape");
+      await brief.waitFor({ state: "detached", timeout: 2000 });
+    }
     if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 2b. Decisions (#1692): the strip filters by group, a due decision's
+  // review saves and moves it out of "Due for review", and the action items
+  // tab opens. Skipped where the store has no due decision.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(BASE + "/#decisions", { waitUntil: "networkidle" });
+    const strip = page.getByRole("group", { name: "Show one group" });
+    await strip.waitFor();
+    const count = async label => Number(await strip.getByRole("button", { name: new RegExp("^" + label) }).locator("b").innerText());
+    const due = await count("Due for review");
+    if (due > 0) {
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+      const ticket = page.locator("article.dec-t[data-g=due]").first();
+      await ticket.getByRole("button", { name: "Review" }).click();
+      await ticket.getByRole("button", { name: "Held up" }).click();
+      await ticket.getByLabel("Note (optional)").fill("smoke test");
+      await ticket.getByRole("button", { name: "Save review" }).click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      const after = await count("Due for review");
+      if (after !== due - 1) failures.push(`decisions: due went ${due} to ${after} after a review`);
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+    }
+    await page.getByRole("navigation", { name: "Decisions tabs" }).getByRole("link", { name: /^Action items/ }).click();
+    await page.locator("table.dec-items, main .empty").first().waitFor();
+    assert.equal(new URL(page.url()).hash, "#decisions-actions");
+    if (errors.length) failures.push(`decisions page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 2c. Today is the landing screen, and its numbers are the API's.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(BASE + "/", { waitUntil: "networkidle" });
+    await page.locator(".today-h").waitFor();
+    assert.match(await page.locator("nav[aria-label=Views] [aria-current=page]").innerText(), /^Today/, "Today is the landing view");
+    const get = path => page.evaluate(async p => (await fetch("/api" + p, { headers: { Authorization: "Bearer " + localStorage.getItem("remind_me_api_key") } })).json(), path);
+    const cell = label => page.locator(".strip .cell", { hasText: label }).locator("b").evaluate(b => b.firstChild.textContent);
+    const actions = (await get("/memories?memory_type=action_item&limit=100")).memories
+      .filter(m => !m.outcome && !["done", "dropped"].includes(m.metadata && m.metadata.status)).length;
+    assert.equal(await cell("Open actions"), String(actions), "open actions match the API");
+    const reviews = (await get("/digest?since_days=1")).reviews_due.length;
+    const overdue = (await get("/reminders?when=overdue&limit=100")).memories;
+    assert.equal(await cell("Waiting on you"), String(reviews + overdue.length), "waiting on you matches the API");
+    assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length);
+    const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    const recent = (await get("/memories?limit=100")).memories.filter(m => Date.parse(m.created_at) >= midnight.getTime()).length;
+    assert.equal(await cell("Captured today"), String(recent), "captured today matches the API");
+    assert.match(await page.locator(".health").innerText(), /^Server (healthy|needs attention)/);
+    // An overdue reminder's Done clears it.
+    if (overdue.length) {
+      await page.locator(".wait-i", { hasText: "Overdue reminder" }).first().getByRole("button", { name: /Mark reminder done/ }).click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      assert.equal((await get("/reminders?when=overdue&limit=100")).memories.length, overdue.length - 1, "Done clears the reminder");
+      assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length - 1, "the panel drops it");
+    } else {
+      failures.push("today: seed an overdue reminder to exercise Done");
+    }
+    // Adding a memory from Today shows it in the feed without leaving the screen.
+    await page.locator("header.top").getByRole("button", { name: "Add" }).click();
+    const form = page.getByRole("dialog", { name: "Add memory" });
+    const added = "Smoke: added from Today " + Date.now();
+    await form.getByRole("textbox").first().fill(added);
+    await form.getByRole("button", { name: /^(Add|Save)/ }).last().click();
+    await form.waitFor({ state: "detached", timeout: 3000 });
+    await page.locator("a.ticket", { hasText: added }).waitFor({ timeout: 3000 });
+    assert.equal(await cell("Captured today"), String(recent + 1), "the count follows the add");
+    // A ticket opens its memory, by keyboard.
+    const first = page.locator("a.ticket").first();
+    const href = await first.getAttribute("href");
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await page.locator("main .mem").waitFor();
+    assert.equal(new URL(page.url()).hash, href);
+    if (errors.length) failures.push(`today page errors: ${errors.join("; ")}`);
     await ctx.close();
   }
 
@@ -248,6 +374,51 @@ async function eachScreen(page, visit) {
       if (wide > 390) failures.push(`390px ${v} is ${wide}px wide`);
       if (SHOTS && (v === "Search" || v === "Today")) await page.screenshot({ path: `${SHOTS}/mobile-${v.toLowerCase()}.png` });
     });
+    await ctx.close();
+  }
+
+  // 4. The compile run, against a mocked /api/wiki/compile/auto (#1693). A
+  // status read that began before Start and answers after it, with the older
+  // running:false, must not stop the polling; the end of the run reloads the
+  // pages and the backlog. Nothing here starts a real compile.
+  {
+    const ctx = await browser.newContext();
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const idle = { running: false, max_batches: 0 };
+    const running = { running: true, max_batches: 5, started_ms: Date.now() };
+    const done = { running: false, max_batches: 5, started_ms: running.started_ms, finished_ms: running.started_ms + 1000,
+      report: { batches: 1, sources_integrated: 2, pages_written: ["Mock page"], pending: 0 } };
+    let mode = "boot", posts = 0, holdRelease, held = null, wikiReads = 0;
+    const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    page.on("request", r => { const u = new URL(r.url()); if (u.pathname === "/api/wiki" || u.pathname === "/api/wiki/status") wikiReads++; });
+    await page.route("**/api/wiki/compile/auto", async route => {
+      if (route.request().method() === "POST") { posts++; mode = "running"; return json(route, running, 202); }
+      if (mode === "hold") { held = new Promise(r => { holdRelease = r; }); await held; return json(route, idle); }
+      if (mode === "running") { mode = "finish"; return json(route, running); }
+      if (mode === "finish") return json(route, done);
+      return json(route, idle);
+    });
+    await page.goto(BASE + "/#wiki", { waitUntil: "networkidle" });
+    const button = page.getByRole("region", { name: "Compile" }).getByRole("button");
+    await button.waitFor();
+    mode = "hold";
+    await page.evaluate(() => { loadCompileRun(); }); // a status read in flight
+    while (!holdRelease) await page.waitForTimeout(20);
+    await page.evaluate(() => startCompile()); // Start answers first: running
+    assert.equal(await page.evaluate(() => S.wiki.run.running), true);
+    const before = wikiReads;
+    holdRelease(); // the stale read answers now with running:false
+    await page.waitForTimeout(300);
+    // Taken in, it would read as the run ending: a reload of pages and backlog.
+    if (wikiReads !== before || !(await page.evaluate(() => S.wiki.run.running))) failures.push("compile: a stale status read replaced the started run");
+    assert.match(await button.innerText(), /Compiling/);
+    // Polls every 5 s: one says running, the next says finished.
+    await page.waitForFunction(() => S.wiki.run && !S.wiki.run.running && S.wiki.run.report, null, { timeout: 15000 });
+    await page.waitForLoadState("networkidle");
+    if (!(wikiReads > before)) failures.push("compile: the end of the run did not reload pages and backlog");
+    assert.equal(posts, 1, "Start was sent once");
+    assert.match(await page.getByRole("region", { name: "Compile" }).innerText(), /Compiled 1 batch/);
     await ctx.close();
   }
 

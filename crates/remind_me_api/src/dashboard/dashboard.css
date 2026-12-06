@@ -157,6 +157,24 @@ button.pill:hover:not(:disabled){border-color:var(--ink)}
 .wiki h1{font-size:22px;margin:0 0 10px}.wiki h2{font-size:17px;margin:18px 0 8px}.wiki h3{font-size:14px;margin:14px 0 6px}
 .wiki p{margin:0 0 2px}.wiki .gap{height:8px}
 
+/* Search (#1689): filter chips, the add-filter form, result cards, pages.
+   A chip the route cannot honour says so in words, not only by style. */
+.facets{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.fchip{display:inline-flex;align-items:center;gap:4px;background:var(--cyan-wash);color:var(--ink);border:1px solid transparent;border-radius:4px;padding:2px 4px 2px 10px;min-height:34px;font-size:14px;overflow-wrap:anywhere}
+.fchip.off{background:none;border:1px dashed var(--line2);text-decoration:line-through}
+.fchip .fnote{font-size:12px;color:var(--mute);text-decoration:none;display:inline-block}
+.fchip .x{background:none;border:0;padding:0;min-width:30px;min-height:30px;justify-content:center;color:var(--mute)}
+.fchip .x:hover{color:var(--ink)}
+button.fchip.add{background:none;border:1px dashed var(--line2);padding:2px 10px}
+.addchip{margin:0 0 12px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.addchip select{width:auto}
+.res .row{margin-bottom:6px}
+.res .res-by{overflow-wrap:anywhere}
+.res a.res-open{margin-left:auto;min-height:32px;padding:4px 10px}
+.pager{justify-content:center;margin-top:14px}
+.fdl{margin:0;font-size:13px}.fdl dt{color:var(--mute);font-size:12px;margin-top:6px}.fdl dd{margin:2px 0 0;overflow-wrap:anywhere}
+.sidebtn[aria-pressed=true]{background:var(--ink);color:var(--card);font-weight:600}
+
 /* Stats: tiles, bars and the trend line. Bars carry their number as text. */
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .tile{flex:1 1 150px;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 14px}
@@ -171,6 +189,15 @@ button.pill:hover:not(:disabled){border-color:var(--ink)}
 svg.trend{width:100%;height:120px;display:block;overflow:visible}
 svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(--cyan);stroke-width:1.5}
 .kv{font-size:13px;line-height:1.9;color:var(--mute)}.kv code{color:var(--ink);word-break:break-all}
+
+/* Wiki compile strip, Admin commands and the Advanced disclosure (#1693). */
+.compile{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 14px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px}
+.compile b{font-size:15px}
+.cmd{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-top:1px solid var(--line)}
+.cmd:first-child{border-top:0;padding-top:0}
+.cmd code{background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:7px 10px;overflow-wrap:anywhere}
+details.adv summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
+details.adv[open] summary{margin-bottom:8px}
 
 /* Modals and the key form. */
 .scrim{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgb(10 12 14 / .55);padding:12px}
@@ -220,3 +247,82 @@ svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(
   .tl-e{grid-template-columns:54px minmax(0,1fr);gap:10px}
   .tl-t{font-size:22px}
 }
+
+/* Today (#1687): the control strip, the day feed of tickets, and the magenta
+   waiting-on-you panel. Magenta is reserved for what waits on Nano. */
+.today-h{font-size:28px;line-height:1.1;letter-spacing:-.02em;margin:2px 0 14px;text-wrap:balance}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card);margin-bottom:18px}
+.strip .cell{padding:14px 14px 12px;border-right:1px solid var(--line);position:relative}
+.strip .cell::before{content:"";position:absolute;inset:0 0 auto;height:6px;background:var(--sw)}
+.strip .cell span{color:var(--mute);font-size:13px}
+.strip .cell b{display:block;font:700 44px/1 var(--num);margin-top:6px}
+.strip .cell em{font:600 13px var(--ui);font-style:normal;color:var(--mute);margin-left:6px}
+.strip .cell.wait b{color:var(--mag)}
+.cols{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}.today-h{font-size:22px}.strip .cell b{font-size:36px}}
+.today h2{font-size:16px;margin:0 0 6px}
+.today .day{font-size:13px;font-weight:700;color:var(--mute);margin:14px 0 6px;letter-spacing:0;text-transform:none}
+.today .quiet{margin:4px 0}
+.ticket{display:grid;grid-template-columns:6px minmax(0,1fr) auto;gap:0 12px;background:var(--card);border:1px solid var(--line);border-radius:6px;margin-bottom:6px;overflow:hidden;text-decoration:none;color:inherit}
+.ticket:hover{border-color:var(--line2)}
+.ticket::before{content:"";background:var(--sw,var(--line2))}
+.ticket>div{padding:9px 0;min-width:0}
+.ticket b{font-weight:600;overflow-wrap:anywhere}
+.ticket p{margin:2px 0 0;color:var(--mute);font-size:13px}
+.ticket small{padding:9px 12px 0 0;color:var(--mute);font-size:13px;white-space:nowrap}
+.ticket .k{font-size:12px;font-weight:700;border-radius:3px;padding:1px 6px;margin-right:6px;background:var(--sunk);color:var(--ink)}
+.sw-decision{--sw:var(--cyan-fill)}.sw-action{--sw:var(--yellow)}.sw-conversation{--sw:#8a939e}.sw-other{--sw:var(--line2)}
+.waits{background:var(--mag-wash);border:1px solid var(--mag);border-radius:8px;padding:14px}
+.waits h2{color:var(--mag)}
+.waits>.meta{margin:0 0 8px}
+.wait-i{background:var(--card);border-radius:6px;padding:10px 12px;margin-top:8px;border:1px solid var(--line)}
+.wait-i p{margin:2px 0 6px;font-size:13px;overflow-wrap:anywhere}
+.wait-i p.meta{color:var(--mute)}
+a.act,button.act{transition:none;display:inline-flex;align-items:center;border:1px solid var(--mag);color:var(--mag);background:var(--card);border-radius:5px;padding:5px 12px;min-height:36px;font-weight:600;font-size:13px;text-decoration:none}
+.health{font-size:13px;color:var(--mute);margin:12px 0 0}
+.health b.ok{color:var(--ok)}.health b.bad{color:var(--red)}
+.fold{margin-top:22px;border-top:1px solid var(--line);padding-top:10px}
+.fold summary{cursor:pointer;font-weight:600;min-height:36px;display:flex;align-items:center}
+/* Decisions (#1692): a strip of group counts, a magenta box for what waits on
+   Nano (due and contradicted), tickets with a group swatch, action items as a
+   table. Every state also reads as words: the strip says "waits on you" and
+   each ticket names its review state. */
+.dec-mag{color:var(--mag)}
+.dec-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.dec-cell{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;text-align:left;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--cyan-fill);padding:10px 12px;min-height:64px}
+.dec-cell.wait{border-left-color:var(--mag)}
+.dec-cell span{display:flex;flex-direction:column;font-size:13px;font-weight:600;color:var(--mute)}
+.dec-cell small{font-weight:600;font-size:12px;color:var(--mag)}
+.dec-cell b{font:700 30px/1 var(--num);color:var(--ink)}
+.dec-cell.wait b{color:var(--mag)}
+.dec-cell[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.dec-waits{background:var(--mag-wash);border:1px solid var(--mag);border-radius:8px;padding:12px 14px;margin-bottom:16px}
+.dec-waits>h3{font-size:15px;color:var(--mag);margin-bottom:8px}
+.dec-group{margin-bottom:16px}
+.dec-group h4{display:inline;margin:0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.05em}
+.dec-group>h4{display:block;margin-bottom:8px}
+.dec-group summary{cursor:pointer;margin-bottom:8px;min-height:32px;display:flex;align-items:center}
+.dec-t{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--cyan-fill);border-radius:6px;padding:10px 14px}
+.dec-t[data-g=due],.dec-t[data-g=contradicted]{border-left-color:var(--mag)}
+.dec-t[data-g=resolved]{border-left-color:var(--line2)}
+.dec-ref{font:700 16px/1 var(--num);letter-spacing:.02em;color:var(--ink)}
+.dec-s{margin:6px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.dec-why{margin:0 0 4px;color:var(--mute);overflow-wrap:anywhere}
+.dec-why b{color:var(--ink)}
+.dec-chain{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:13px;margin-top:4px}
+.dec-chain .lbl{margin:0}
+.dec-chain a{overflow-wrap:anywhere}
+.chip.wait{background:var(--mag-wash);color:var(--mag)}
+.chip.plain{background:var(--sunk);color:var(--ink)}
+.dec-acts{margin-top:8px}
+.dec-acts button{min-height:32px}
+button.dec-wait-btn{border-color:var(--mag);color:var(--mag);font-weight:600}
+.dec-panel{display:flex;flex-direction:column;gap:10px;margin-top:8px;padding:10px;background:var(--sunk);border-radius:6px}
+.dec-panel .seg{flex-wrap:wrap;align-self:flex-start;max-width:100%}
+.table-wrap{overflow-x:auto}
+.dec-items{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:6px}
+.dec-items th,.dec-items td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.dec-items th{font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+.dec-items td:first-child{overflow-wrap:anywhere;min-width:180px}
+.dec-items tr.done td{color:var(--mute)}
+@media (max-width:760px){.dec-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -323,7 +323,8 @@ impl SqliteTables {
     fn page_key(&self, id: &str) -> Result<Option<PageKey>> {
         self.conn
             .prepare_cached(
-                "SELECT id, category, metadata, subject, object FROM memories \
+                "SELECT id, category, metadata, subject, object, project, written_by, \
+                 memory_type, created_at, updated_at, sensitive FROM memories \
                  WHERE id = ?1 AND deleted_at IS NULL AND superseded_by IS NULL",
             )
             .map_err(sqlite_error)?
@@ -334,6 +335,12 @@ impl SqliteTables {
                     metadata: r.get(2)?,
                     subject: r.get(3)?,
                     object: r.get(4)?,
+                    project: r.get(5)?,
+                    written_by: r.get(6)?,
+                    memory_type: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                    sensitive: r.get(10)?,
                 })
             })
             .optional()
@@ -807,7 +814,11 @@ impl MemoryStore for SqliteTables {
         if !filter.include_sensitive {
             clause.push_str(" AND sensitive = 0");
         }
-        for (column, value) in [("category", &filter.category), ("source", &filter.source)] {
+        for (column, value) in [
+            ("category", &filter.category),
+            ("source", &filter.source),
+            ("memory_type", &filter.memory_type),
+        ] {
             if let Some(v) = value {
                 bind.push(text(v));
                 clause.push_str(&format!(" AND {column} = ?{}", bind.len()));

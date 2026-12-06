@@ -139,3 +139,22 @@ fn a_bad_bound_is_a_400_and_no_window_is_the_plain_list() {
     assert_eq!(all["total"], 5);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn memory_type_still_filters_inside_a_window() {
+    let (server, root) = seeded("mem-window-type", |store| {
+        row(store, "dec", "2026-12-01T01:00:00+00:00", |m| {
+            m.memory_type = "decision".into()
+        });
+        row(store, "fact", "2026-12-01T02:00:00+00:00", |m| {
+            m.memory_type = "fact".into()
+        });
+    });
+    let decisions = authed_get(
+        &server,
+        &format!("/api/memories?{DEC_1}&memory_type=decision"),
+    )
+    .json();
+    assert_eq!(ids(&decisions), ["dec"]);
+    std::fs::remove_dir_all(root).unwrap();
+}

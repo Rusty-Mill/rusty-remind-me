@@ -170,8 +170,8 @@ pub struct CreatedMemory {
     pub created_at: String,
 }
 
-/// Which memories a listing takes: live ones, of `category` and `source`
-/// when given, carrying every one of `tags`, and sensitive or quarantined
+/// Which memories a listing takes: live ones, of `category`, `source` and
+/// `memory_type` when given, carrying every one of `tags`, and sensitive or quarantined
 /// ones only when asked.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListFilter {
@@ -184,6 +184,8 @@ pub struct ListFilter {
     pub source: Option<String>,
     pub tags: Vec<String>,
     pub scope: crate::context::ScopeFilter,
+    /// Only memories of this `memory_type` (`decision`, `action_item`, …).
+    pub memory_type: Option<String>,
 }
 
 /// An edit to a memory's fields: each `Some` field is written, the rest keep
@@ -363,6 +365,18 @@ pub struct PageFilter {
     pub entity: Option<EntityScope>,
     /// Keep quarantined memories too; they are left out by default (D202).
     pub include_quarantined: bool,
+    /// Keep sensitive memories too; they are left out by default, as on
+    /// every other read path.
+    pub include_sensitive: bool,
+    /// Only this project, ignoring case, as [`crate::context::ScopeFilter`]
+    /// matches it (#1689, D237).
+    pub project: Option<String>,
+    /// Only this exact `written_by`, as `ScopeFilter` matches it.
+    pub written_by: Option<String>,
+    /// Only this `memory_type`.
+    pub memory_type: Option<String>,
+    /// Only rows inside this window; the default admits every row.
+    pub window: crate::time_window::TimeWindow,
 }
 
 impl PageFilter {
@@ -379,10 +393,31 @@ impl PageFilter {
         };
         self.category.as_ref().is_none_or(|c| &key.category == c)
             && (self.include_quarantined || !key.quarantined())
+            && (self.include_sensitive || !key.sensitive)
             && self
                 .entity
                 .as_ref()
                 .is_none_or(|scope| linked.contains(&key.id) || names(&scope.canonical))
+            && self.keeps_scope(key)
+    }
+
+    /// The project, writer, type and window part of [`Self::keeps`].
+    fn keeps_scope(&self, key: &PageKey) -> bool {
+        self.project.as_deref().is_none_or(|w| {
+            key.project
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(w))
+        }) && self
+            .written_by
+            .as_deref()
+            .is_none_or(|w| key.written_by == w)
+            && self
+                .memory_type
+                .as_deref()
+                .is_none_or(|w| key.memory_type == w)
+            && self.window.contains(&key.created_at, &key.updated_at, || {
+                crate::kinds::OccurredAt::of_json(&key.metadata)
+            })
     }
 }
 
@@ -396,6 +431,12 @@ pub(crate) struct PageKey {
     pub(crate) metadata: String,
     pub(crate) subject: Option<String>,
     pub(crate) object: Option<String>,
+    pub(crate) project: Option<String>,
+    pub(crate) written_by: String,
+    pub(crate) memory_type: String,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
+    pub(crate) sensitive: bool,
 }
 
 impl PageKey {
@@ -407,6 +448,12 @@ impl PageKey {
             metadata: row.metadata.clone(),
             subject: row.subject.clone(),
             object: row.object.clone(),
+            project: row.project.clone(),
+            written_by: row.written_by.clone(),
+            memory_type: row.memory_type.clone(),
+            created_at: row.created_at.clone(),
+            updated_at: row.updated_at.clone(),
+            sensitive: row.sensitive,
         }
     }
 
@@ -1618,6 +1665,66 @@ mod tests {
     }
 
     #[test]
+    fn a_page_filter_keeps_by_project_writer_type_and_window() {
+        let key = PageKey {
+            project: Some("Alpha".into()),
+            written_by: "human".into(),
+            memory_type: "decision".into(),
+            ..PageKey::of(&page_row("k", false))
+        };
+        let none = HashSet::new();
+        let keeps = |filter: PageFilter| filter.keeps(&key, &none);
+        let window = |since: &str| {
+            crate::time_window::TimeWindow::resolve(
+                &crate::time_window::RawTimeWindow {
+                    since: Some(since.into()),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            )
+            .unwrap()
+        };
+        assert!(keeps(PageFilter::default()));
+        assert!(keeps(PageFilter {
+            project: Some(String::from("alpha")),
+            written_by: Some(String::from("human")),
+            memory_type: Some(String::from("decision")),
+            window: window("2000-01-01T00:00:00Z"),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            project: Some(String::from("beta")),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            written_by: Some(String::from("model")),
+            ..PageFilter::default()
+        }));
+        assert!(!keeps(PageFilter {
+            memory_type: Some(String::from("fact")),
+            ..PageFilter::default()
+        }));
+        let secret = PageKey {
+            sensitive: true,
+            ..key.clone()
+        };
+        assert!(
+            !PageFilter::default().keeps(&secret, &none),
+            "sensitive is out by default"
+        );
+        assert!(PageFilter {
+            include_sensitive: true,
+            ..PageFilter::default()
+        }
+        .keeps(&secret, &none));
+        let after = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+        assert!(!keeps(PageFilter {
+            window: window(&after),
+            ..PageFilter::default()
+        }));
+    }
+
+    #[test]
     fn a_merged_page_counts_dialogs_by_key_and_reads_only_the_page_whole() {
         use std::cell::Cell;
         let candidates: Vec<MemoryRow> = (0..2000)
@@ -1970,6 +2077,15 @@ mod tests {
             serde_json::to_value(page).unwrap()
         ]));
         seen.push(serde_json::to_value(as_values(m.exportable(true, None, &[]).unwrap())).unwrap());
+        // `page` is shadowed above, so this reads the list directly.
+        let by_type = ListFilter {
+            include_sensitive: true,
+            memory_type: text("decision"),
+            ..ListFilter::default()
+        };
+        let (total, memories) = m.list_page(&by_type, 10, 0).unwrap();
+        let ids: Vec<String> = memories.into_iter().map(|m| m.id).collect();
+        seen.push(serde_json::json!([total, ids]));
         seen
     }
 
@@ -2033,6 +2149,11 @@ mod tests {
             ids,
             ["a", "b", "c", "e"],
             "an export with deleted rows keeps the tombstone"
+        );
+        assert_eq!(
+            seen[16],
+            serde_json::json!([1, ["a"]]),
+            "by memory_type: a became a decision"
         );
     }
 
@@ -2347,8 +2468,8 @@ mod tests {
             .find(|v| v[0] == "quokka" && v[1].is_u64())
             .unwrap();
         assert_eq!(
-            quokka_page[1], 7,
-            "a, b, c, e, f, g and j; not the superseded h or deleted i"
+            quokka_page[1], 6,
+            "a, b, c, e, g and j; not the superseded h or deleted i, nor the sensitive f"
         );
     }
 

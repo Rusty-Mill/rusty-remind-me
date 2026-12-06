@@ -82,6 +82,7 @@ fn list(store: &Store<'_>, include_sensitive: bool) -> (usize, Vec<String>) {
             offset: 0,
             response_format: Default::default(),
             include_sensitive,
+            memory_type: None,
         },
     )
     .unwrap();

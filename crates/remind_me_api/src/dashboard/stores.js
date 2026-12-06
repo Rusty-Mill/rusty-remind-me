@@ -18,9 +18,10 @@ const S = {
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
-  mem: { list: [], stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
-  browse: { q: "", category: "", tags: [], expanded: new Set() },
-  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null },
+  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
+  browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
+  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null },
+  admin: { status: null, error: null, loading: false, exporting: "", exportError: null },
   ent: { list: [], total: 0, current: null, related: [], loading: true, q: "" },
   rem: { list: [], when: "upcoming", overdue: 0, loading: true, error: null },
   ss: { list: [], loading: true, error: null, run: null, running: "" },
@@ -42,23 +43,15 @@ function loadVersion() {
 
 // --- Memories ---------------------------------------------------------------
 
-let memoriesTicket = 0;
-/** The list for the current Browse filters, or a search when a query is set,
- * plus the stats, vitality and trend panels. Only the latest request may
- * land: an older one arriving late would show another project's list under
- * the pressed chip. A change to the open memory reloads it too. */
+/** The Search screen's page (search.js) and the stats, vitality and trend
+ * panels. A change to the open memory reloads it too. */
 async function loadMemories() {
-  const b = S.browse, ticket = ++memoriesTicket;
   S.mem.loading = true; render();
   if (S.view === "item" && S.arg) loadItem(S.arg);
-  const searching = b.q.trim() !== "";
-  try {
-    const data = await api((searching ? "/memories/search?" : "/memories?") + memoryQuery({ ...b, project: S.project }));
-    if (ticket !== memoriesTicket) return;
-    S.mem.list = data.memories || [];
-  } catch (e) { console.error("memories:", e); }
-  if (!searching) await loadMemoryPanels();
-  if (ticket !== memoriesTicket) return;
+  // Every add, edit, delete, reminder and chip change comes through here.
+  if (S.view === "today") loadToday();
+  loadSearch();
+  await loadMemoryPanels();
   S.mem.loading = false; render();
 }
 
@@ -69,16 +62,19 @@ async function loadMemoryPanels() {
 }
 
 let searchTimer = 0;
-/** Browse filters changed: reload after a short pause, so typing is one fetch. */
+/** The query or chips changed: search again from the first page after a
+ * short pause, so typing is one fetch. */
 function browseChanged() {
+  S.browse.offset = 0;
   render();
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadMemories, 250);
+  searchTimer = setTimeout(loadSearch, 250);
 }
 
 /** Pick the project chip ("" for all); kept for later visits. */
 function setProject(name) {
   S.project = name;
+  S.browse.offset = 0; // a new project is a new search: back to its first page
   try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
   loadMemories();
 }
@@ -108,6 +104,63 @@ async function loadWiki() {
   try { S.wiki.pages = (await api("/wiki")).pages || []; } catch (e) { console.error("wiki pages:", e); }
   try { S.wiki.status = await api("/wiki/status"); } catch (e) { console.error("wiki status:", e); }
   S.wiki.loading = false; render();
+  loadCompileRun();
+}
+
+// The local-model compile (#1693): one run on the server's own thread, read
+// with GET and started with POST on /wiki/compile/auto. The Wiki screen polls
+// it while it runs and reloads the pages when it ends. It only ever starts
+// from a click (D16).
+
+/** Batches one "Compile now" asks for. Each takes minutes on the shared local
+ * model, so a click compiles a few and the button can be pressed again. */
+const COMPILE_BATCHES = 5;
+let compilePoll = 0;
+// Bumped by each start. A status read begun before a start may answer after
+// it with the older state (running:false), so its reply is dropped: the
+// start's own reply, and the polls after it, are the current truth.
+let compileEpoch = 0;
+
+/** Take in a run status; when a run just ended, re-read pages and backlog.
+ * Polling goes on while the last good status said running, so a failed or
+ * odd reply mid-run retries rather than leaving the button stuck. */
+function compileRunRead(s) {
+  clearTimeout(compilePoll);
+  if (isRunStatus(s)) {
+    const ended = S.wiki.run && S.wiki.run.running && !s.running;
+    S.wiki.run = s; S.wiki.runError = null;
+    if (ended) loadWiki();
+  } else {
+    S.wiki.runError = (s && s.error) || "Unexpected reply from the compile run";
+  }
+  if (S.wiki.run && S.wiki.run.running) compilePoll = setTimeout(loadCompileRun, AUTO_POLL_MS);
+}
+
+async function loadCompileRun() {
+  const epoch = compileEpoch;
+  let reply;
+  try { reply = await api("/wiki/compile/auto"); }
+  catch (e) { reply = { error: "Could not read the compile run: " + e.message }; }
+  if (epoch !== compileEpoch) return; // a start came after this read began
+  compileRunRead(reply);
+  render();
+}
+
+/** Start one run. A lost reply is reconciled with a status read, never by
+ * starting again: the run may well have started. */
+async function startCompile() {
+  compileEpoch++;
+  S.wiki.runError = null;
+  let reply;
+  try { reply = await api("/wiki/compile/auto", { method: "POST", body: { max_batches: COMPILE_BATCHES } }); }
+  catch (e) {
+    S.wiki.runError = "No answer to the start (" + e.message + "); checking whether it is running.";
+    render();
+    loadCompileRun();
+    return;
+  }
+  compileRunRead(reply.status || reply); // a 409 carries the run already going
+  render();
 }
 
 async function openWikiPage(slug) {
@@ -158,6 +211,33 @@ async function compileWiki(markIntegrated, through) {
 async function readWikiSchema() {
   const data = await api("/wiki/schema");
   return data.error ? "" : (data.schema || "");
+}
+
+// --- Admin (#1693): server status and export ---------------------------------
+
+async function loadServerStatus() {
+  const a = S.admin;
+  a.loading = true; render();
+  try {
+    const s = await api("/status");
+    if (s.error) a.error = s.error; else { a.status = s; a.error = null; }
+  } catch (e) { a.error = "Could not read the server status: " + e.message; }
+  a.loading = false; render();
+}
+
+/** Download every live memory as JSON or JSONL through GET /api/export. */
+async function exportMemories(format) {
+  const a = S.admin;
+  a.exporting = format; a.exportError = null; render();
+  try {
+    const res = await api("/export?format=" + format, { raw: true });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
+    const url = URL.createObjectURL(await res.blob());
+    const link = h("a", { href: url, download: exportFileName(format) });
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { a.exportError = "Export failed: " + e.message; }
+  a.exporting = ""; render();
 }
 
 // --- Entities ---------------------------------------------------------------

@@ -7,6 +7,7 @@ Dated entries, newest first. One entry per merged pull request.
 ### Added
 - **Timeline** screen (`#timeline`): direction C's daily record in A's tokens. A day rail on the left holds Today, Yesterday, the five weekdays before and Last week, each with its count; "Any day" opens any past day as its own page (`#timeline-2026-11-03`; a week is `#timeline-2026-11-22+7`, grouped by day). Each entry hangs its local time in the margin and shows its kind as a word, its title and summary, who wrote it, the surface and the project. Decisions are underlined, never marked by colour alone.
 - A captured conversation is one entry, however many rows it left (summary, dialog parts, facts drawn from it). **Unfold** opens it in place as StretchText (#1688), from its summary down to the original dialog; **Fold** closes it. Other entries open in `#item-<id>`.
+- After any add, edit or delete in the dashboard, the Timeline reads its day and counts again (at once when it is showing, else when next opened), so a day already loaded never shows stale rows. It re-reads from the server whether or not the write took, so a refused write shows nothing new. An unfolded conversation stays unfolded and is read again.
 - Filters: the shared project chip (read server-side) and a writer row (Everyone, then each writer that day with a count). ← and → step a day (or a week) when nothing else has the keyboard; "Newer" stops at today.
 - `GET /api/memories` takes `since` and `until`, parsed as search and `GET /api/dialogs` parse them (the read-only window approved on #764). A window lists newest first by instant through the search's dated listing, so visibility rules, the dialog store bound and the other filters (`project`, `category`, `source`, `tags`, `include_sensitive`) hold; raw dialog rows are kept, as in the plain list. A bad bound is a 400. Without them the route is unchanged. Core: `queries::list_memories_in`, which `dialog_browse::list` now also uses.
 
@@ -17,7 +18,89 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - `memories_window_test.rs` (new): a day window with `until` exclusive and raw dialogs kept, the project chip, paging with a whole-window total, `source` and `category` inside a window, sensitive rows, a bad or backwards bound, and no window being the plain list. `dialogs_test.rs` passes unchanged over the shared path.
 - `timeline.test.js` (new, Node; CI now runs every `dashboard_js/*.test.js`): periods and their routes, local-midnight windows across a month, labels, the rail, stepping, hanging times, writer labels, conversation grouping and its lead row, writer counts and day groups. Passes in UTC and Pacific/Auckland.
-- `timeline.playwright.js` (new, run by hand against a seeded server): the rail and counts, hanging times, unfold to Original and fold, the writer and project filters, ← and →, a past day and Last week, AA contrast in light and dark with a conversation open, and no sideways scroll at 390 px. Passed.
+- `timeline.playwright.js` (new, run by hand against a seeded server): a memory added from Search shows on return to a loaded day, one added on the Timeline shows at once, a refused add (500) changes nothing, and one deleted from its own screen is gone on return, each with the rail count following (fails without the refresh, passes with it); the rail and counts, hanging times, unfold to Original and fold, the writer and project filters, ← and →, a past day and Last week, AA contrast in light and dark with a conversation open, and no sideways scroll at 390 px. Passed.
+
+## 2026-12-06 — Search: filter chips, plain-English dates, StretchText results, saved and watched searches (Mill Board #1689, #764, D220, D237)
+
+### Changed
+- The Search screen (`#search`) replaces Browse. The rail's box holds the query; removable chips under the heading narrow it: project, category, tag, entity, type, writer and date. "+ Filter" adds one from a short form; each chip has a remove button and "Clear all" takes them all off. Date chips are plain English: Today, Yesterday, Past 7 days, Last week, Past 30 days.
+- Results page 20 at a time with Previous and Next, through the API's `limit`/`offset`. The old 200-row list is gone.
+- Each result is a StretchText card (#1688) opened at its first rung with text, with its writer, surface and time above it, and an Open link to `#item-<id>`, where the edit, reminder and delete actions are. A capture's dialog and summary are read only when the card's depth is changed.
+- The side lists categories, counts on this page by type, writer and surface (type and writer add a chip), saved searches (one click runs one, with its chips) and popular tags.
+- "Save search" and "Watch for new matches" save the query with every chip.
+- A saved search's window runs as stored, whatever it is: a date phrase shows as its chip, and an RFC 3339 time, an age such as `2d`, or an `until` shows as its bounds rather than being dropped. Changing the project returns to the first page.
+
+### Fixed
+- `GET /api/memories/search` no longer returns sensitive memories. They were hidden from `GET /api/memories`, MCP search, the brief and the digest, but the paged search admitted them, for typed queries on `main` and, with this change, for filter-only browsing too. The route has no opt-in; `?include_sensitive=1` stays on the list only.
+
+### Added (D237, approved by Nano 2026-12-06)
+- `GET /api/memories/search` takes `project` (any case), `written_by` (exact), `memory_type` and `since`/`until` (RFC 3339, an age or a date phrase, as MCP search reads them). A blank `q` with any filter lists the filtered memories newest first; with no filter at all it is still a 400. A bad value is a 400 naming it. Read-only and additive: without them the route behaves as before.
+- `POST /api/saved-searches` takes `entity`, `project`, `written_by`, `memory_type`, `since` and `until`, kept in the existing `filters` JSON (no column, no schema change) and honoured when the search runs or is polled. Dates stay as typed, so a saved "past 7 days" keeps rolling. No MCP tool changed.
+
+### Tests
+- `search_chips_test.rs` (new): each chip on a query, a chip without a query, exact writers, date phrases, 400s for bad chips, a saved search that keeps and runs its chips, and a sensitive memory kept out of a query and of a chip alone.
+- `memories.rs`: a unit test for the page filter's project, writer, type and window.
+- `search.test.js` (new, 14 Node tests): requests, chips, date phrases, saved-search round trip, facets. CI now runs every `*.test.js`.
+- `search.playwright.js` (new, run by hand against a seeded server): a query with two chips gives paged results, chips come off cleanly, a card moves through its rungs, Next pages past 20, a watched saved search runs again with its chips, AA contrast in light and dark, and 390 px. Passed. `smoke.playwright.js` opens a memory's actions from a result's Open link. Passed.
+
+## 2026-12-06 — Today: the dashboard's landing screen, with a control strip, a day feed and what waits on you (Mill Board #1687, #764, D220)
+
+### Added
+- Today (`#today`) is the landing screen. A headline names the day, what is new and how much needs you. The control strip shows memories captured today (and the change against yesterday), decisions in the last 48 hours, open action items, and how many things wait on you.
+- A feed of today's and yesterday's memories as tickets: the kind is written out beside its colour swatch, then the first line, who wrote it, the project or source, and the local time. A ticket opens the memory.
+- Waiting on you, in magenta (reserved for this): decisions due for review (Open), and overdue reminders (Done clears the reminder). Contradiction candidates join this list once `GET /api/decisions` lands (#1692).
+- One health line from `GET /api/status`: healthy or what is wrong, the version, the memory count, the last backup, and the wiki compile backlog.
+- `GET /api/memories?memory_type=` (#764 API decision, approved by Nano 2026-12-04): only memories of that type; blank means no filter. It is additive, with no MCP tool or schema change.
+
+### Changed
+- The reminder windows that Today showed before now sit folded under "All reminders" at the foot of Today.
+- The project chip narrows Today's counts and feed. Reviews and reminders still cover every project, and the panel says so.
+
+### Limits
+- Counts come from paging existing routes, 100 at a time: up to 1,000 recent memories and 500 action items. Past that, a count shows as "N+".
+- No source reports ingest progress yet, so the strip has no ingest cell.
+
+### Tests
+- `today.test.js`: 11 Node tests for the day boundaries, the counts, tickets, open actions, the waiting list, the headline and the health line. They pass in UTC, Chicago, Kolkata and Auckland time.
+- `memories_test.rs` and the store's list test cover the `memory_type` filter.
+- `smoke.playwright.js` checks that Today is the landing view, that its numbers match the API, that Done clears an overdue reminder, that a memory added from Today joins the feed and the count, and that a ticket opens its memory by keyboard.
+- Today refreshes after every add, edit, delete, reminder change and chip change (all go through `loadMemories`). The headline keeps the "N+" of a capped count.
+
+## 2026-12-06 — The Decisions screen: open, due for review, contradicted and resolved, with review and resolve in place (Mill Board #1692, #764, D223, D232, D234)
+
+### Added
+- The Decisions view (`#decisions`). A strip counts four groups and filters to one: Due for review, Contradicted, Open and Resolved. Each decision is in exactly one, first match wins: resolved (any outcome, a replacement, or a review that found it reverted), contradicted, due, then open (D232). Due and contradicted sit in a magenta "Waiting on you" box; magenta marks nothing else, and every state is also written out. Each decision shows its D-number, project, day, tag, review state, statement, rationale, what it replaces or was replaced by, and the decisions it may contradict, each linking to the item. The project chip narrows it.
+- Review (held up, revised, didn't hold up) and Resolve (done, carded, abandoned, reverted, superseded), with an optional note, write from the screen; the decision then moves group.
+- An Action items tab (`#decisions-actions`): owner, due, status and an overdue flag, open items first. It reads `GET /api/memories?memory_type=action_item` (D223 (1), added by #1687) and keeps only action items. When the page is not the whole list (the filter is not there yet, or more pages remain), it says so and marks the count with a `+`.
+- `GET /api/decisions` (D223 (3), approved by Nano 2026-12-04): counts per group and each decision with its group, review state and due date, outcome, supersedes chain and contradiction partners. Live decisions by default; `?include_resolved=1` adds the rest; `?project=` narrows, case-insensitive. Sensitive and quarantined decisions are never listed, and a replacement is named only when it is a listed decision itself. Read-only. Contradictions are found in one pass over the contradiction queue's entity pairs plus same-claim pairs, by the same rule as the check on save, rather than one link scan per decision.
+- `POST /api/memories/{id}/review` (`{review, note?}`) and `POST /api/memories/{id}/resolve` (`{outcome, note?, superseded_by?}`) (D234, approved by Nano 2026-12-06): thin wrappers over `review::record_review` and `resolve::resolve_memory`, the paths `remind_me_resolve` uses, so a reverted review also resolves and demotes. They return the memory with its version; 404 for an unknown id, 400 for what core refuses or an unknown field. They need the API key. No MCP or schema change.
+
+### Tests
+- `decisions_view.rs`: grouping and precedence, conflict rules, filters and order (8 unit tests). `decisions_view_test.rs`: the batched contradiction pass finds exactly what `check_on_save` finds decision by decision.
+- `decisions_test.rs`: the route's groups, counts, filters and auth, and the two write routes, including refusals that change nothing.
+- `decisions.test.js`: 7 Node tests for the screen's logic; CI runs it beside `logic.test.js`.
+- `smoke.playwright.js`: on Decisions, a due decision is reviewed from the screen and leaves the due count, and the action items tab opens. It passed on this branch, with the existing contrast, 390 px and no-foreign-host checks.
+
+## 2026-12-06 — Dashboard Admin and Wiki: compile is one button, plumbing moves to Admin (Mill Board #1693, #764, D220, D16, D233)
+
+### Changed
+- Wiki is for browsing and reading: the page list, search, the reader with links and backlinks, and edit, delete and new page. Above it, one line says how many memories are pending, next to one "Compile now (local model)" button. The button starts the existing auto-compile run (`POST /api/wiki/compile/auto`, 5 batches a click). Progress, the last run's outcome and any error show under it, and the pages reload when the run ends. The run still starts only from a click (D16).
+- The maintainer brief, the watermark and "Mark integrated" moved off the Wiki screen to Admin › Wiki upkeep, behind an Advanced disclosure. The dialog is now called "Wiki maintainer brief" and no longer has the local-model panel.
+- Admin has six pages: Server, Stats, Wiki upkeep, Projects, Saved searches, and Keys and clients. Server is the default.
+  - Server shows the server status (version, schema, memories, subsystems), storage and backups, and export. The database path shows only here; it is gone from Stats.
+  - Stats keeps tiles, bars, vitality, trend, top tags and the digest.
+- Backup, reindex, archive pruning, API key issue, list and revoke, and connected clients and revocation are MCP admin tools with no HTTP route, so no button can run them yet. Admin shows the exact `rusty-remind-me admin <verb>` command for each, with a Copy button. Nano chose this for now and one `POST /api/admin/{verb}` route behind an admin-only key scope for later (D233, card #1696).
+
+### Added
+- Export download on Admin › Server: JSON or JSONL from the existing `GET /api/export`, fetched with the browser's key.
+- `wiki.js` and `admin.js` in `DASHBOARD_SOURCES`, after `forms.js`. `api(path, {raw: true})` returns the response itself, for a download that is not JSON.
+
+No route, query parameter or schema changed.
+
+### Tests
+- `logic.test.js`: the compile line (idle, running, failed, finished, stopped), shell quoting of admin commands, that admin actions name only real CLI verbs, export file names, and that the Admin pages are reachable by route and palette (31 tests in all).
+- `smoke.playwright.js`: visits the six Admin pages, checks the Wiki compile strip and button, checks that no everyday screen shows the database path, and opens the maintainer brief from Advanced, in light and dark mode.
+- `dashboard_test.rs`: the new script order.
 
 ## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
 
