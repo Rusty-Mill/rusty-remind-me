@@ -1,14 +1,21 @@
-//! Parity probe for the dialog store switch (#1655, D228). Read only.
+//! Parity probe for the dialog store switch (#1655, D228, D240). Read only.
 //!
 //! Before the host moves to `primary`, each query is run against dialogs on
 //! both read paths: the `memories` keyword index (what `shadow` ranks) and
-//! the dialog store's keyword index (what `primary` ranks, D81, D212). Both
-//! sides see every dialog row whose text the store keeps
-//! ([`crate::dialog::is_store_dialog`]), sensitive and quarantined ones
-//! included, so the comparison is about the indexes, not about visibility.
-//! The pass rule is the design's: the same dialog ids in each side's top
-//! `limit`. A different order inside the top is reported, not a finding,
-//! because the two indexes score over different corpora.
+//! what `primary` ranks (D81, D212, D239): the dialogs `memories` matches by
+//! their tags or category, then the dialog store's keyword index hits, the
+//! two alternating. Both sides see every dialog row whose text the store
+//! keeps ([`crate::dialog::is_store_dialog`]), sensitive and quarantined
+//! ones included, so the comparison is about the indexes, not about
+//! visibility.
+//!
+//! The pass rule (D240): the same dialog ids in each side's top `limit`. A
+//! different order inside the top is reported, not a finding, because the
+//! two indexes score over different corpora. When the tops hold different
+//! ids, both sides filled `limit`, and each side's top is found in the other
+//! side's hits to [`depth`], the query is `ranked_apart`: reported, not a
+//! finding, since a broad query's tops differ by ranking only. Anything else
+//! is `differing`, a finding.
 //!
 //! The paths are called directly, whatever `REMIND_ME_DIALOG_STORE` says, so
 //! the probe runs in `shadow` before the switch.
@@ -42,12 +49,16 @@ pub struct QueryParity {
     pub query: String,
     /// Dialog ids from the `memories` index, best first.
     pub memories: Vec<String>,
-    /// Dialog ids from the dialog store's index, best first.
+    /// Dialog ids as `primary` ranks them, best first.
     pub store: Vec<String>,
     /// Both sides hold the same ids.
     pub same_ids: bool,
     /// Both sides hold the same ids in the same order.
     pub same_order: bool,
+    /// The ids differ, but both sides filled the top and each side's top is
+    /// found in the other side's hits to [`depth`].
+    #[serde(default)]
+    pub ranked_apart: bool,
 }
 
 /// What [`probe`] found.
@@ -61,6 +72,9 @@ pub struct Report {
     pub differing: u64,
     /// Queries with the same ids in another order: reported only.
     pub order_differs: u64,
+    /// Queries whose full tops differ by ranking only: reported only.
+    #[serde(default)]
+    pub ranked_apart: u64,
 }
 
 impl Report {
@@ -106,10 +120,11 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
     };
     for query in queries {
         let parity = compare(&index, store, query, limit)?;
-        match (parity.same_ids, parity.same_order) {
-            (false, _) => report.differing += 1,
-            (true, false) => report.order_differs += 1,
-            (true, true) => {}
+        match (parity.same_ids, parity.same_order, parity.ranked_apart) {
+            (false, _, true) => report.ranked_apart += 1,
+            (false, _, false) => report.differing += 1,
+            (true, false, _) => report.order_differs += 1,
+            (true, true, _) => {}
         }
         if parity.memories.is_empty() && parity.store.is_empty() {
             report.empty += 1;
@@ -119,6 +134,12 @@ pub fn probe(store: &Store<'_>, queries: &[String], limit: usize) -> Result<Repo
     Ok(report)
 }
 
+/// How deep each side is read when the tops differ: ten tops, at most
+/// 1000 ids (D240).
+pub fn depth(limit: usize) -> usize {
+    (limit * 10).min(1000)
+}
+
 /// `query` on both paths.
 fn compare(
     index: &SqliteDialogIndex,
@@ -126,25 +147,68 @@ fn compare(
     query: &str,
     limit: usize,
 ) -> Result<QueryParity> {
-    let memories = from_memories(store, query, limit)?;
-    let all = |_: &Memory| true;
-    let store_ids: Vec<String> = crate::dialog_index::ranked_in(index, store, query, limit, &all)?
+    let deep = depth(limit).max(limit);
+    let phrases = crate::fts::query_phrases(query);
+    let shadow = from_memories(store, &phrases, deep)?;
+    let by_fields: Vec<String> = shadow
+        .iter()
+        .filter(|m| crate::fts::phrase_in_fields(&phrases, &[&m.category, &m.tags.join(" ")]))
+        .map(|m| m.id.clone())
+        .collect();
+    let all = |m: &Memory| !by_fields.contains(&m.id);
+    let indexed: Vec<String> = crate::dialog_index::ranked_in(index, store, query, deep, &all)?
         .into_iter()
         .map(|(m, _)| m.id)
         .collect();
-    let same_ids = memories.iter().collect::<BTreeSet<_>>() == store_ids.iter().collect();
-    Ok(QueryParity {
+    let shadow: Vec<String> = shadow.into_iter().map(|m| m.id).collect();
+    let primary = alternate(by_fields, indexed, deep);
+    Ok(classify(query, &shadow, &primary, limit))
+}
+
+/// `first` and `second` in turn, `first` leading, as primary search merges
+/// `memories`' matches with the dialog index's hits; at most `limit`.
+fn alternate(first: Vec<String>, second: Vec<String>, limit: usize) -> Vec<String> {
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let (mut a, mut b) = (first.into_iter(), second.into_iter());
+    loop {
+        let (x, y) = (a.next(), b.next());
+        if x.is_none() && y.is_none() {
+            break;
+        }
+        merged.extend(x);
+        merged.extend(y);
+    }
+    merged.truncate(limit);
+    merged
+}
+
+/// The parity of two ranked id lists read past `limit` (D240).
+fn classify(query: &str, shadow: &[String], primary: &[String], limit: usize) -> QueryParity {
+    let top = |ids: &[String]| ids.iter().take(limit).cloned().collect::<Vec<_>>();
+    let (memories, store_ids) = (top(shadow), top(primary));
+    let set = |ids: &[String]| ids.iter().cloned().collect::<BTreeSet<_>>();
+    let same_ids = set(&memories) == set(&store_ids);
+    let within = |ids: &[String], deep: &[String]| {
+        let deep = set(deep);
+        ids.iter().all(|id| deep.contains(id))
+    };
+    let ranked_apart = !same_ids
+        && memories.len() == limit
+        && store_ids.len() == limit
+        && within(&memories, primary)
+        && within(&store_ids, shadow);
+    QueryParity {
         query: query.to_string(),
         same_order: memories == store_ids,
         same_ids,
+        ranked_apart,
         memories,
         store: store_ids,
-    })
+    }
 }
 
-/// The best `limit` store-kept dialog ids for `query` from `memories`.
-fn from_memories(store: &Store<'_>, query: &str, limit: usize) -> Result<Vec<String>> {
-    let phrases = crate::fts::query_phrases(query);
+/// The best `limit` store-kept dialogs for `phrases` from `memories`.
+fn from_memories(store: &Store<'_>, phrases: &[String], limit: usize) -> Result<Vec<Memory>> {
     if phrases.is_empty() {
         return Ok(Vec::new());
     }
@@ -155,8 +219,50 @@ fn from_memories(store: &Store<'_>, query: &str, limit: usize) -> Result<Vec<Str
     };
     let skip = |m: &Memory| !crate::dialog::is_store_dialog(m);
     Ok(Memories::new(store)
-        .keyword_hits_skipping(&phrases, &filter, limit, &skip)?
+        .keyword_hits_skipping(phrases, &filter, limit, &skip)?
         .into_iter()
-        .map(|(m, _)| m.id)
+        .map(|(m, _)| m)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alternate, classify, depth};
+
+    fn ids(n: std::ops::Range<usize>) -> Vec<String> {
+        n.map(|i| format!("d{i:03}")).collect()
+    }
+
+    #[test]
+    fn tops_that_differ_by_rank_only_are_ranked_apart() {
+        assert_eq!((depth(20), depth(100), depth(500)), (200, 1000, 1000));
+        let shadow = ids(0..30);
+        let mut primary = ids(0..30);
+        primary.swap(0, 25);
+        let parity = classify("q", &shadow, &primary, 20);
+        assert!(!parity.same_ids && parity.ranked_apart, "{parity:?}");
+        assert_eq!(parity.memories.len(), 20);
+    }
+
+    #[test]
+    fn a_missing_dialog_differs_however_broad_the_query() {
+        let shadow = ids(0..30);
+        let mut primary = ids(0..30);
+        primary.remove(3);
+        let parity = classify("q", &shadow, &primary, 20);
+        assert!(!parity.same_ids && !parity.ranked_apart, "{parity:?}");
+        let short = classify("q", &ids(0..5), &ids(0..4), 20);
+        assert!(
+            !short.ranked_apart,
+            "a side under the limit is compared whole"
+        );
+        let same = classify("q", &ids(0..5), &ids(0..5), 20);
+        assert!(same.same_ids && same.same_order && !same.ranked_apart);
+    }
+
+    #[test]
+    fn primary_alternates_field_matches_with_index_hits() {
+        let merged = alternate(ids(0..1), ids(5..8), 3);
+        assert_eq!(merged, ["d000", "d005", "d006"]);
+    }
 }

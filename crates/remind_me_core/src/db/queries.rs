@@ -1261,21 +1261,29 @@ fn search_ranked(
         return Ok(outcome);
     }
 
-    // In primary mode a ranked search that admits dialogs takes them from
-    // the dialog store's keyword index, not from `memories` (D81, D212):
-    // `memories` still decides what is visible, and semantic search over
-    // dialogs stops.
+    // In primary mode a ranked search that admits dialogs also takes them
+    // from the dialog store's keyword index (D81, D212): `memories` still
+    // decides what is visible, and semantic search over dialogs stops. The
+    // `memories` matches keep a dialog only by its tags or category, which
+    // are indexed only there; its text is the dialog store's to match (D239).
     let category_admits_dialogs = filter
         .category
         .as_deref()
         .is_none_or(|c| c == crate::models::DIALOG_CATEGORY);
     let store_dialogs =
         !filter.exclude_raw && category_admits_dialogs && crate::dialog_index::ranks_dialogs(store);
-    let skip_dialogs = |m: &Memory| skip(m) || (store_dialogs && crate::dialog::is_store_dialog(m));
+    let skip_by_text = |m: &Memory| {
+        skip(m)
+            || (store_dialogs
+                && crate::dialog::is_store_dialog(m)
+                && !crate::fts::phrase_in_fields(&phrases, &[&m.category, &m.tags.join(" ")]))
+    };
     // `RrfFusion::Score` mode needs the raw BM25 magnitude alongside each hit.
     let mut keyword_hits =
-        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip_dialogs)?;
+        memories_repo.keyword_hits_skipping(&phrases, &filter, input.limit * 2, &skip_by_text)?;
     if store_dialogs {
+        let matched: std::collections::HashSet<String> =
+            keyword_hits.iter().map(|(m, _)| m.id.clone()).collect();
         let now = Utc::now();
         let admit = |m: &Memory| {
             (input.include_sensitive || !m.sensitive)
@@ -1285,12 +1293,13 @@ fn search_ranked(
                 && narrowing.admits(m)
                 && !skip(m)
                 && filter.vital_enough(m, now)
+                && !matched.contains(&m.id)
         };
-        let mut dialog_hits =
+        let dialog_hits =
             crate::dialog_index::ranked_hits(store, &input.query, input.limit * 2, &admit)?;
-        // Rerank, snippets and the token budget read the text (D231).
-        crate::dialog_read::bodies_from_store(store, dialog_hits.iter_mut().map(|(m, _)| m))?;
         keyword_hits = interleave_by_rank(keyword_hits, dialog_hits, input.limit * 2);
+        // Rerank, snippets and the token budget read the text (D231).
+        crate::dialog_read::bodies_from_store(store, keyword_hits.iter_mut().map(|(m, _)| m))?;
     }
     let mut keyword_memories = Vec::new();
     let mut keyword_bm25 = std::collections::HashMap::new();

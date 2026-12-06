@@ -487,25 +487,38 @@ pub(crate) enum Picked {
     Dialog(String),
 }
 
+/// `candidates`, the phrase matches `memories` ranks, less the store
+/// dialogs the phrases match by their text alone, given `fields` (the
+/// phrases, in primary): `memories` alone indexes a dialog's tags and
+/// category, and its text is the dialog store's to match (D239).
+pub(crate) fn by_fields(candidates: Vec<MemoryRow>, fields: Option<&[String]>) -> Vec<MemoryRow> {
+    let Some(phrases) = fields else {
+        return candidates;
+    };
+    candidates
+        .into_iter()
+        .filter(|row| !PageKey::of(row).is_store_dialog() || row.matches_fields(phrases))
+        .collect()
+}
+
 /// How many of `candidates` and `dialogs` `keep` admits, and the page of
-/// them at `offset`. With `split`, store dialogs leave `candidates` and only
-/// store dialogs are taken from `dialogs` (each the key of a live row); the
-/// two lists then alternate, `candidates` first. A dialog is a key until it
-/// is picked, and [`hydrate`] reads only the picked ones.
+/// them at `offset`. `candidates` are the phrase matches `memories` ranks,
+/// after [`by_fields`]. `dialogs` are the keys of live rows the dialog
+/// store's index found, none of them among `candidates`; only store dialogs
+/// are taken. The two lists alternate, `candidates` first. A dialog is a key
+/// until it is picked, and [`hydrate`] reads only the picked ones.
 pub(crate) fn merged_page(
     candidates: Vec<MemoryRow>,
     dialogs: impl Iterator<Item = PageKey>,
-    split: bool,
     keep: &dyn Fn(&PageKey) -> bool,
     limit: usize,
     offset: usize,
 ) -> (usize, Vec<Picked>) {
-    let mut first = candidates.into_iter().filter_map(|row| {
-        let key = PageKey::of(&row);
-        (!(split && key.is_store_dialog()) && keep(&key)).then_some(Picked::Row(Box::new(row)))
-    });
+    let mut first = candidates
+        .into_iter()
+        .filter_map(|row| keep(&PageKey::of(&row)).then_some(Picked::Row(Box::new(row))));
     let mut second = dialogs
-        .filter(|key| split && key.is_store_dialog() && keep(key))
+        .filter(|key| key.is_store_dialog() && keep(key))
         .map(|key| Picked::Dialog(key.id));
     let mut total = 0;
     let mut page = Vec::new();
@@ -799,12 +812,14 @@ pub trait MemoryStore {
         offset: usize,
     ) -> Result<(usize, Vec<Memory>)>;
 
-    /// [`MemoryStore::keyword_page`], with the store dialogs taken from
+    /// [`MemoryStore::keyword_page`], with more store dialogs taken from
     /// `dialogs` when it is given: ids best first, as the dialog store's
-    /// index ranks them, in place of the store dialogs the phrases match.
-    /// The other matches and those dialogs alternate, the other matches
-    /// first, after `filter` applies to each. Only the page is read as
-    /// [`Memory`] values; the rest are counted one row at a time.
+    /// index ranks them. The phrase matches keep a store dialog only when
+    /// they match its tags or category, which only `memories` indexes
+    /// (D239); a dialog id already among them is skipped. The phrase matches and
+    /// those dialogs alternate, the phrase matches first, after `filter`
+    /// applies to each. Only the page is read as [`Memory`] values; the
+    /// rest are counted one row at a time.
     ///
     /// The default serves `None` as [`MemoryStore::keyword_page`] and
     /// refuses ids, so an implementer that predates it keeps compiling and
@@ -1303,6 +1318,12 @@ pub mod conformance {
             .unwrap();
         let held = serde_json::json!({"quarantined": true});
         store.insert(&row("held", "dialog", "", held)).unwrap();
+        store
+            .insert(&NewMemory {
+                tags: vec!["osprey".into()],
+                ..row("tagged", "dialog", "", none.clone())
+            })
+            .unwrap();
 
         let phrases = crate::fts::query_phrases("osprey");
         let dialogs: Vec<String> = ["stub", "ghost", "held", "full"].map(String::from).into();
@@ -1313,15 +1334,16 @@ pub mod conformance {
                 .unwrap();
             (total, page.into_iter().map(|m| m.id).collect::<Vec<_>>())
         };
-        // `full` leaves the phrase matches for its place among the dialogs;
+        // `full`, matched by its text only, leaves the phrase matches for its
+        // place among the dialogs; `tagged` stays, matched by its tags (D239);
         // a summary stays a `memories` match; `ghost` and `held` are not shown.
         let (total, ids) = page(10, 0);
-        assert_eq!(total, 4);
+        assert_eq!(total, 5, "{ids:?}");
         assert_eq!((ids[1].as_str(), ids[3].as_str()), ("stub", "full"));
-        let mut others = vec![ids[0].clone(), ids[2].clone()];
+        let mut others = vec![ids[0].clone(), ids[2].clone(), ids[4].clone()];
         others.sort();
-        assert_eq!(others, ["fact", "summary"]);
-        assert_eq!(page(1, 3), (4, vec!["full".to_string()]));
+        assert_eq!(others, ["fact", "summary", "tagged"]);
+        assert_eq!(page(1, 3), (5, vec!["full".to_string()]));
         let tagged = super::PageFilter {
             tags: vec!["absent".into()],
             ..super::PageFilter::default()
@@ -1331,7 +1353,7 @@ pub mod conformance {
             .unwrap();
         assert_eq!(total, 0);
         // Without ids, every phrase match is `memories`' own.
-        assert_eq!(store.keyword_page(&phrases, &filter, 10, 0).unwrap().0, 3);
+        assert_eq!(store.keyword_page(&phrases, &filter, 10, 0).unwrap().0, 4);
     }
 
     pub fn a_synced_overwrite_keeps_created_at_and_the_chunk_position<S: MemoryStore>(
@@ -1742,8 +1764,11 @@ mod tests {
             pulled.set(pulled.get() + 1);
             dialog_key(&format!("d{i:04}"))
         });
-        let (total, page) = merged_page(candidates, keys, true, &keep, 2, 1999);
-        // 1000 facts (the store dialogs leave `candidates`), 3000 dialogs.
+        let text_only = ["zzz".to_string()];
+        let candidates = by_fields(candidates, Some(&text_only));
+        let (total, page) = merged_page(candidates, keys, &keep, 2, 1999);
+        // 1000 facts (store dialogs matched only by text leave
+        // `candidates`), 3000 dialogs.
         assert_eq!((total, pulled.get()), (4000, 3000));
         // Fact then dialog in turn: position 1999 ends the 1000th pair.
         assert!(
@@ -1762,12 +1787,11 @@ mod tests {
         let gone = hydrate(vec![Picked::Dialog("x".into())], &mut |_| Ok(None));
         assert!(matches!(gone, Err(StoreError::Invalid(_))));
 
-        let (total, page) = merged_page(Vec::new(), std::iter::empty(), true, &keep, 50, 0);
+        let (total, page) = merged_page(Vec::new(), std::iter::empty(), &keep, 50, 0);
         assert_eq!((total, page.len()), (0, 0), "no match, nothing picked");
         let (total, page) = merged_page(
             Vec::new(),
             (0..3).map(|i| dialog_key(&i.to_string())),
-            true,
             &keep,
             5,
             10,
@@ -1777,10 +1801,17 @@ mod tests {
             (3, 0),
             "out of range: counted, none picked"
         );
+        let tagged = MemoryRow {
+            tags: r#"["ledger"]"#.into(),
+            ..page_row("t", true)
+        };
+        let ledger = ["ledger".to_string()];
         let (total, page) = merged_page(
-            vec![page_row("a", true), page_row("b", false)],
+            by_fields(
+                vec![page_row("a", true), tagged, page_row("b", false)],
+                Some(&ledger),
+            ),
             std::iter::once(dialog_key("c")),
-            false,
             &keep,
             10,
             0,
@@ -1794,9 +1825,11 @@ mod tests {
             .collect();
         assert_eq!(
             (total, ids),
-            (2, vec!["a", "b"]),
-            "unsplit keeps memories' own"
+            (3, vec!["t", "c", "b"]),
+            "a dialog stays among memories' matches by its tags only"
         );
+        let total = by_fields(vec![page_row("a", true)], None).len();
+        assert_eq!(total, 1, "without fields memories keeps its own dialogs");
     }
 
     #[test]

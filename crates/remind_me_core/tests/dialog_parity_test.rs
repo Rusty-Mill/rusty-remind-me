@@ -34,13 +34,17 @@ fn done(dir: &Path) {
 }
 
 fn capture(db: &Database, conversation: &str) {
+    capture_tagged(db, conversation, &[]);
+}
+
+fn capture_tagged(db: &Database, conversation: &str, tags: &[&str]) {
     auto_capture(
         &db.store(),
         &AutoCaptureInput {
             conversation: conversation.into(),
             summary: "A talk.".into(),
             title: String::new(),
-            tags: vec![],
+            tags: tags.iter().map(|t| t.to_string()).collect(),
             category: "conversation".into(),
             metadata: serde_json::json!({}),
             project: None,
@@ -82,6 +86,22 @@ fn both_paths_agree_on_a_shadow_vault() {
     assert_eq!(report.queries[0].memories.len(), 2);
     assert_eq!(report.queries[1].store.len(), 2, "either word matches");
     assert_eq!(report.empty, 1, "the query that matches nothing is shown");
+    done(&dir);
+}
+
+#[test]
+fn a_dialog_found_by_its_tags_only_is_found_on_both_paths() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = vault("tags");
+    capture_tagged(&db, "user: the totals\nassistant: summed", &["ledger"]);
+    remind_me_core::dialog_index::reindex(&db.store(), true).unwrap();
+
+    let report = probe(&db.store(), &queries(&["ledger", "walrus"]), 20).unwrap();
+
+    assert_eq!(report.findings(), 0, "{report:?}");
+    assert_eq!(report.queries[0].memories.len(), 1);
+    assert_eq!(report.queries[0].store, report.queries[0].memories);
+    assert_eq!(report.ranked_apart, 0);
     done(&dir);
 }
 

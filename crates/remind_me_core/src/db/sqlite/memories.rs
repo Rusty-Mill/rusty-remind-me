@@ -14,8 +14,8 @@ use crate::db::engine::memories::{
 };
 use crate::db::engine::outbox::now_iso;
 use crate::db::memories::{
-    hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter, ListFilter,
-    MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
+    by_fields, hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter,
+    ListFilter, MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
 use crate::db::{Result, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
@@ -1000,9 +1000,12 @@ impl MemoryStore for SqliteTables {
         // Keys only, one row at a time: a dialog's text is read once it is
         // on the page. A key that cannot be read stops the page.
         let mut failed = None;
+        let candidates = by_fields(candidates, dialogs.map(|_| phrases));
+        let matched: HashSet<String> = candidates.iter().map(|row| row.id.clone()).collect();
         let keys = dialogs
             .unwrap_or_default()
             .iter()
+            .filter(|id| !matched.contains(*id))
             .map_while(|id| match self.page_key(id) {
                 Ok(key) => Some(key),
                 Err(e) => {
@@ -1011,7 +1014,7 @@ impl MemoryStore for SqliteTables {
                 }
             })
             .flatten();
-        let (total, page) = merged_page(candidates, keys, dialogs.is_some(), &keep, limit, offset);
+        let (total, page) = merged_page(candidates, keys, &keep, limit, offset);
         if let Some(e) = failed {
             return Err(e);
         }
