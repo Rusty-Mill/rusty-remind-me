@@ -149,3 +149,17 @@ fn a_saved_search_keeps_and_runs_its_chips() {
     assert_eq!(bad.status, 400);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_sensitive_memory_stays_out_of_paged_search() {
+    let (server, root, _) = seeded("chips-sensitive");
+    add(
+        &server,
+        json!({ "content": "quokka keeper pin", "project": "alpha", "sensitive": true }),
+    );
+    assert_eq!(total(&server, "q=quokka"), 2, "a typed query");
+    assert_eq!(total(&server, "project=alpha"), 2, "a chip alone");
+    let listed = authed_get(&server, "/api/memories?project=alpha").json();
+    assert_eq!(listed["total"], 2, "as the list hides it");
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -19,7 +19,7 @@ const S = {
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
   mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
-  browse: { q: "", category: "", tags: [], entity: "", when: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
+  browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
   wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null },
   ent: { list: [], total: 0, current: null, related: [], loading: true, q: "" },
   rem: { list: [], when: "upcoming", overdue: 0, loading: true, error: null },
@@ -71,6 +71,7 @@ function browseChanged() {
 /** Pick the project chip ("" for all); kept for later visits. */
 function setProject(name) {
   S.project = name;
+  S.browse.offset = 0; // a new project is a new search: back to its first page
   try { localStorage.setItem(PROJECT_STORAGE, name); } catch (_) { /* storage unavailable */ }
   loadMemories();
 }

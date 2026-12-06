@@ -1629,6 +1629,8 @@ pub fn search_paginated(store: &Store<'_>, input: &SearchPageInput) -> Result<Se
         entity: None,
         // The paged API has no opt-in: a held memory stays out (D202).
         include_quarantined: false,
+        // Nor an opt-in for sensitive rows: hidden, as on `GET /memories`.
+        include_sensitive: false,
         window: chips
             .window(chrono::Utc::now())
             .map_err(StoreError::Invalid)?,

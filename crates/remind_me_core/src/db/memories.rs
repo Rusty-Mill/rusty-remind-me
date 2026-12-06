@@ -363,6 +363,9 @@ pub struct PageFilter {
     pub entity: Option<EntityScope>,
     /// Keep quarantined memories too; they are left out by default (D202).
     pub include_quarantined: bool,
+    /// Keep sensitive memories too; they are left out by default, as on
+    /// every other read path.
+    pub include_sensitive: bool,
     /// Only this project, ignoring case, as [`crate::context::ScopeFilter`]
     /// matches it (#1689, D237).
     pub project: Option<String>,
@@ -388,6 +391,7 @@ impl PageFilter {
         };
         self.category.as_ref().is_none_or(|c| &key.category == c)
             && (self.include_quarantined || !key.quarantined())
+            && (self.include_sensitive || !key.sensitive)
             && self
                 .entity
                 .as_ref()
@@ -430,6 +434,7 @@ pub(crate) struct PageKey {
     pub(crate) memory_type: String,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
+    pub(crate) sensitive: bool,
 }
 
 impl PageKey {
@@ -446,6 +451,7 @@ impl PageKey {
             memory_type: row.memory_type.clone(),
             created_at: row.created_at.clone(),
             updated_at: row.updated_at.clone(),
+            sensitive: row.sensitive,
         }
     }
 
@@ -1696,6 +1702,19 @@ mod tests {
             memory_type: Some(String::from("fact")),
             ..PageFilter::default()
         }));
+        let secret = PageKey {
+            sensitive: true,
+            ..key.clone()
+        };
+        assert!(
+            !PageFilter::default().keeps(&secret, &none),
+            "sensitive is out by default"
+        );
+        assert!(PageFilter {
+            include_sensitive: true,
+            ..PageFilter::default()
+        }
+        .keeps(&secret, &none));
         let after = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
         assert!(!keeps(PageFilter {
             window: window(&after),
@@ -2433,8 +2452,8 @@ mod tests {
             .find(|v| v[0] == "quokka" && v[1].is_u64())
             .unwrap();
         assert_eq!(
-            quokka_page[1], 7,
-            "a, b, c, e, f, g and j; not the superseded h or deleted i"
+            quokka_page[1], 6,
+            "a, b, c, e, g and j; not the superseded h or deleted i, nor the sensitive f"
         );
     }
 

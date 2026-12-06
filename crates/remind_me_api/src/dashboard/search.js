@@ -19,7 +19,7 @@ const SRS = {
 
 const searchFilters = () => {
   const b = S.browse;
-  return { category: b.category, tags: b.tags, entity: b.entity, when: b.when, writer: b.writer, type: b.type };
+  return { category: b.category, tags: b.tags, entity: b.entity, since: b.since, until: b.until, writer: b.writer, type: b.type };
 };
 
 let searchTicket = 0;

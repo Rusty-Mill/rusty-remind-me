@@ -21,7 +21,7 @@ test("request: a query with two chips is one paged search", () => {
 });
 
 test("request: every chip is a search parameter, even with no query", () => {
-  const path = SL.request("", F({ writer: "human", type: "decision", when: "last-week", tags: ["a", "b"] }), "", -5);
+  const path = SL.request("", SL.withChip(F({ writer: "human", type: "decision", tags: ["a", "b"] }), "when", "last-week"), "", -5);
   assert.ok(path.startsWith("/memories/search?"));
   assert.deepEqual(params(path), {
     tags: "a,b", memory_type: "decision", written_by: "human", since: "last week", limit: "20", offset: "0",
@@ -37,12 +37,27 @@ test("request: the entity rides in q as its token, quoted when it has a space", 
 
 test("date chips are plain English phrases the server resolves", () => {
   assert.deepEqual(SL.WHEN.map(([id]) => SL.whenPhrase(id)), ["today", "yesterday", "past 7 days", "last week", "past 30 days"]);
-  assert.equal(SL.whenLabel("7d"), "Past 7 days");
   assert.equal(SL.whenPhrase("someday"), "");
+  assert.deepEqual(SL.withChip(F({ until: "2026-01-01" }), "when", "7d"), F({ since: "past 7 days" }), "a date chip replaces the window");
+  assert.deepEqual(SL.withChip(F(), "when", "someday"), F());
+  assert.deepEqual(SL.withoutChip(F({ since: "2d", until: "today" }), "when", "2d"), F());
+});
+
+test("windowLabel: the chip's label when one names it, else the bounds", () => {
+  assert.equal(SL.windowLabel("past 7 days", ""), "past 7 days");
+  assert.equal(SL.windowLabel("past 7 days", "today"), "past 7 days to today");
+  assert.equal(SL.windowLabel("2d", ""), "since 2d");
+  assert.equal(SL.windowLabel("", "2026-01-01T00:00:00Z"), "until 2026-01-01T00:00:00Z");
+  assert.equal(SL.windowLabel("", ""), "");
+});
+
+test("request: a window no chip names goes as stored", () => {
+  const p = params(SL.request("", F({ since: "2026-01-01T00:00:00Z", until: "yesterday" }), "", 0));
+  assert.deepEqual([p.since, p.until], ["2026-01-01T00:00:00Z", "yesterday"]);
 });
 
 test("chips: every set filter, project first, readable labels", () => {
-  const chips = SL.chips(F({ category: "fact", tags: ["a"], entity: "E", type: "decision", writer: "model:claude-code", when: "7d" }), "p");
+  const chips = SL.chips(F({ category: "fact", tags: ["a"], entity: "E", type: "decision", writer: "model:claude-code", since: "past 7 days" }), "p");
   assert.deepEqual(chips.map(c => [c.key, c.label]), [
     ["project", "project: p"], ["category", "category: fact"], ["tags", "#a"], ["entity", "entity: E"],
     ["type", "type: decision"], ["writer", "writer: claude-code"], ["when", "when: past 7 days"],
@@ -63,21 +78,25 @@ test("withChip and withoutChip: chips add and come off cleanly", () => {
 });
 
 test("savedInput and fromSaved round-trip the query, chips and project", () => {
-  const f = F({ category: "decision", tags: ["r3"], entity: "SQLite", writer: "human", type: "decision", when: "30d" });
+  const f = F({ category: "decision", tags: ["r3"], entity: "SQLite", writer: "human", type: "decision", since: "past 30 days" });
   const body = SL.savedInput(" store ", " backend ", f, "remind-me", true);
   assert.deepEqual(body, {
     name: "store", query: "backend", category: "decision", tags: ["r3"], entity: "SQLite", project: "remind-me",
-    written_by: "human", memory_type: "decision", since: "past 30 days", watch: true,
+    written_by: "human", memory_type: "decision", since: "past 30 days", until: null, watch: true,
   });
   // As GET /api/saved-searches returns it: the chips sit in `filters`.
   const { name, query, watch, ...filters } = body;
   assert.deepEqual(SL.fromSaved({ name, query, watch, filters }), { q: "backend", project: "remind-me", filters: f });
 });
 
-test("fromSaved: old saved searches and unknown windows", () => {
+test("fromSaved: old saved searches, and windows no date chip names kept as stored", () => {
   assert.deepEqual(SL.fromSaved({ query: "x" }), { q: "x", project: "", filters: F() });
-  assert.equal(SL.fromSaved({ query: "x", filters: { since: "2026-01-01" } }).filters.when, "");
-  assert.equal(SL.fromSaved({ query: "x", filters: { since: "yesterday", until: "today" } }).filters.when, "");
+  const run = filters => SL.fromSaved({ query: "x", filters }).filters;
+  assert.deepEqual(run({ since: "2d" }), F({ since: "2d" }));
+  assert.deepEqual(run({ since: "2026-01-01T00:00:00Z", until: "today" }), F({ since: "2026-01-01T00:00:00Z", until: "today" }));
+  // Run again and saved again, the window is the same.
+  const again = SL.savedInput("n", "x", run({ since: "2d", until: "today" }), "", false);
+  assert.deepEqual([again.since, again.until], ["2d", "today"]);
 });
 
 test("pageLabel", () => {

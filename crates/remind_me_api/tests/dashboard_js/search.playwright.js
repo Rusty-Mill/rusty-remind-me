@@ -1,5 +1,6 @@
 // Browser test for the Search screen (#1689): a query with two chips gives
-// paged results, chips come off cleanly, results page past 20, a result
+// paged results, chips come off cleanly, results page past 20 and a
+// project chip goes back to page 1, a result
 // card moves through its StretchText rungs, a saved search with its chips
 // runs again, WCAG AA contrast in both themes, and 390 px.
 //
@@ -127,6 +128,9 @@ async function addChip(page, kind, value, select) {
   await settled(page);
   assert.match(await status(page), /^21–\d+ of \d+$/);
   assert.equal(await pages.getByRole("button", { name: "← Previous" }).isEnabled(), true);
+  // A project chip is a new search: back to its first page.
+  await addChip(page, "project", "rusty-remind-me");
+  assert.match(await status(page), /^1–/, "the project chip resets paging");
 
   // The saved search runs again with its query and chips.
   await savedBtn.click();

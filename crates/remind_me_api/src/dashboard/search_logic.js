@@ -4,8 +4,10 @@
 // first.
 //
 // A search is the rail's query plus filter chips. `filters` is
-// `{ category, tags, entity, when, writer, type }`; the project is the
-// shell's chip. Every chip is a parameter of GET /api/memories/search
+// `{ category, tags, entity, since, until, writer, type }`; the project is
+// the shell's chip. `since` and `until` are kept as the server reads them,
+// so a saved window no date chip names (an RFC 3339 time, `2d`) runs as
+// stored. Every chip is a parameter of GET /api/memories/search
 // (D237); with no query and no chip the screen lists GET /api/memories,
 // newest first.
 "use strict";
@@ -26,17 +28,22 @@ const SL = (() => {
     ["30d", "Past 30 days", "past 30 days"],
   ];
 
-  const emptyFilters = () => ({ category: "", tags: [], entity: "", when: "", writer: "", type: "" });
+  const emptyFilters = () => ({ category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "" });
 
   const whenOf = id => WHEN.find(([w]) => w === id);
-  const whenLabel = id => (whenOf(id) || [id, id])[1];
   const whenPhrase = id => (whenOf(id) || [])[2] || "";
-  /** The date chip a stored `since` phrase came from; "" when none. */
-  const whenFromPhrase = phrase => (WHEN.find(([, , p]) => p === phrase) || [""])[0];
+  /** What the date chip says for a window: the chip's own label when one
+   * names it, else the bounds as given. "" when there is no window. */
+  function windowLabel(since, until) {
+    const chip = !until && WHEN.find(([, , p]) => p === since);
+    if (chip) return chip[1].toLowerCase();
+    if (since && until) return since + " to " + until;
+    return since ? "since " + since : until ? "until " + until : "";
+  }
 
   /** Whether anything narrows the search. */
   const narrowed = (q, f, project) =>
-    Boolean(String(q).trim() || project || f.category || f.tags.length || f.entity || f.when || f.writer || f.type);
+    Boolean(String(q).trim() || project || f.category || f.tags.length || f.entity || f.since || f.until || f.writer || f.type);
 
   /** An entity as the search route's `entity:` token, quoted when it has a
    * space (fts::extract_entity_token). */
@@ -68,21 +75,24 @@ const SL = (() => {
       f.entity && chip("entity", f.entity, "entity: " + f.entity),
       f.type && chip("type", f.type, "type: " + f.type),
       f.writer && chip("writer", f.writer, "writer: " + writerLabel(f.writer)),
-      f.when && chip("when", f.when, "when: " + whenLabel(f.when).toLowerCase()),
+      (f.since || f.until) && chip("when", f.since, "when: " + windowLabel(f.since, f.until)),
     ].filter(Boolean);
   }
 
-  /** `f` with one chip set. A tag adds (lower-cased, once); the rest replace. */
+  /** `f` with one chip set. A tag adds (lower-cased, once); a date chip,
+   * by its id, replaces the whole window; the rest replace. */
   function withChip(f, key, value) {
     const v = String(value || "").trim();
     if (!v) return f;
     if (key === "tags") return { ...f, tags: L.addTag(f.tags, v) };
+    if (key === "when") return whenPhrase(v) ? { ...f, since: whenPhrase(v), until: "" } : f;
     return { ...f, [key]: v };
   }
 
   /** `f` with one chip taken off. */
   function withoutChip(f, key, value) {
     if (key === "tags") return { ...f, tags: f.tags.filter(t => t !== value) };
+    if (key === "when") return { ...f, since: "", until: "" };
     return { ...f, [key]: "" };
   }
 
@@ -98,7 +108,8 @@ const SL = (() => {
       set("tags", f.tags.join(","));
       set("memory_type", f.type);
       set("written_by", f.writer);
-      set("since", whenPhrase(f.when));
+      set("since", f.since);
+      set("until", f.until);
     }
     qs.set("limit", String(PAGE));
     qs.set("offset", String(Math.max(0, offset | 0)));
@@ -123,13 +134,14 @@ const SL = (() => {
       project: blank(project),
       written_by: blank(f.writer),
       memory_type: blank(f.type),
-      since: blank(whenPhrase(f.when)),
+      since: blank(f.since),
+      until: blank(f.until),
       watch: Boolean(watch),
     };
   }
 
-  /** A saved search as the screen's query, chips and project. A window no
-   * date chip names is left off rather than shown wrongly. */
+  /** A saved search as the screen's query, chips and project, its window
+   * kept as stored. */
   function fromSaved(saved) {
     const fl = saved.filters || {};
     return {
@@ -142,7 +154,8 @@ const SL = (() => {
         entity: fl.entity || "",
         writer: fl.written_by || "",
         type: fl.memory_type || "",
-        when: fl.until ? "" : whenFromPhrase(fl.since || ""),
+        since: fl.since || "",
+        until: fl.until || "",
       },
     };
   }
@@ -167,7 +180,7 @@ const SL = (() => {
   }
 
   return {
-    PAGE, WHEN, emptyFilters, whenLabel, whenPhrase, narrowed, entityToken, searchText, writerLabel, chips,
+    PAGE, WHEN, emptyFilters, whenPhrase, windowLabel, narrowed, entityToken, searchText, writerLabel, chips,
     withChip, withoutChip, request, pageLabel, savedInput, fromSaved, surfaceOf, resultMeta, facets,
   };
 })();
