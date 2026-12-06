@@ -121,6 +121,10 @@ async function loadWiki() {
  * model, so a click compiles a few and the button can be pressed again. */
 const COMPILE_BATCHES = 5;
 let compilePoll = 0;
+// Bumped by each start. A status read begun before a start may answer after
+// it with the older state (running:false), so its reply is dropped: the
+// start's own reply, and the polls after it, are the current truth.
+let compileEpoch = 0;
 
 /** Take in a run status; when a run just ended, re-read pages and backlog.
  * Polling goes on while the last good status said running, so a failed or
@@ -138,19 +142,29 @@ function compileRunRead(s) {
 }
 
 async function loadCompileRun() {
+  const epoch = compileEpoch;
   let reply;
   try { reply = await api("/wiki/compile/auto"); }
   catch (e) { reply = { error: "Could not read the compile run: " + e.message }; }
+  if (epoch !== compileEpoch) return; // a start came after this read began
   compileRunRead(reply);
   render();
 }
 
+/** Start one run. A lost reply is reconciled with a status read, never by
+ * starting again: the run may well have started. */
 async function startCompile() {
+  compileEpoch++;
   S.wiki.runError = null;
-  try {
-    const s = await api("/wiki/compile/auto", { method: "POST", body: { max_batches: COMPILE_BATCHES } });
-    compileRunRead(s.status || s); // a 409 carries the run already going
-  } catch (e) { compileRunRead({ error: "Could not start the compile: " + e.message }); }
+  let reply;
+  try { reply = await api("/wiki/compile/auto", { method: "POST", body: { max_batches: COMPILE_BATCHES } }); }
+  catch (e) {
+    S.wiki.runError = "No answer to the start (" + e.message + "); checking whether it is running.";
+    render();
+    loadCompileRun();
+    return;
+  }
+  compileRunRead(reply.status || reply); // a 409 carries the run already going
   render();
 }
 
