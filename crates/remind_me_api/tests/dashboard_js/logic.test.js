@@ -122,3 +122,73 @@ test("truncate and plural", () => {
   assert.equal(L.plural(1, "memory", "memories"), "1 memory");
   assert.equal(L.plural(2, "page"), "2 pages");
 });
+
+// --- The reading ladder (#1688) ----------------------------------------------
+
+const dialog = { capture_id: "cap1", title: "SQLite store", summary: { id: "mem_s" },
+  parts: [{ content: "Nano: which one?" }, { content: "Claude: SQLite." }] };
+const summaryMem = { id: "mem_s", content: "Chose SQLite over the engine.", capture_id: "cap1", metadata: { type: "summary", title: "SQLite store" } };
+const fill = rungs => rungs.map(r => (r.text || r.verbatim || (r.list && r.list.length) ? "y" : "-")).join("");
+
+test("memoryKind and captureOf tell the rungs apart", () => {
+  assert.equal(L.memoryKind(summaryMem), "summary");
+  assert.equal(L.memoryKind({ capture_id: "c", metadata: { type: "dialog" } }), "dialog");
+  assert.equal(L.memoryKind({ source_capture_id: "c" }), "fact");
+  assert.equal(L.memoryKind({ metadata: { source_capture_id: "c" } }), "fact");
+  assert.equal(L.memoryKind({ metadata: { source_artifact: { store: "s", id: "a" } }, capture_id: "c" }), "artifact");
+  assert.equal(L.memoryKind({ content: "x" }), "memory");
+  assert.equal(L.captureOf({ source_capture_id: "c" }), "c");
+  assert.equal(L.captureOf({ metadata: { source_artifact: { store: "s" } }, capture_id: "c" }), "");
+});
+
+test("a capture's summary fills all four rungs", () => {
+  const rungs = L.memoryLadder(summaryMem, { dialog });
+  assert.deepEqual(rungs.map(r => r.label), ["Title", "Summary", "Facts", "Original"]);
+  assert.equal(rungs[0].text, "SQLite store");
+  assert.equal(rungs[1].text, "Chose SQLite over the engine.");
+  assert.equal(rungs[3].verbatim, "Nano: which one?\n\nClaude: SQLite.");
+  // Facts drawn from a capture have no listing route yet (#764's approved set).
+  assert.match(rungs[2].missing, /cannot be listed/);
+  assert.equal(L.ladderStart(rungs), 1);
+});
+
+test("a fact reads its capture's summary and dialog", () => {
+  const fact = { id: "mem_f", content: "SQLite is the store backend.", source_capture_id: "cap1", metadata: {} };
+  const rungs = L.memoryLadder(fact, { dialog, summary: summaryMem });
+  assert.equal(fill(rungs), "yyyy");
+  assert.equal(rungs[0].text, "SQLite store");
+  assert.deepEqual(rungs[2].list, ["SQLite is the store backend."]);
+});
+
+test("a missing summary and no kept dialog are said plainly", () => {
+  const fact = { id: "mem_f", content: "A fact.", source_capture_id: "gone", metadata: {} };
+  const rungs = L.memoryLadder(fact, { dialog: null, summary: null });
+  assert.equal(fill(rungs), "y-y-");
+  assert.match(rungs[1].missing, /no summary/);
+  assert.match(rungs[3].missing, /no dialog is kept for capture gone/);
+  assert.equal(L.ladderStart(rungs), 2);
+});
+
+test("a clipped artifact has no reachable original", () => {
+  const link = { store: "artifacts", id: "art_9", hash: "h" };
+  const summary = L.memoryLadder({ id: "m", content: "Page: about MBSE.", metadata: { source_artifact: link, distill: { role: "summary" } } });
+  assert.equal(fill(summary), "yy--");
+  assert.match(summary[3].missing, /kept in artifacts as art_9/);
+  const fact = L.memoryLadder({ id: "m2", content: "SysML v2 is textual.", metadata: { source_artifact: link, distill: { role: "fact" } } });
+  assert.equal(fill(fact), "y-y-");
+});
+
+test("a memory written directly is its own fact", () => {
+  const rungs = L.memoryLadder({ id: "m", content: "Line one\nline two", metadata: {} });
+  assert.equal(rungs[0].text, "Line one");
+  assert.deepEqual(rungs[2].list, ["Line one\nline two"]);
+  assert.match(rungs[3].missing, /not captured/);
+});
+
+test("the StretchText file stands alone", () => {
+  // Loads without a DOM and declares nothing but its own export.
+  const mod = require("../../src/dashboard/stretchtext.js");
+  assert.deepEqual(Object.keys(mod), ["stretchText"]);
+  assert.throws(() => mod.stretchText([{ label: "x" }]), /needs a document/);
+  assert.throws(() => mod.stretchText([]), /at least one rung/);
+});

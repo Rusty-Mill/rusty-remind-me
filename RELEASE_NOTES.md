@@ -2,6 +2,22 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — StretchText: read a memory from its title down to the original (Mill Board #1688, #764, D220, D221)
+
+### Added
+- `stretchtext.js`: one standalone component for text that unfolds in place, rung by rung. It reads no page global, needs no other file, adds the one global `stretchText`, and injects its own styles using the host's tokens, so Mill Board can take the file as is. Inputs are documented at the top of the file: rungs of `{label, text | list | verbatim | node, missing}` and `{level, label, onLevel, key}`. Each open rung has a "Fold up to …" button (`aria-expanded`); "Unfold to …" controls the next rung; the rung picker takes ArrowLeft, ArrowRight, Home and End; folded rungs are `inert`; `prefers-reduced-motion` turns the animation off. A rung with nothing says why in words ("Not here: …"), and its picker button reads "(none)".
+- A **Read** button on every memory card opens the memory as StretchText: Title, Summary, Facts, Original. The ladder (`memoryLadder` in `logic.js`) is built from what the API already serves: the memory, its capture's dialog (`GET /api/dialogs/{capture}`) and that dialog's summary (`GET /api/memories/{id}`). It works for a capture's summary or dialog, a decomposed fact, a memory distilled from a clipped page (`metadata.source_artifact`) and a memory written directly.
+
+### Not in this change
+- No route, query parameter or schema changed. Two rungs are therefore missing on purpose and say so: the facts drawn from a capture or a page (nothing lists memories by `source_capture_id` or `source_artifact`), and a clipped page's original (no route reads the artifact store). Each needs an API addition that #764's approved set does not include.
+- The reader is a modal for now. The Item screen (#1691) and Search (#1689) will embed the same component once the shell (#1686) lands.
+
+### Tests
+- `logic.test.js`: 7 new Node tests for the ladder (24 in all), including a missing summary, no kept dialog, a clipped page, and that `stretchtext.js` loads without a DOM and exports only `stretchText`.
+- `stretchtext.playwright.js` (new, run by hand, no server needed): the component on a bare page holding only its own file. Four rungs, the missing rung, click down to Original and back by each rung's own control, keyboard, inert folds, reduced motion, nothing above moves, 390 px, clamping, and that the file adds no window property. Passed.
+- `smoke.playwright.js` now opens the reader on a seeded capture's summary, unfolds to Original, checks AA contrast there in light and dark, and folds back to Title. Passed against a seeded store.
+- `dashboard_test.rs`: `stretchtext.js` is served first.
+
 ## 2026-12-05 — The dashboard is plain JavaScript served from the binary: no CDN, works offline (Mill Board #1685, #764, D220, D221, ADR-0042)
 
 ### Changed
