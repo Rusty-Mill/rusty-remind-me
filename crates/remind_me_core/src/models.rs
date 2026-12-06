@@ -584,6 +584,9 @@ pub struct MemoryListInput {
     /// Narrow to a project, branch, session or writer (schema v32).
     #[serde(default, flatten)]
     pub scope: crate::context::ScopeFilter,
+    /// Only memories of this `memory_type`; blank is no filter.
+    #[serde(default)]
+    pub memory_type: Option<String>,
 }
 
 fn default_list_limit() -> usize {
@@ -601,6 +604,7 @@ impl Default for MemoryListInput {
             response_format: ResponseFormat::default(),
             include_sensitive: false,
             scope: crate::context::ScopeFilter::default(),
+            memory_type: None,
         }
     }
 }

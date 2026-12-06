@@ -180,6 +180,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     // Standalone (#1688): reads nothing from the page, so it can go first.
     ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
+    ("today_logic.js", include_str!("dashboard/today_logic.js")),
     ("search_logic.js", include_str!("dashboard/search_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
@@ -190,6 +191,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("wiki.js", include_str!("dashboard/wiki.js")),
     ("admin.js", include_str!("dashboard/admin.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
+    ("today.js", include_str!("dashboard/today.js")),
     ("decisions.js", include_str!("dashboard/decisions.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
@@ -317,7 +319,7 @@ pub fn api_vitality(
 /// `queries::list_memories`, reused verbatim — so this route's `limit` cap is
 /// this crate's existing [`LIST_LIMIT_MAX`] (100), not the reference's 200:
 /// one core function, one bound, across MCP and HTTP. Filters: `category`,
-/// `source`, `tags`, `project` and `include_sensitive`.
+/// `source`, `tags`, `project`, `memory_type` and `include_sensitive`.
 pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let limit = match int_query(req, "limit", 20) {
         Ok(v) => v,
@@ -337,6 +339,9 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         category: req.query_str("category").map(str::to_string),
         source: req.query_str("source").map(str::to_string),
         tags: req.query_list("tags"),
+        // `?memory_type=` (#764 API decision, 2026-12-04): Today's open
+        // action items and decisions. Blank is no filter.
+        memory_type: req.query_str("memory_type").map(str::to_string),
         // The dashboard is the same single user, but "don't surface by
         // default" means the same thing here as it does over MCP: opt in
         // explicitly with ?include_sensitive=1 or it stays hidden.

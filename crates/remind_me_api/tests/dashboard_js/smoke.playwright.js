@@ -8,6 +8,8 @@
 // and the maintainer brief opens from Admin's Advanced disclosure.
 // Decisions (#1692): a review saves from the screen and moves the decision
 // out of its group.
+// Today (#1687): the landing screen's strip counts match the API, its
+// tickets open their memory, and an overdue reminder's Done clears it.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -305,6 +307,59 @@ async function eachScreen(page, visit) {
     await page.locator("table.dec-items, main .empty").first().waitFor();
     assert.equal(new URL(page.url()).hash, "#decisions-actions");
     if (errors.length) failures.push(`decisions page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 2c. Today is the landing screen, and its numbers are the API's.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(BASE + "/", { waitUntil: "networkidle" });
+    await page.locator(".today-h").waitFor();
+    assert.match(await page.locator("nav[aria-label=Views] [aria-current=page]").innerText(), /^Today/, "Today is the landing view");
+    const get = path => page.evaluate(async p => (await fetch("/api" + p, { headers: { Authorization: "Bearer " + localStorage.getItem("remind_me_api_key") } })).json(), path);
+    const cell = label => page.locator(".strip .cell", { hasText: label }).locator("b").evaluate(b => b.firstChild.textContent);
+    const actions = (await get("/memories?memory_type=action_item&limit=100")).memories
+      .filter(m => !m.outcome && !["done", "dropped"].includes(m.metadata && m.metadata.status)).length;
+    assert.equal(await cell("Open actions"), String(actions), "open actions match the API");
+    const reviews = (await get("/digest?since_days=1")).reviews_due.length;
+    const overdue = (await get("/reminders?when=overdue&limit=100")).memories;
+    assert.equal(await cell("Waiting on you"), String(reviews + overdue.length), "waiting on you matches the API");
+    assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length);
+    const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    const recent = (await get("/memories?limit=100")).memories.filter(m => Date.parse(m.created_at) >= midnight.getTime()).length;
+    assert.equal(await cell("Captured today"), String(recent), "captured today matches the API");
+    assert.match(await page.locator(".health").innerText(), /^Server (healthy|needs attention)/);
+    // An overdue reminder's Done clears it.
+    if (overdue.length) {
+      await page.locator(".wait-i", { hasText: "Overdue reminder" }).first().getByRole("button", { name: /Mark reminder done/ }).click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      assert.equal((await get("/reminders?when=overdue&limit=100")).memories.length, overdue.length - 1, "Done clears the reminder");
+      assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length - 1, "the panel drops it");
+    } else {
+      failures.push("today: seed an overdue reminder to exercise Done");
+    }
+    // Adding a memory from Today shows it in the feed without leaving the screen.
+    await page.locator("header.top").getByRole("button", { name: "Add" }).click();
+    const form = page.getByRole("dialog", { name: "Add memory" });
+    const added = "Smoke: added from Today " + Date.now();
+    await form.getByRole("textbox").first().fill(added);
+    await form.getByRole("button", { name: /^(Add|Save)/ }).last().click();
+    await form.waitFor({ state: "detached", timeout: 3000 });
+    await page.locator("a.ticket", { hasText: added }).waitFor({ timeout: 3000 });
+    assert.equal(await cell("Captured today"), String(recent + 1), "the count follows the add");
+    // A ticket opens its memory, by keyboard.
+    const first = page.locator("a.ticket").first();
+    const href = await first.getAttribute("href");
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await page.locator("main .mem").waitFor();
+    assert.equal(new URL(page.url()).hash, href);
+    if (errors.length) failures.push(`today page errors: ${errors.join("; ")}`);
     await ctx.close();
   }
 

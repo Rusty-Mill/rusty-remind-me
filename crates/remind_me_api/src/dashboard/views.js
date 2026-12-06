@@ -249,12 +249,6 @@ function comingView(title, card, text, now) {
 }
 
 /** Today until its slice (#1687) lands: what is due, from the reminders screen. */
-function todayView() {
-  return h("div", null,
-    note("info", "The full Today view, a daily feed and what waits on you, is coming (card #1687). Until then it shows your reminders."),
-    h("div", { style: "margin-top:14px" }, remindersView()));
-}
-
 /** `#item-<id>`: one memory. The StretchText ladder replaces this (#1691). */
 function itemView() {
   const it = S.item;

@@ -48,6 +48,8 @@ function loadVersion() {
 async function loadMemories() {
   S.mem.loading = true; render();
   if (S.view === "item" && S.arg) loadItem(S.arg);
+  // Every add, edit, delete, reminder and chip change comes through here.
+  if (S.view === "today") loadToday();
   loadSearch();
   await loadMemoryPanels();
   S.mem.loading = false; render();
