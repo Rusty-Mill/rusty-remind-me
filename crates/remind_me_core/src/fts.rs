@@ -32,6 +32,30 @@ pub fn query_phrases(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether any of `phrases` occurs in one of `fields` as whole words in a
+/// row: what an FTS5 column filter on those fields matches. Words are
+/// split, case folded and stripped of diacritics by FTS5's own `unicode61`
+/// tokenizer, as both backends index them, so `rusty_mux` is the phrase
+/// `rusty mux` and `cafe` finds `café`. Primary search uses it to keep a
+/// dialog `memories` found by its tags or category, not by its text (D239).
+pub fn phrase_in_fields(phrases: &[String], fields: &[&str]) -> bool {
+    let fields: Vec<Vec<String>> = fields.iter().map(|f| words(f)).collect();
+    phrases.iter().map(|p| words(p)).any(|phrase| {
+        !phrase.is_empty()
+            && fields
+                .iter()
+                .any(|field| field.windows(phrase.len()).any(|w| w == phrase.as_slice()))
+    })
+}
+
+/// The words of `text` as FTS5's `unicode61` tokenizer reads them.
+fn words(text: &str) -> Vec<String> {
+    rusty_multimodal_db_engine::fulltext::tokenize(text)
+        .into_iter()
+        .map(|token| token.text)
+        .collect()
+}
+
 /// `phrases` as an FTS5 `MATCH` expression matching any of them. Empty for
 /// no phrases, which callers must treat as "no results".
 pub fn match_expression(phrases: &[String]) -> String {
@@ -100,6 +124,26 @@ pub fn extract_entity_token(query: &str) -> (Option<String>, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::phrase_in_fields;
+
+    fn phrases(q: &str) -> Vec<String> {
+        super::query_phrases(q)
+    }
+
+    #[test]
+    fn a_phrase_matches_whole_words_in_one_field() {
+        let tags = r#"["rusty_mux","Ledger"]"#;
+        assert!(phrase_in_fields(&phrases("ledger"), &["dialog", tags]));
+        assert!(phrase_in_fields(&phrases("rusty_mux"), &["dialog", tags]));
+        assert!(phrase_in_fields(&phrases("zzz dialog"), &["dialog", tags]));
+        assert!(!phrase_in_fields(&phrases("ledg"), &["dialog", tags]));
+        assert!(!phrase_in_fields(&phrases("mux_rusty"), &["dialog", tags]));
+        assert!(!phrase_in_fields(&[], &["dialog", tags]));
+        assert!(!phrase_in_fields(&phrases("ledger"), &[]));
+        assert!(phrase_in_fields(&phrases("cafe"), &[r#"["Café"]"#]));
+        assert!(phrase_in_fields(&phrases("CAFÉ"), &[r#"["cafe"]"#]));
+    }
+
     use super::*;
 
     #[test]
