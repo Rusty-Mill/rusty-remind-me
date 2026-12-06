@@ -218,3 +218,47 @@ details.adv[open] summary{margin-bottom:8px}
   main{padding:14px 12px 32px}
   .quick{margin-left:0}
 }
+
+/* Decisions (#1692): a strip of group counts, a magenta box for what waits on
+   Nano (due and contradicted), tickets with a group swatch, action items as a
+   table. Every state also reads as words: the strip says "waits on you" and
+   each ticket names its review state. */
+.dec-mag{color:var(--mag)}
+.dec-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.dec-cell{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;text-align:left;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--cyan-fill);padding:10px 12px;min-height:64px}
+.dec-cell.wait{border-left-color:var(--mag)}
+.dec-cell span{display:flex;flex-direction:column;font-size:13px;font-weight:600;color:var(--mute)}
+.dec-cell small{font-weight:600;font-size:12px;color:var(--mag)}
+.dec-cell b{font:700 30px/1 var(--num);color:var(--ink)}
+.dec-cell.wait b{color:var(--mag)}
+.dec-cell[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.dec-waits{background:var(--mag-wash);border:1px solid var(--mag);border-radius:8px;padding:12px 14px;margin-bottom:16px}
+.dec-waits>h3{font-size:15px;color:var(--mag);margin-bottom:8px}
+.dec-group{margin-bottom:16px}
+.dec-group h4{display:inline;margin:0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.05em}
+.dec-group>h4{display:block;margin-bottom:8px}
+.dec-group summary{cursor:pointer;margin-bottom:8px;min-height:32px;display:flex;align-items:center}
+.dec-t{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--cyan-fill);border-radius:6px;padding:10px 14px}
+.dec-t[data-g=due],.dec-t[data-g=contradicted]{border-left-color:var(--mag)}
+.dec-t[data-g=resolved]{border-left-color:var(--line2)}
+.dec-ref{font:700 16px/1 var(--num);letter-spacing:.02em;color:var(--ink)}
+.dec-s{margin:6px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.dec-why{margin:0 0 4px;color:var(--mute);overflow-wrap:anywhere}
+.dec-why b{color:var(--ink)}
+.dec-chain{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:13px;margin-top:4px}
+.dec-chain .lbl{margin:0}
+.dec-chain a{overflow-wrap:anywhere}
+.chip.wait{background:var(--mag-wash);color:var(--mag)}
+.chip.plain{background:var(--sunk);color:var(--ink)}
+.dec-acts{margin-top:8px}
+.dec-acts button{min-height:32px}
+button.dec-wait-btn{border-color:var(--mag);color:var(--mag);font-weight:600}
+.dec-panel{display:flex;flex-direction:column;gap:10px;margin-top:8px;padding:10px;background:var(--sunk);border-radius:6px}
+.dec-panel .seg{flex-wrap:wrap;align-self:flex-start;max-width:100%}
+.table-wrap{overflow-x:auto}
+.dec-items{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:6px}
+.dec-items th,.dec-items td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.dec-items th{font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+.dec-items td:first-child{overflow-wrap:anywhere;min-width:180px}
+.dec-items tr.done td{color:var(--mute)}
+@media (max-width:760px){.dec-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
