@@ -2,6 +2,24 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-05 — The dashboard shell: a rail of views, project chips, a command palette and hash routes (Mill Board #1686, #764, D220, D223)
+
+### Changed
+- The top bar is direction A's rail: Today, Search, Explore, Timeline, Decisions, Wiki, Sources, then a quiet Admin, plus one search box. Each view has a URL: `#today`, `#search`, `#wiki-<slug>`, `#explore-<entity>`, `#sources-<capture id>`, `#item-<memory id>`, `#admin-<page>`. Back and forward work, and a link can be shared.
+- Views whose slices have not shipped show the old screen: Today shows Reminders, Search shows Browse, Explore shows Entities, Sources shows Dialogs, and Admin collects Stats, Projects, Saved searches and the API key. Timeline and Decisions show a short "coming" note naming their cards.
+- The search box in the rail is the memory query, from any view; `/` focuses it. Browse no longer has its own box.
+- Ctrl+K (⌘K on a Mac) opens a command palette instead of focusing search. It jumps to a view, an Admin page, a project, a wiki page or a memory by id, or searches memories for what was typed. Each view also answers to spoken names, such as "home", "dialogs" or "settings". It works from the keyboard alone.
+- A memory's id is a link to `#item-<id>`.
+
+### Added
+- Project chips under the rail: All projects, then each active project from `GET /api/projects`. The choice is shared by every screen and kept in the browser. The memory list honours it. Search and the other screens say that they show every project.
+- `GET /api/memories?project=` (D223, approved by Nano 2026-12-04): case-insensitive, and blank means no filter, as in `ScopeFilter`. It is additive: without it, the route behaves as before. No MCP tool or schema change.
+
+### Tests
+- `memories_test.rs`: the project filter, its case-insensitivity, and that blank is no filter.
+- `logic.test.js`: 9 new Node tests for routes, active projects, the project query and palette matching (26 in all).
+- `smoke.playwright.js` now visits every rail view and Admin page in light and dark mode. It drives the palette by keyboard to a view and to a memory id, opens a wiki page by URL, and checks that a chip narrows the list and survives a reload. It also checks 390 px on every screen. It passed on this branch.
+
 ## 2026-12-05 — The dashboard is plain JavaScript served from the binary: no CDN, works offline (Mill Board #1685, #764, D220, D221, ADR-0042)
 
 ### Changed

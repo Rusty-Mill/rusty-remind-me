@@ -10,6 +10,7 @@
 //! functions rather than inline here.
 
 use crate::http::{Body, Request};
+use remind_me_core::context::ScopeFilter;
 use remind_me_core::db::queries;
 use remind_me_core::db::{Store, StoreError};
 use remind_me_core::entity::{entity_profile, list_entities, traverse_from_name};
@@ -181,6 +182,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
+    ("palette.js", include_str!("dashboard/palette.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
 
@@ -306,7 +308,8 @@ pub fn api_vitality(
 
 /// `queries::list_memories`, reused verbatim — so this route's `limit` cap is
 /// this crate's existing [`LIST_LIMIT_MAX`] (100), not the reference's 200:
-/// one core function, one bound, across MCP and HTTP.
+/// one core function, one bound, across MCP and HTTP. Filters: `category`,
+/// `source`, `tags`, `project` and `include_sensitive`.
 pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let limit = match int_query(req, "limit", 20) {
         Ok(v) => v,
@@ -317,7 +320,12 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         Err(e) => return e,
     };
     let input = MemoryListInput {
-        scope: Default::default(),
+        // `?project=` (D223): the dashboard's project chip. Case-insensitive,
+        // blank is no filter, as ScopeFilter matches it everywhere else.
+        scope: ScopeFilter {
+            project: req.query_str("project").map(str::to_string),
+            ..Default::default()
+        },
         category: req.query_str("category").map(str::to_string),
         source: req.query_str("source").map(str::to_string),
         tags: req.query_list("tags"),
