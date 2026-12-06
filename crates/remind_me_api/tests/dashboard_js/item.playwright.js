@@ -103,8 +103,19 @@ async function call(method, path, body) {
     await call("POST", "/memories/bulk/reclassify", { classifications: [{ memory_id: plain.id, memory_type: "decision" }] });
 
     // Every action is a button the keyboard reaches.
-    for (const name of ["Edit", "Remind me", "Delete", "Copy helpful call", "Copy revert call"]) {
+    for (const name of ["Edit", "Remind me", "Delete", "Helpful", "Unhelpful", "Restore this version"]) {
       assert.ok(await page.getByRole("button", { name }).first().isVisible(), name);
+    }
+    // Rate it and restore a version (D238). Last pass only: a restore adds a
+    // revision, and the first pass counts exactly one.
+    if (theme === "dark") {
+      await page.getByRole("button", { name: "Helpful", exact: true }).click();
+      await page.locator(".item-acts .note.ok", { hasText: "Marked helpful" }).waitFor();
+      await page.getByRole("button", { name: "Restore this version" }).first().click();
+      await page.locator(".item-acts .note.ok", { hasText: "Restored" }).waitFor();
+      await page.locator(".revs li").nth(1).waitFor();
+      assert.match((await call("GET", "/memories/" + plain.id)).content, /SQLite becomes the store backend/);
+      assert.match(await page.locator(".item .st").innerText(), /SQLite becomes the store backend/);
     }
     await page.getByRole("button", { name: "Delete" }).click();
     await page.getByRole("dialog", { name: "Delete memory" }).waitFor();

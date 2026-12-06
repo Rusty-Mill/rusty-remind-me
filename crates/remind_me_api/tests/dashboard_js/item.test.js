@@ -85,8 +85,17 @@ test("itemRows: without a trail yet, and an unknown writer", () => {
   assert.deepEqual(texts(row(rows, "Sensitive")), ["Yes, hidden until revealed"]);
 });
 
-test("mcpCall: the tool and its JSON arguments on one line", () => {
-  assert.equal(I.mcpCall("remind_me_revert", { memory_id: "m", revision_id: 3 }), 'remind_me_revert {"memory_id":"m","revision_id":3}');
+test("revertMessage: reverted, no change, a refusal and nonsense", () => {
+  assert.ok(I.revertMessage({ status: "reverted", revision_id: 3 }, 3).ok);
+  assert.match(I.revertMessage({ status: "no_change" }, 3).ok, /Nothing changed/);
+  assert.equal(I.revertMessage({ error: "Memory m has no revision 3" }, 3).err, "Memory m has no revision 3");
+  assert.ok(I.revertMessage({ status: "weird" }, 3).err);
+  assert.ok(I.revertMessage(null, 3).err);
+});
+
+test("feedbackMessage: the signal and the new vitality, or the refusal", () => {
+  assert.equal(I.feedbackMessage({ signal: "helpful", vitality: 1.234 }).ok, "Marked helpful. Vitality is now 1.23.");
+  assert.equal(I.feedbackMessage({ error: "Not found" }).err, "Not found");
 });
 
 test("MEMORY_TYPES matches the reclassify route's kinds", () => {

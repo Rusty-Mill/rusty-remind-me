@@ -113,6 +113,21 @@ async function loadItem(id) {
   render();
 }
 
+/** Restore revision `revisionId` (`POST /api/memories/{id}/revert`).
+ * Returns the server's answer; a change reloads the memory and its history. */
+async function revertMemory(id, revisionId) {
+  const o = await api("/memories/" + encodeURIComponent(id) + "/revert", { method: "POST", body: { revision_id: revisionId } });
+  if (o.status === "reverted") await loadMemories();
+  return o;
+}
+
+/** Mark a memory helpful or unhelpful (`POST /api/memories/{id}/feedback`). */
+async function rateMemory(id, signal) {
+  const o = await api("/memories/" + encodeURIComponent(id) + "/feedback", { method: "POST", body: { signal } });
+  if (!o.error) await loadMemories();
+  return o;
+}
+
 /** Set one memory's type (`POST /api/memories/bulk/reclassify`). Returns a
  * refusal in words, or "". */
 async function reclassifyMemory(id, memoryType) {

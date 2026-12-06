@@ -1,6 +1,9 @@
-//! Coverage for `GET /api/memories/{memory_id}/history` (Mill Board #1691,
-//! approved read-only on #764, D235): a memory's revisions, newest first,
-//! with its topics, entities and references.
+//! Coverage for the Item screen's routes (Mill Board #1691):
+//! `GET /api/memories/{memory_id}/history` (approved read-only on #764,
+//! D235), a memory's revisions, newest first, with its topics, entities and
+//! references; and `POST .../revert` and `POST .../feedback` (approved by
+//! Nano 2026-12-06), thin wrappers over `history::revert` and
+//! `vitality::record_feedback`.
 
 mod common;
 use common::{authed_get, authed_json, KEY};
@@ -179,5 +182,143 @@ fn the_route_needs_the_key() {
         common::get(&server, "/api/memories/mem_f/history").status,
         401
     );
+    done(root);
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/memories/{memory_id}/revert and /feedback
+// ---------------------------------------------------------------------------
+
+fn revisions(server: &ApiServer, id: &str) -> Vec<serde_json::Value> {
+    authed_get(server, &format!("/api/memories/{id}/history")).json()["revisions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn post(server: &ApiServer, path: &str, body: serde_json::Value) -> common::Response {
+    authed_json(server, "POST", path, &body.to_string())
+}
+
+#[test]
+fn a_revert_restores_the_version_and_can_itself_be_reverted() {
+    let (server, root) = seeded("revert-ok", |store| {
+        memory(store, "mem_r", "first");
+    });
+    edit(&server, "mem_r", "second");
+    let first = revisions(&server, "mem_r")[0]["id"].as_i64().unwrap();
+    let response = post(
+        &server,
+        "/api/memories/mem_r/revert",
+        json!({ "revision_id": first, "reason": "typo" }),
+    );
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(response.json()["status"], "reverted");
+    let now = authed_get(&server, "/api/memories/mem_r").json();
+    assert_eq!(now["content"], "first");
+    let after = revisions(&server, "mem_r");
+    assert_eq!(after[0]["content"], "second", "the state before the revert");
+    assert_eq!(after[0]["revision_reason"], "typo");
+
+    let again = post(
+        &server,
+        "/api/memories/mem_r/revert",
+        json!({ "revision_id": first }),
+    );
+    assert_eq!(again.status, 200);
+    assert_eq!(again.json()["status"], "no_change");
+    done(root);
+}
+
+#[test]
+fn a_revert_to_a_missing_memory_or_revision_is_not_found() {
+    let (server, root) = seeded("revert-missing", |store| {
+        memory(store, "mem_s", "one");
+        memory(store, "mem_t", "two");
+    });
+    edit(&server, "mem_t", "two, edited");
+    let others = revisions(&server, "mem_t")[0]["id"].as_i64().unwrap();
+    let body = json!({ "revision_id": others });
+    assert_eq!(
+        post(&server, "/api/memories/mem_s/revert", body.clone()).status,
+        404,
+        "another memory's revision"
+    );
+    assert_eq!(
+        post(&server, "/api/memories/mem_nope/revert", body).status,
+        404
+    );
+    done(root);
+}
+
+#[test]
+fn a_revert_body_must_name_a_revision_and_nothing_else() {
+    let (server, root) = seeded("revert-body", |store| {
+        memory(store, "mem_u", "x");
+    });
+    for bad in [
+        json!({}),
+        json!({ "revision_id": "one" }),
+        json!({ "revision_id": 1, "force": true }),
+    ] {
+        assert_eq!(post(&server, "/api/memories/mem_u/revert", bad).status, 400);
+    }
+    done(root);
+}
+
+#[test]
+fn feedback_moves_vitality_and_is_refused_for_a_bad_signal_or_memory() {
+    let (server, root) = seeded("feedback", |store| {
+        memory(store, "mem_v", "useful thing");
+    });
+    let before = authed_get(&server, "/api/memories/mem_v").json()["vitality"]
+        .as_f64()
+        .unwrap();
+    let up = post(
+        &server,
+        "/api/memories/mem_v/feedback",
+        json!({ "signal": "helpful" }),
+    );
+    assert_eq!(up.status, 200, "{}", up.body);
+    assert_eq!(up.json()["signal"], "helpful");
+    assert!(up.json()["vitality"].as_f64().unwrap() > before);
+    let down = post(
+        &server,
+        "/api/memories/mem_v/feedback",
+        json!({ "signal": "unhelpful" }),
+    );
+    assert_eq!(down.status, 200);
+    assert!(down.json()["vitality"].as_f64().unwrap() < up.json()["vitality"].as_f64().unwrap());
+
+    assert_eq!(
+        post(
+            &server,
+            "/api/memories/mem_v/feedback",
+            json!({ "signal": "meh" })
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(
+            &server,
+            "/api/memories/mem_nope/feedback",
+            json!({ "signal": "helpful" })
+        )
+        .status,
+        404
+    );
+    done(root);
+}
+
+#[test]
+fn the_write_routes_need_the_key() {
+    let (server, root) = seeded("writes-auth", |store| {
+        memory(store, "mem_w", "x");
+    });
+    for path in ["/api/memories/mem_w/revert", "/api/memories/mem_w/feedback"] {
+        let response = common::unauthed_json(&server, "POST", path, r#"{"signal":"helpful"}"#);
+        assert_eq!(response.status, 401, "{path}");
+    }
     done(root);
 }

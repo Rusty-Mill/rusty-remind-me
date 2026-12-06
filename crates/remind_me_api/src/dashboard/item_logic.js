@@ -121,12 +121,22 @@ function itemRows(m, trail, now = Date.now()) {
   return rows;
 }
 
-/** An MCP call an agent can run, as one line to copy: the routes for revert
- * and feedback are not approved yet (D235), so the screen offers these. */
-function mcpCall(tool, args) {
-  return tool + " " + JSON.stringify(args);
+/** What a revert answered (`POST /api/memories/{id}/revert`), in words:
+ * { ok } or { err }. */
+function revertMessage(o, revisionId) {
+  if (!o || o.error) return { err: (o && o.error) || "No answer from the server" };
+  if (o.status === "reverted") return { ok: "Restored the version from before that edit. The replaced text is now the newest version in History." };
+  if (o.status === "no_change") return { ok: "Nothing changed: the memory already holds that version." };
+  return { err: "Unexpected answer to restoring version " + revisionId };
+}
+
+/** What feedback answered (`POST /api/memories/{id}/feedback`), in words. */
+function feedbackMessage(o) {
+  if (!o || o.error) return { err: (o && o.error) || "No answer from the server" };
+  const v = score(o.vitality);
+  return { ok: "Marked " + o.signal + (v ? ". Vitality is now " + v + "." : ".") };
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { MEMORY_TYPES, revisionChanges, referenceHref, referenceText, score, validity, itemRows, mcpCall };
+  module.exports = { MEMORY_TYPES, revisionChanges, referenceHref, referenceText, score, validity, itemRows, revertMessage, feedbackMessage };
 }

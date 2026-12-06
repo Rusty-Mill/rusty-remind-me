@@ -6,8 +6,8 @@
 // ladder and in every revision, stays hidden until the reader reveals it.
 //
 // Reads `S.item` (filled by loadItem in stores.js) and item_logic.js. Revert
-// and helpful/unhelpful feedback have no dashboard route yet (D235): the
-// screen offers the MCP call to copy instead.
+// and feedback go through their own routes (D238), which call the same core
+// paths as remind_me_revert and remind_me_feedback.
 "use strict";
 
 /** `#item-<id>`: one memory. */
@@ -78,22 +78,19 @@ function itemActions(it) {
       h("button", { class: "del", type: "button", onclick: () => openModal({ kind: "deleteMemory", id: m.id }) }, icon("trash"), "Delete")),
     it.done && (it.done.err ? note("err", it.done.err) : note("ok", it.done.ok)),
     m.remind_at && h("div", { class: "meta" }, (isPast(m.remind_at) ? "Due " : "Reminder ") + formatWhen(m.remind_at)),
-    h("div", { class: "row agent" },
-      h("span", { class: "meta" }, "Rate it from an agent (no dashboard route yet):"),
-      copyButton("Copy helpful call", mcpCall("remind_me_feedback", { memory_id: m.id, signal: "helpful" })),
-      copyButton("Copy unhelpful call", mcpCall("remind_me_feedback", { memory_id: m.id, signal: "unhelpful" }))));
+    h("div", { class: "row rate", role: "group", "aria-label": "Rate this memory" },
+      h("span", { class: "meta" }, "Was it useful?"),
+      ["helpful", "unhelpful"].map(signal => h("button", { class: "quiet", type: "button", disabled: it.busy,
+        onclick: () => act(it, () => rateMemory(m.id, signal), feedbackMessage) }, signal === "helpful" ? "Helpful" : "Unhelpful"))));
 }
 
-/** A button that copies `text` and says so in its own label. */
-function copyButton(label, text) {
-  const copy = async e => {
-    const btn = e.currentTarget;
-    let said = "Copied";
-    try { await navigator.clipboard.writeText(text); } catch (_) { said = "Copy failed: select it from the title"; }
-    btn.lastChild.textContent = said;
-    setTimeout(() => { btn.lastChild.textContent = label; }, 1500);
-  };
-  return h("button", { class: "quiet", type: "button", title: text, onclick: copy }, icon("copy"), h("span", null, label));
+/** Run one write from the screen: busy while it runs, then its answer in words. */
+async function act(it, call, words) {
+  it.done = null; it.busy = true; render();
+  let outcome;
+  try { outcome = await call(); } catch (e) { outcome = { error: "Request failed: " + e.message }; }
+  it.busy = false; it.done = words(outcome);
+  render();
 }
 
 // --- History ------------------------------------------------------------------
@@ -120,13 +117,14 @@ function itemHistory(it) {
           h("div", { class: "row between" },
             h("span", null, h("b", null, "Before the edit of " + formatWhen(r.edited_at)),
               h("span", { class: "meta" }, " · changed " + (changed.length ? changed.join(", ") : "nothing tracked"))),
-            copyButton("Copy revert call", mcpCall("remind_me_revert", { memory_id: it.memory.id, revision_id: r.id }))),
+            h("button", { class: "quiet", type: "button", disabled: it.busy, title: "Restore this version; the current text is kept in History",
+              onclick: () => act(it, () => revertMemory(m.id, r.id), o => revertMessage(o, r.id)) }, "Restore this version")),
           r.revision_reason && h("div", { class: "meta" }, r.revision_reason),
           secret(r) ? h("div", { class: "meta" }, "Content hidden: " + (m.sensitive ? "reveal it above." : "this version was marked sensitive."))
             : h("details", null, h("summary", null, "This version"),
               h("pre", { class: "rev-body" }, r.content),
               h("div", { class: "meta" }, "category " + r.category + " · tags " + (tagList(r.tags).join(", ") || "none")))))),
-    trail && trail.revisions.length > 0 && h("p", { class: "meta" }, "Reverting has no dashboard route yet: copy a version's call for an agent."));
+    trail && trail.revisions.length > 0 && h("p", { class: "meta" }, "Restoring a version is itself an edit, so it can be undone from here too."));
 }
 
 /** A revision's tags, stored as a JSON array string. */

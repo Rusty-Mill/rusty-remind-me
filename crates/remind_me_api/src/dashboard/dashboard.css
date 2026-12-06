@@ -202,7 +202,7 @@ svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(
 .item-acts label.type{gap:6px;font-size:13px;color:var(--mute)}
 .item-acts select{width:auto;min-height:36px;color:var(--ink)}
 .item-acts button.del:hover:not(:disabled){color:var(--red);border-color:var(--red)}
-.item-acts .agent{gap:6px}
+.item-acts .rate{gap:6px}
 button.quiet{background:none;border-color:var(--line);color:var(--ink);font-size:13px;min-height:32px;padding:4px 8px}
 .item-hist h3{font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px}
 .revs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
