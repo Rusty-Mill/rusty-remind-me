@@ -188,6 +188,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("wiki.js", include_str!("dashboard/wiki.js")),
     ("admin.js", include_str!("dashboard/admin.js")),
     ("palette.js", include_str!("dashboard/palette.js")),
+    ("decisions.js", include_str!("dashboard/decisions.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
 
@@ -480,10 +481,15 @@ pub fn api_search(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
 // Dialogs (#1651): read-only browse and reader
 // ---------------------------------------------------------------------------
 
+/// Whether `?<name>=1|true|yes` opts in.
+fn query_flag(req: &Request, name: &str) -> bool {
+    req.query_str(name)
+        .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+}
+
 /// `?include_sensitive=1|true|yes` opts in, as on `GET /api/memories`.
 fn include_sensitive(req: &Request) -> bool {
-    req.query_str("include_sensitive")
-        .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+    query_flag(req, "include_sensitive")
 }
 
 /// `core::dialog_browse::list`: dialog rows latest first, a page at a time
@@ -532,6 +538,94 @@ pub fn api_dialog(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Param
         Ok(None) => err(404, "Not found"),
         Err(e) => internal_err(e),
     }
+}
+
+/// `core::decisions_view::view`, the dashboard's Decisions screen (#1692,
+/// approved read-only on #764): decisions grouped open, due, contradicted
+/// and resolved, with counts. Live decisions only unless
+/// `?include_resolved=1`; `?project=` narrows, case-insensitive. Sensitive
+/// and quarantined decisions are never listed.
+pub fn api_decisions(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let query = core::decisions_view::ViewQuery {
+        project: req
+            .query_str("project")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string),
+        include_resolved: query_flag(req, "include_resolved"),
+    };
+    match core::decisions_view::view(store, &query) {
+        Ok(view) => ok(view),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// Body of `POST /api/memories/{id}/resolve`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveBody {
+    outcome: String,
+    note: Option<String>,
+    superseded_by: Option<String>,
+}
+
+/// Body of `POST /api/memories/{id}/review`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewBody {
+    review: String,
+    note: Option<String>,
+}
+
+/// A resolve or review's result: the memory as it now stands with its
+/// version, 404 when no live memory has the id, 400 for what core refuses.
+fn written(result: Result<Option<remind_me_core::Memory>, StoreError>) -> (u16, Body) {
+    match result {
+        Ok(Some(memory)) => {
+            let version = remind_me_core::version::of_memory(&memory);
+            with_version(memory, version)
+        }
+        Ok(None) => err(404, "Not found"),
+        Err(StoreError::Invalid(why)) => err(400, why),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `core::resolve::resolve_memory`, as `remind_me_resolve` with `outcome`
+/// calls it: close a decision or action item (Nano, 2026-12-06, #1692).
+/// `superseded_by` only with outcome `superseded`.
+pub fn api_resolve(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let body: ResolveBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let id = &params["memory_id"];
+    let note = body.note.as_deref();
+    written(match body.superseded_by.as_deref() {
+        Some(by) => core::resolve::resolve_memory_superseded_by(store, id, &body.outcome, note, by),
+        None => core::resolve::resolve_memory(store, id, &body.outcome, note),
+    })
+}
+
+/// `core::review::record_review`, as `remind_me_resolve` with `review` calls
+/// it: whether a decision held up. `reverted` also resolves it as reverted
+/// (Nano, 2026-12-06, #1692).
+pub fn api_review(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    let body: ReviewBody = match parsed_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    written(core::review::record_review(
+        store,
+        &params["memory_id"],
+        &body.review,
+        body.note.as_deref(),
+    ))
 }
 
 pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params) -> (u16, Body) {
@@ -1813,6 +1907,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         methods: &["GET"],
+        pattern: "/api/decisions",
+        handler: api_decisions,
+    },
+    Route {
+        methods: &["GET"],
         pattern: "/api/saved-searches",
         handler: api_saved_searches,
     },
@@ -1850,6 +1949,16 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/memories/bulk/reclassify",
         handler: api_bulk_reclassify,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/resolve",
+        handler: api_resolve,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/memories/{memory_id}/review",
+        handler: api_review,
     },
     Route {
         methods: &["GET"],

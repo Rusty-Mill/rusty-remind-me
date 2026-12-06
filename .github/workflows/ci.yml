@@ -168,7 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: node --test
-        run: node --test crates/remind_me_api/tests/dashboard_js/logic.test.js
+        run: node --test crates/remind_me_api/tests/dashboard_js/logic.test.js crates/remind_me_api/tests/dashboard_js/decisions.test.js
 
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.

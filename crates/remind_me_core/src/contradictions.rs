@@ -237,12 +237,17 @@ fn overlap(a: &str, b: &str) -> f64 {
     jaccard(&token_set(&ta), &token_set(&tb))
 }
 
-/// How `other` conflicts with `saved`, if it does.
-fn conflict(saved: &Memory, other: &Memory, shared: &[String]) -> Option<(f64, ConflictReason)> {
+/// How `other` conflicts with `saved`, if it does. `shares_entity`: the two
+/// mention a common non-hub entity. Symmetric in `saved` and `other`.
+pub(crate) fn conflict(
+    saved: &Memory,
+    other: &Memory,
+    shares_entity: bool,
+) -> Option<(f64, ConflictReason)> {
     if conflicting_triples(saved, other) {
         return Some((1.0, ConflictReason::SameClaim));
     }
-    if shared.is_empty() || same_triple(saved, other) {
+    if !shares_entity || same_triple(saved, other) {
         return None;
     }
     let score = overlap(&saved.content, &other.content);
@@ -266,7 +271,7 @@ pub fn decision_conflicts(store: &Store<'_>, memory_id: &str) -> Result<Vec<Deci
         let Some(other) = memories.get_live(&id)? else {
             continue;
         };
-        if let Some((score, reason)) = conflict(&saved, &other, &shared) {
+        if let Some((score, reason)) = conflict(&saved, &other, !shared.is_empty()) {
             found.push((other.created_at.clone(), score, reason, shared, id));
         }
     }
