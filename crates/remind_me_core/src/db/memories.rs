@@ -1358,6 +1358,18 @@ pub mod conformance {
             .keyword_page_with(&phrases, &tagged, Some(&dialogs), 10, 0)
             .unwrap();
         assert_eq!(total, 0);
+        // A tag matches as the index folds it: `cafe` finds `Café`.
+        store
+            .insert(&NewMemory {
+                tags: vec!["Café".into()],
+                ..row("accent", "dialog", "", none.clone())
+            })
+            .unwrap();
+        let cafe = crate::fts::query_phrases("cafe");
+        let (total, ids) = store
+            .keyword_page_with(&cafe, &filter, Some(&[]), 10, 0)
+            .unwrap();
+        assert_eq!((total, ids[0].id.as_str()), (1, "accent"));
         // Without ids, every phrase match is `memories`' own.
         assert_eq!(store.keyword_page(&phrases, &filter, 10, 0).unwrap().0, 4);
     }
