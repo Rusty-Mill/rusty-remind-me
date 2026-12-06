@@ -16,7 +16,7 @@ const SCREENS = {
   search: { main: browseView, side: browseSide, byProject: true },
   explore: { main: entityView, side: entitySide },
   timeline: { main: () => comingView("Timeline", "#1690", "A day-by-day record of what was saved, with times hanging in the margin", [["Sources", "sources"], ["Search", "search"]]) },
-  decisions: { main: () => comingView("Decisions", "#1692", "Live decisions with their review dates and contradictions", [["Search", "search"]]) },
+  decisions: { main: decisionsView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
   sources: { main: dialogsView },
   admin: { main: adminView },

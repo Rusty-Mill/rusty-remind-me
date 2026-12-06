@@ -2,6 +2,21 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-06 — The Decisions screen: open, due for review, contradicted and resolved, with review and resolve in place (Mill Board #1692, #764, D223, D232, D234)
+
+### Added
+- The Decisions view (`#decisions`). A strip counts four groups and filters to one: Due for review, Contradicted, Open and Resolved. Each decision is in exactly one, first match wins: resolved (any outcome, a replacement, or a review that found it reverted), contradicted, due, then open (D232). Due and contradicted sit in a magenta "Waiting on you" box; magenta marks nothing else, and every state is also written out. Each decision shows its D-number, project, day, tag, review state, statement, rationale, what it replaces or was replaced by, and the decisions it may contradict, each linking to the item. The project chip narrows it.
+- Review (held up, revised, didn't hold up) and Resolve (done, carded, abandoned, reverted, superseded), with an optional note, write from the screen; the decision then moves group.
+- An Action items tab (`#decisions-actions`): owner, due, status and an overdue flag, open items first. It reads `GET /api/memories?memory_type=action_item` (D223 (1), added by #1687) and keeps only action items, so it is correct before that filter lands.
+- `GET /api/decisions` (D223 (3), approved by Nano 2026-12-04): counts per group and each decision with its group, review state and due date, outcome, supersedes chain and contradiction partners. Live decisions by default; `?include_resolved=1` adds the rest; `?project=` narrows, case-insensitive. Sensitive and quarantined decisions are never listed. Read-only. Contradictions are found in one pass over the contradiction queue's entity pairs plus same-claim pairs, by the same rule as the check on save, rather than one link scan per decision.
+- `POST /api/memories/{id}/review` (`{review, note?}`) and `POST /api/memories/{id}/resolve` (`{outcome, note?, superseded_by?}`) (D234, approved by Nano 2026-12-06): thin wrappers over `review::record_review` and `resolve::resolve_memory`, the paths `remind_me_resolve` uses, so a reverted review also resolves and demotes. They return the memory with its version; 404 for an unknown id, 400 for what core refuses or an unknown field. They need the API key. No MCP or schema change.
+
+### Tests
+- `decisions_view.rs`: grouping and precedence, conflict rules, filters and order (8 unit tests). `decisions_view_test.rs`: the batched contradiction pass finds exactly what `check_on_save` finds decision by decision.
+- `decisions_test.rs`: the route's groups, counts, filters and auth, and the two write routes, including refusals that change nothing.
+- `decisions.test.js`: 7 Node tests for the screen's logic; CI runs it beside `logic.test.js`.
+- `smoke.playwright.js`: on Decisions, a due decision is reviewed from the screen and leaves the due count, and the action items tab opens. It passed on this branch, with the existing contrast, 390 px and no-foreign-host checks.
+
 ## 2026-12-05 — The dashboard shell: a rail of views, project chips, a command palette and hash routes (Mill Board #1686, #764, D220, D223)
 
 ### Changed

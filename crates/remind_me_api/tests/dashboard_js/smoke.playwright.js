@@ -3,7 +3,8 @@
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
 // sideways. The shell (#1686): every view is reachable by the rail, the
 // command palette and its URL; the project chip filters the memory list; the
-// palette works from the keyboard alone.
+// palette works from the keyboard alone. Decisions (#1692): a review saves
+// from the screen and moves the decision out of its group.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -214,6 +215,40 @@ async function eachScreen(page, visit) {
       await page.waitForLoadState("networkidle");
     }
     if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
+    await ctx.close();
+  }
+
+  // 2b. Decisions (#1692): the strip filters by group, a due decision's
+  // review saves and moves it out of "Due for review", and the action items
+  // tab opens. Skipped where the store has no due decision.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(BASE + "/#decisions", { waitUntil: "networkidle" });
+    const strip = page.getByRole("group", { name: "Show one group" });
+    await strip.waitFor();
+    const count = async label => Number(await strip.getByRole("button", { name: new RegExp("^" + label) }).locator("b").innerText());
+    const due = await count("Due for review");
+    if (due > 0) {
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+      const ticket = page.locator("article.dec-t[data-g=due]").first();
+      await ticket.getByRole("button", { name: "Review" }).click();
+      await ticket.getByRole("button", { name: "Held up" }).click();
+      await ticket.getByLabel("Note (optional)").fill("smoke test");
+      await ticket.getByRole("button", { name: "Save review" }).click();
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(200);
+      const after = await count("Due for review");
+      if (after !== due - 1) failures.push(`decisions: due went ${due} to ${after} after a review`);
+      await strip.getByRole("button", { name: /^Due for review/ }).click();
+    }
+    await page.getByRole("navigation", { name: "Decisions tabs" }).getByRole("link", { name: /^Action items/ }).click();
+    await page.locator("table.dec-items, main .empty").first().waitFor();
+    assert.equal(new URL(page.url()).hash, "#decisions-actions");
+    if (errors.length) failures.push(`decisions page errors: ${errors.join("; ")}`);
     await ctx.close();
   }
 
