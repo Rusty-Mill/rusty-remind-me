@@ -354,7 +354,7 @@ async function eachScreen(page, visit) {
     const href = await first.getAttribute("href");
     await first.focus();
     await page.keyboard.press("Enter");
-    await page.locator("main .mem").waitFor();
+    await page.locator("main .item").waitFor();
     assert.equal(new URL(page.url()).hash, href);
     if (errors.length) failures.push(`today page errors: ${errors.join("; ")}`);
     await ctx.close();
