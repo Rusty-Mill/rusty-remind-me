@@ -2,6 +2,29 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-06 — Today: the dashboard's landing screen, with a control strip, a day feed and what waits on you (Mill Board #1687, #764, D220)
+
+### Added
+- Today (`#today`) is the landing screen. A headline names the day, what is new and how much needs you. The control strip shows memories captured today (and the change against yesterday), decisions in the last 48 hours, open action items, and how many things wait on you.
+- A feed of today's and yesterday's memories as tickets: the kind is written out beside its colour swatch, then the first line, who wrote it, the project or source, and the local time. A ticket opens the memory.
+- Waiting on you, in magenta (reserved for this): decisions due for review (Open), and overdue reminders (Done clears the reminder). Contradiction candidates join this list once `GET /api/decisions` lands (#1692).
+- One health line from `GET /api/status`: healthy or what is wrong, the version, the memory count, the last backup, and the wiki compile backlog.
+- `GET /api/memories?memory_type=` (#764 API decision, approved by Nano 2026-12-04): only memories of that type; blank means no filter. It is additive, with no MCP tool or schema change.
+
+### Changed
+- The reminder windows that Today showed before now sit folded under "All reminders" at the foot of Today.
+- The project chip narrows Today's counts and feed. Reviews and reminders still cover every project, and the panel says so.
+
+### Limits
+- Counts come from paging existing routes, 100 at a time: up to 1,000 recent memories and 500 action items. Past that, a count shows as "N+".
+- No source reports ingest progress yet, so the strip has no ingest cell.
+
+### Tests
+- `today.test.js`: 11 Node tests for the day boundaries, the counts, tickets, open actions, the waiting list, the headline and the health line. They pass in UTC, Chicago, Kolkata and Auckland time.
+- `memories_test.rs` and the store's list test cover the `memory_type` filter.
+- `smoke.playwright.js` checks that Today is the landing view, that its numbers match the API, that Done clears an overdue reminder, that a memory added from Today joins the feed and the count, and that a ticket opens its memory by keyboard.
+- Today refreshes after every add, edit, delete, reminder change and chip change (all go through `loadMemories`). The headline keeps the "N+" of a capped count.
+
 ## 2026-12-06 — The Decisions screen: open, due for review, contradicted and resolved, with review and resolve in place (Mill Board #1692, #764, D223, D232, D234)
 
 ### Added

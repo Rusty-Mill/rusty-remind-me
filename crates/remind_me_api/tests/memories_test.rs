@@ -71,6 +71,30 @@ fn project_filters_the_list_case_insensitively_and_blank_is_no_filter() {
 }
 
 #[test]
+fn memory_type_filters_the_list_and_blank_is_no_filter() {
+    let (server, root) = authed_server("list-memory-type");
+    for (content, memory_type) in [("todo", "action_item"), ("known", "fact")] {
+        authed_json(
+            &server,
+            "POST",
+            "/api/memories",
+            &json!({ "content": content, "memory_type": memory_type }).to_string(),
+        );
+    }
+
+    let body = authed_get(&server, "/api/memories?memory_type=action_item").json();
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["memories"][0]["content"], "todo");
+
+    let body = authed_get(&server, "/api/memories?memory_type=").json();
+    assert_eq!(body["total"], 2, "a blank memory_type is no filter");
+
+    let body = authed_get(&server, "/api/memories?memory_type=decision").json();
+    assert_eq!(body["total"], 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn category_source_and_tags_filter_the_list() {
     let (server, root) = authed_server("list-filters");
     authed_json(

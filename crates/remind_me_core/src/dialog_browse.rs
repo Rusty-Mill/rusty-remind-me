@@ -144,6 +144,7 @@ fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage
             limit,
             offset: ask.offset,
             response_format: Default::default(),
+            memory_type: None,
         },
     )?;
     Ok(DialogPage {

@@ -337,6 +337,7 @@ pub fn list_memories(store: &Store<'_>, input: &MemoryListInput) -> Result<Memor
         source: input.source.clone().filter(|s| !s.is_empty()),
         tags: input.tags.clone().unwrap_or_default(),
         scope: input.scope.resolve(store)?,
+        memory_type: input.memory_type.clone().filter(|t| !t.is_empty()),
     };
     let (total, mut memories) = Memories::new(store).list_page(&filter, limit, input.offset)?;
     crate::dialog_read::bodies_from_store(store, &mut memories)?;
