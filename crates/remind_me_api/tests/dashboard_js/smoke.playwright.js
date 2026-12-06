@@ -3,7 +3,9 @@
 // clears WCAG AA contrast in light and dark, and 390 px does not scroll
 // sideways. The shell (#1686): every view is reachable by the rail, the
 // command palette and its URL; the project chip filters the memory list; the
-// palette works from the keyboard alone.
+// palette works from the keyboard alone. Admin and wiki (#1693): compile is
+// a pending count and one button, the database path shows only in Admin,
+// and the maintainer brief opens from Admin's Advanced disclosure.
 //
 // Needs a running server with an API key and Playwright with Chromium:
 //   REMIND_ME_API_KEY=k rusty-remind-me api 8123 &
@@ -17,7 +19,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
 const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"];
-const ADMIN = ["Stats", "Projects", "Saved searches", "API key"];
+const ADMIN = ["Server", "Stats", "Wiki upkeep", "Projects", "Saved searches", "Keys and clients"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 
 /** Every element with its own text whose contrast against the colour behind
@@ -233,6 +235,36 @@ async function eachScreen(page, visit) {
       await chips.getByRole("button", { name: "All projects" }).click();
       await page.waitForLoadState("networkidle");
     }
+    // Admin and wiki (#1693).
+    {
+      await page.goto(BASE + "/#wiki", { waitUntil: "networkidle" });
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      const strip = page.getByRole("region", { name: "Compile" });
+      assert.match(await strip.innerText(), /pending|Every memory is in the wiki/);
+      await strip.getByRole("button", { name: /Compile now \(local model\)|Compiling/ }).waitFor();
+      assert.equal(await page.getByText("Mark integrated").count(), 0, "no maintainer plumbing on Wiki");
+      const dbPath = await page.evaluate(() => S.admin.status && S.admin.status.database_path);
+      for (const v of VIEWS.filter(v => v !== "Admin")) {
+        await open(page, v);
+        if (dbPath && (await page.locator("#app").innerText()).includes(dbPath)) failures.push(`${theme} ${v} shows the database path`);
+      }
+      await open(page, "Admin");
+      await open(page, "Server", "Admin");
+      if (dbPath) await page.getByText(dbPath).first().waitFor();
+      await page.getByRole("button", { name: "Download JSON", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Copy: Back up now" }).waitFor();
+      await open(page, "Wiki upkeep", "Admin");
+      await page.getByText(/^Advanced:/).click();
+      await page.getByRole("button", { name: "Open the maintainer brief" }).click();
+      const brief = page.getByRole("dialog", { name: "Wiki maintainer brief" });
+      await brief.waitFor();
+      await page.waitForLoadState("networkidle");
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} maintainer brief contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-modal-brief.png` });
+      await page.keyboard.press("Escape");
+      await brief.waitFor({ state: "detached", timeout: 2000 });
+    }
     if (errors.length) failures.push(`${theme} page errors: ${errors.join("; ")}`);
     await ctx.close();
   }
@@ -248,6 +280,51 @@ async function eachScreen(page, visit) {
       if (wide > 390) failures.push(`390px ${v} is ${wide}px wide`);
       if (SHOTS && (v === "Search" || v === "Today")) await page.screenshot({ path: `${SHOTS}/mobile-${v.toLowerCase()}.png` });
     });
+    await ctx.close();
+  }
+
+  // 4. The compile run, against a mocked /api/wiki/compile/auto (#1693). A
+  // status read that began before Start and answers after it, with the older
+  // running:false, must not stop the polling; the end of the run reloads the
+  // pages and the backlog. Nothing here starts a real compile.
+  {
+    const ctx = await browser.newContext();
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const idle = { running: false, max_batches: 0 };
+    const running = { running: true, max_batches: 5, started_ms: Date.now() };
+    const done = { running: false, max_batches: 5, started_ms: running.started_ms, finished_ms: running.started_ms + 1000,
+      report: { batches: 1, sources_integrated: 2, pages_written: ["Mock page"], pending: 0 } };
+    let mode = "boot", posts = 0, holdRelease, held = null, wikiReads = 0;
+    const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    page.on("request", r => { const u = new URL(r.url()); if (u.pathname === "/api/wiki" || u.pathname === "/api/wiki/status") wikiReads++; });
+    await page.route("**/api/wiki/compile/auto", async route => {
+      if (route.request().method() === "POST") { posts++; mode = "running"; return json(route, running, 202); }
+      if (mode === "hold") { held = new Promise(r => { holdRelease = r; }); await held; return json(route, idle); }
+      if (mode === "running") { mode = "finish"; return json(route, running); }
+      if (mode === "finish") return json(route, done);
+      return json(route, idle);
+    });
+    await page.goto(BASE + "/#wiki", { waitUntil: "networkidle" });
+    const button = page.getByRole("region", { name: "Compile" }).getByRole("button");
+    await button.waitFor();
+    mode = "hold";
+    await page.evaluate(() => { loadCompileRun(); }); // a status read in flight
+    while (!holdRelease) await page.waitForTimeout(20);
+    await page.evaluate(() => startCompile()); // Start answers first: running
+    assert.equal(await page.evaluate(() => S.wiki.run.running), true);
+    const before = wikiReads;
+    holdRelease(); // the stale read answers now with running:false
+    await page.waitForTimeout(300);
+    // Taken in, it would read as the run ending: a reload of pages and backlog.
+    if (wikiReads !== before || !(await page.evaluate(() => S.wiki.run.running))) failures.push("compile: a stale status read replaced the started run");
+    assert.match(await button.innerText(), /Compiling/);
+    // Polls every 5 s: one says running, the next says finished.
+    await page.waitForFunction(() => S.wiki.run && !S.wiki.run.running && S.wiki.run.report, null, { timeout: 15000 });
+    await page.waitForLoadState("networkidle");
+    if (!(wikiReads > before)) failures.push("compile: the end of the run did not reload pages and backlog");
+    assert.equal(posts, 1, "Start was sent once");
+    assert.match(await page.getByRole("region", { name: "Compile" }).innerText(), /Compiled 1 batch/);
     await ctx.close();
   }
 
