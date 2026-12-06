@@ -122,19 +122,26 @@ async function loadWiki() {
 const COMPILE_BATCHES = 5;
 let compilePoll = 0;
 
-/** Take in a run status; when a run just ended, re-read pages and backlog. */
+/** Take in a run status; when a run just ended, re-read pages and backlog.
+ * Polling goes on while the last good status said running, so a failed or
+ * odd reply mid-run retries rather than leaving the button stuck. */
 function compileRunRead(s) {
-  if (!isRunStatus(s)) { S.wiki.runError = (s && s.error) || "Unexpected reply from the compile run"; return; }
-  const ended = S.wiki.run && S.wiki.run.running && !s.running;
-  S.wiki.run = s; S.wiki.runError = null;
   clearTimeout(compilePoll);
-  if (s.running) compilePoll = setTimeout(loadCompileRun, AUTO_POLL_MS);
-  if (ended) loadWiki();
+  if (isRunStatus(s)) {
+    const ended = S.wiki.run && S.wiki.run.running && !s.running;
+    S.wiki.run = s; S.wiki.runError = null;
+    if (ended) loadWiki();
+  } else {
+    S.wiki.runError = (s && s.error) || "Unexpected reply from the compile run";
+  }
+  if (S.wiki.run && S.wiki.run.running) compilePoll = setTimeout(loadCompileRun, AUTO_POLL_MS);
 }
 
 async function loadCompileRun() {
-  try { compileRunRead(await api("/wiki/compile/auto")); }
-  catch (e) { S.wiki.runError = "Could not read the compile run: " + e.message; }
+  let reply;
+  try { reply = await api("/wiki/compile/auto"); }
+  catch (e) { reply = { error: "Could not read the compile run: " + e.message }; }
+  compileRunRead(reply);
   render();
 }
 
@@ -143,7 +150,7 @@ async function startCompile() {
   try {
     const s = await api("/wiki/compile/auto", { method: "POST", body: { max_batches: COMPILE_BATCHES } });
     compileRunRead(s.status || s); // a 409 carries the run already going
-  } catch (e) { S.wiki.runError = "Could not start the compile: " + e.message; }
+  } catch (e) { compileRunRead({ error: "Could not start the compile: " + e.message }); }
   render();
 }
 
