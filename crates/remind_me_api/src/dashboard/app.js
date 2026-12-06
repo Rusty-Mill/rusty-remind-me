@@ -15,7 +15,7 @@ const SCREENS = {
   today: { main: todayView, byProject: true },
   search: { main: searchView, side: searchSide, byProject: true },
   explore: { main: entityView, side: entitySide },
-  timeline: { main: () => comingView("Timeline", "#1690", "A day-by-day record of what was saved, with times hanging in the margin", [["Sources", "sources"], ["Search", "search"]]) },
+  timeline: { main: timelineView, side: timelineSide, byProject: true },
   decisions: { main: decisionsView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
   sources: { main: dialogsView },

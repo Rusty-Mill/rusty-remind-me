@@ -50,6 +50,7 @@ async function loadMemories() {
   if (S.view === "item" && S.arg) loadItem(S.arg);
   // Every add, edit, delete, reminder and chip change comes through here.
   if (S.view === "today") loadToday();
+  timelineStale(); // the Timeline re-reads when next shown (#1690)
   loadSearch();
   await loadMemoryPanels();
   S.mem.loading = false; render();

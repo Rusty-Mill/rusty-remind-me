@@ -180,6 +180,10 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     // Standalone (#1688): reads nothing from the page, so it can go first.
     ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
+    (
+        "timeline_logic.js",
+        include_str!("dashboard/timeline_logic.js"),
+    ),
     ("today_logic.js", include_str!("dashboard/today_logic.js")),
     ("search_logic.js", include_str!("dashboard/search_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
@@ -189,6 +193,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("item_logic.js", include_str!("dashboard/item_logic.js")),
     ("item.js", include_str!("dashboard/item.js")),
     ("search.js", include_str!("dashboard/search.js")),
+    ("timeline.js", include_str!("dashboard/timeline.js")),
     ("forms.js", include_str!("dashboard/forms.js")),
     ("wiki.js", include_str!("dashboard/wiki.js")),
     ("admin.js", include_str!("dashboard/admin.js")),
@@ -321,7 +326,10 @@ pub fn api_vitality(
 /// `queries::list_memories`, reused verbatim — so this route's `limit` cap is
 /// this crate's existing [`LIST_LIMIT_MAX`] (100), not the reference's 200:
 /// one core function, one bound, across MCP and HTTP. Filters: `category`,
-/// `source`, `tags`, `project`, `memory_type` and `include_sensitive`.
+/// `source`, `tags`, `project`, `memory_type` and `include_sensitive`, and a
+/// `since`/`until` window parsed as search parses it (#1690, approved on
+/// #764), which lists newest first by instant through
+/// `queries::list_memories_in`. A bad bound is a 400.
 pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params) -> (u16, Body) {
     let limit = match int_query(req, "limit", 20) {
         Ok(v) => v,
@@ -330,6 +338,10 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
     let offset = match int_query(req, "offset", 0) {
         Ok(v) => v,
         Err(e) => return e,
+    };
+    let window = match core::dialog_browse::window(req.query_str("since"), req.query_str("until")) {
+        Ok(w) => w,
+        Err(why) => return err(400, why),
     };
     let input = MemoryListInput {
         // `?project=` (D223): the dashboard's project chip. Case-insensitive,
@@ -354,7 +366,7 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         offset,
         response_format: Default::default(),
     };
-    match queries::list_memories(store, &input) {
+    match queries::list_memories_in(store, &input, window) {
         Ok(result) => {
             let has_more = result.total > result.offset + result.memories.len();
             ok(json!({

@@ -13,12 +13,9 @@
 //! Nothing here writes, edits or deletes (D13).
 
 use crate::db::curation::Curation;
-use crate::db::queries::{list_memories, search_memories_deadlined};
+use crate::db::queries::list_memories_in;
 use crate::db::{Result, Store};
-use crate::models::{
-    Memory, MemoryListInput, MemorySearchInput, DIALOG_CATEGORY, LIST_LIMIT_MAX, LIST_LIMIT_MIN,
-};
-use crate::retrieval::Deadline;
+use crate::models::{Memory, MemoryListInput, DIALOG_CATEGORY, LIST_LIMIT_MAX, LIST_LIMIT_MIN};
 use crate::time_window::{RawTimeWindow, TimeWindow};
 use serde::Serialize;
 
@@ -124,28 +121,22 @@ pub fn window(since: Option<&str>, until: Option<&str>) -> std::result::Result<T
 /// store (missing beside the database, or past the search deadline);
 /// any other store error as it comes.
 pub fn list(store: &Store<'_>, ask: &ListAsk) -> Result<DialogPage> {
-    let limit = ask.limit.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX);
-    if ask.window.is_unbounded() {
-        return list_all(store, ask, limit);
-    }
-    list_window(store, ask, limit)
+    list_page(store, ask, ask.limit.clamp(LIST_LIMIT_MIN, LIST_LIMIT_MAX))
 }
 
-/// The `memories` list, in its stored-text `created_at` order (see [`list`]).
-fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
-    let page = list_memories(
+/// One page of dialog rows through [`list_memories_in`]: the `memories`
+/// list when the window is unbounded, else the dated listing (see [`list`]).
+fn list_page(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
+    let page = list_memories_in(
         store,
         &MemoryListInput {
-            scope: Default::default(),
             category: Some(DIALOG_CATEGORY.to_string()),
-            source: None,
-            tags: None,
             include_sensitive: ask.include_sensitive,
             limit,
             offset: ask.offset,
-            response_format: Default::default(),
-            memory_type: None,
+            ..Default::default()
         },
+        ask.window,
     )?;
     Ok(DialogPage {
         has_more: page.total > page.offset + page.memories.len(),
@@ -154,42 +145,6 @@ fn list_all(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage
         limit: page.limit,
         total: page.total,
     })
-}
-
-/// The dated listing, through search so the dialog store bounds the window
-/// and every `memories` visibility filter applies. Search orders its result
-/// by validity and writer trust, not time, so take the whole window and sort
-/// it newest first here before paging. The search already holds the whole
-/// window in memory, so this costs no more than it does.
-fn list_window(store: &Store<'_>, ask: &ListAsk, limit: usize) -> Result<DialogPage> {
-    let input = MemorySearchInput {
-        query: String::new(),
-        category: Some(DIALOG_CATEGORY.to_string()),
-        limit: usize::MAX,
-        token_budget: 0,
-        include_sensitive: ask.include_sensitive,
-        window: ask.window,
-        ..Default::default()
-    };
-    let hits = search_memories_deadlined(store, &input, None, Deadline::from_env())?.results;
-    let mut rows: Vec<Memory> = hits.into_iter().map(|r| r.memory).collect();
-    rows.sort_by(newest_first);
-    let total = rows.len();
-    let items: Vec<DialogItem> = rows.iter().skip(ask.offset).take(limit).map(item).collect();
-    Ok(DialogPage {
-        has_more: total > ask.offset + items.len(),
-        items,
-        offset: ask.offset,
-        limit,
-        total,
-    })
-}
-
-/// Newest `created_at` first, compared as instants so mixed offsets order
-/// correctly; ties (or unparsable stamps, last) fall back to id, descending.
-fn newest_first(a: &Memory, b: &Memory) -> std::cmp::Ordering {
-    let at = |m: &Memory| crate::time_window::parse_rfc3339(&m.created_at);
-    at(b).cmp(&at(a)).then_with(|| b.id.cmp(&a.id))
 }
 
 /// A capture's dialog, whole, or `None` when nothing shows for it.

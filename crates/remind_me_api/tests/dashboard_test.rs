@@ -90,6 +90,7 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
     let expected = [
         "stretchtext.js",
         "logic.js",
+        "timeline_logic.js",
         "today_logic.js",
         "search_logic.js",
         "dom.js",
@@ -99,6 +100,7 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         "item_logic.js",
         "item.js",
         "search.js",
+        "timeline.js",
         "forms.js",
         "wiki.js",
         "admin.js",

@@ -351,6 +351,80 @@ pub fn list_memories(store: &Store<'_>, input: &MemoryListInput) -> Result<Memor
     })
 }
 
+/// [`list_memories`] inside a `since`/`until` window (#1690, the API #764
+/// approved): the same filters and page, newest first by instant.
+///
+/// An unbounded window is [`list_memories`] itself. A bounded one goes
+/// through the search's dated listing with no query, so the dialog store
+/// bounds the window and every visibility rule a search applies holds here
+/// too; raw dialog rows are included, as the plain list includes them.
+/// Search orders by validity and trust, not time, so the whole window is
+/// taken and sorted here before paging; the search already holds it all.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] for a limit below [`LIST_LIMIT_MIN`], or when
+/// the dated listing cannot read the dialog store (missing, or past the
+/// search deadline); any other store error as it comes.
+pub fn list_memories_in(
+    store: &Store<'_>,
+    input: &MemoryListInput,
+    window: crate::time_window::TimeWindow,
+) -> Result<MemoryListResult> {
+    if window.is_unbounded() {
+        return list_memories(store, input);
+    }
+    if input.limit < LIST_LIMIT_MIN {
+        return Err(StoreError::Invalid(format!(
+            "limit must be between {LIST_LIMIT_MIN} and {LIST_LIMIT_MAX}, got {}",
+            input.limit
+        )));
+    }
+    let limit = input.limit.min(LIST_LIMIT_MAX);
+    let search = MemorySearchInput {
+        query: String::new(),
+        category: input.category.clone().filter(|c| !c.is_empty()),
+        tags: input.tags.clone().filter(|t| !t.is_empty()),
+        limit: usize::MAX,
+        token_budget: 0,
+        include_sensitive: input.include_sensitive,
+        include_raw: true,
+        scope: input.scope.clone(),
+        filters: crate::models::SearchFilters {
+            memory_type: input.memory_type.clone().filter(|t| !t.is_empty()),
+            ..Default::default()
+        },
+        window,
+        ..Default::default()
+    };
+    let hits =
+        search_memories_deadlined(store, &search, None, crate::retrieval::Deadline::from_env())?
+            .results;
+    let source = input.source.as_deref().filter(|s| !s.is_empty());
+    let mut rows: Vec<Memory> = hits
+        .into_iter()
+        .map(|r| r.memory)
+        .filter(|m| source.is_none_or(|s| m.source == s))
+        .collect();
+    rows.sort_by(newest_first);
+    let total = rows.len();
+    let memories: Vec<Memory> = rows.into_iter().skip(input.offset).take(limit).collect();
+    Ok(MemoryListResult {
+        count: memories.len(),
+        memories,
+        total,
+        limit,
+        offset: input.offset,
+    })
+}
+
+/// Newest `created_at` first, compared as instants so mixed offsets order
+/// correctly; ties (or unparsable stamps, last) fall back to id, descending.
+pub(crate) fn newest_first(a: &Memory, b: &Memory) -> std::cmp::Ordering {
+    let at = |m: &Memory| crate::time_window::parse_rfc3339(&m.created_at);
+    at(b).cmp(&at(a)).then_with(|| b.id.cmp(&a.id))
+}
+
 /// Apply a partial update to a memory.
 ///
 /// Deliberately does **not** touch `decay_rate`. An earlier version recomputed
