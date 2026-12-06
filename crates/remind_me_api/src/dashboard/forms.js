@@ -244,7 +244,8 @@ function distillBody(run) {
 
 function saveSearchForm(m) {
   const ok = (m.name || "").trim() && (m.query || "").trim() && !m.busy;
-  const save = () => submit(m, () => saveSearch({
+  // `extra`: the Search screen's other chips (#1689), kept as they were.
+  const save = () => submit(m, () => saveSearch({ ...(m.initial.extra || {}),
     name: m.name.trim(), query: m.query.trim(), category: (m.category || "").trim() || null, tags: m.tags.length ? m.tags : null, watch: !!m.watch,
   }), o => (o && o.error ? o.error : closeModal()));
   return h("div", { class: "form" },
@@ -252,6 +253,7 @@ function saveSearchForm(m) {
     field("Query", bound(m, "query", {}, true)),
     field("Category filter (optional)", bound(m, "category", { placeholder: "any" })),
     tagsField(m, "Tag filter (a match has all of them)"),
+    m.initial.note && h("p", { class: "meta", style: "margin:0" }, "Also kept: " + m.initial.note),
     h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!m.watch, onchange: e => { m.watch = e.target.checked; } }),
       "Watch: report matches not seen before. Running it still returns every match."),
     errorNote(m),
@@ -353,7 +355,7 @@ const MODALS = {
   compile: { title: () => "Wiki maintainer brief", width: 720, body: compilePanel,
     open: m => compileRun(m, false) },
   saveSearch: { title: () => "Save search", width: 540, body: saveSearchForm,
-    open: m => Object.assign(m, { query: m.initial.query || "", category: m.initial.category || "", tags: [...(m.initial.tags || [])] }) },
+    open: m => Object.assign(m, { query: m.initial.query || "", category: m.initial.category || "", tags: [...(m.initial.tags || [])], watch: !!m.initial.watch }) },
   import: { title: () => "Import chat history", width: 580, body: importForm,
     open: m => {
       Object.assign(m, { mode: "file", extract: "assistant_messages", category: "chat_import", tags: [] });

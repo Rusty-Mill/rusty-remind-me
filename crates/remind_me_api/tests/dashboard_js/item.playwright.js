@@ -159,6 +159,28 @@ async function call(method, path, body) {
     await ctx.close();
   }
 
+  // From Search to the Item and back: a reclassify shows on the results.
+  {
+    const token = "zebracrossing" + Date.now();
+    const found = await call("POST", "/memories", { content: "Search opens " + token, category: "fact" });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    await page.goto(`${BASE}/#search`, { waitUntil: "networkidle" });
+    await page.locator("#search").fill(token);
+    const open = page.locator(`a.res-open[href$='${found.id}']`);
+    await open.click();
+    await page.locator(".item-meta", { hasText: found.id }).waitFor();
+    await page.getByRole("combobox").selectOption("insight");
+    await page.waitForFunction(() => [...document.querySelectorAll(".item-acts button")].some(b => b.textContent === "Reclassify" && !b.disabled));
+    await page.getByRole("button", { name: "Reclassify" }).click();
+    await page.locator(".item-acts .note.ok", { hasText: "Type set to insight" }).waitFor();
+    await page.goBack();
+    await open.waitFor();
+    await page.locator("aside .pill", { hasText: /^insight 1$/ }).waitFor();
+    await ctx.close();
+  }
+
   // 390 px: one column, nothing scrolls sideways.
   {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1 });

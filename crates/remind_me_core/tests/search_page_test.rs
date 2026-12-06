@@ -34,6 +34,7 @@ fn page(query: &str) -> SearchPageInput {
         category: None,
         tags: None,
         entity: None,
+        chips: Default::default(),
         limit: 20,
         offset: 0,
     }

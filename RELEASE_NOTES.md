@@ -18,6 +18,30 @@ Dated entries, newest first. One entry per merged pull request.
 - `item.test.js` (new, 10 Node tests): which fields each revision changed (key order is not a change, pre-v33 revisions skip project), reference links (only http(s) and GitHub `owner/repo#n`), validity, the metadata rows, what revert and feedback answers say. CI now runs every `dashboard_js/*.test.js`.
 - `item.playwright.js` (new, run by hand against a server): opens at Facts, the metadata rows, one revision per edit, reclassify by keyboard, Helpful, restoring a version, the sensitive gate in ladder, history, Edit and Remind me, a sanitised memory's sensitive earlier version, AA contrast in light and dark, 390 px without sideways scroll, an unknown id. Passed five runs in a row.
 - `smoke.playwright.js` waits for the new screen when the palette opens a memory; `dashboard_test.rs` checks the two new files are served after `views.js`.
+
+## 2026-12-06 — Search: filter chips, plain-English dates, StretchText results, saved and watched searches (Mill Board #1689, #764, D220, D237)
+
+### Changed
+- The Search screen (`#search`) replaces Browse. The rail's box holds the query; removable chips under the heading narrow it: project, category, tag, entity, type, writer and date. "+ Filter" adds one from a short form; each chip has a remove button and "Clear all" takes them all off. Date chips are plain English: Today, Yesterday, Past 7 days, Last week, Past 30 days.
+- Results page 20 at a time with Previous and Next, through the API's `limit`/`offset`. The old 200-row list is gone.
+- Each result is a StretchText card (#1688) opened at its first rung with text, with its writer, surface and time above it, and an Open link to `#item-<id>`, where the edit, reminder and delete actions are. A capture's dialog and summary are read only when the card's depth is changed.
+- The side lists categories, counts on this page by type, writer and surface (type and writer add a chip), saved searches (one click runs one, with its chips) and popular tags.
+- "Save search" and "Watch for new matches" save the query with every chip.
+- A saved search's window runs as stored, whatever it is: a date phrase shows as its chip, and an RFC 3339 time, an age such as `2d`, or an `until` shows as its bounds rather than being dropped. Changing the project returns to the first page.
+
+### Fixed
+- `GET /api/memories/search` no longer returns sensitive memories. They were hidden from `GET /api/memories`, MCP search, the brief and the digest, but the paged search admitted them, for typed queries on `main` and, with this change, for filter-only browsing too. The route has no opt-in; `?include_sensitive=1` stays on the list only.
+
+### Added (D237, approved by Nano 2026-12-06)
+- `GET /api/memories/search` takes `project` (any case), `written_by` (exact), `memory_type` and `since`/`until` (RFC 3339, an age or a date phrase, as MCP search reads them). A blank `q` with any filter lists the filtered memories newest first; with no filter at all it is still a 400. A bad value is a 400 naming it. Read-only and additive: without them the route behaves as before.
+- `POST /api/saved-searches` takes `entity`, `project`, `written_by`, `memory_type`, `since` and `until`, kept in the existing `filters` JSON (no column, no schema change) and honoured when the search runs or is polled. Dates stay as typed, so a saved "past 7 days" keeps rolling. No MCP tool changed.
+
+### Tests
+- `search_chips_test.rs` (new): each chip on a query, a chip without a query, exact writers, date phrases, 400s for bad chips, a saved search that keeps and runs its chips, and a sensitive memory kept out of a query and of a chip alone.
+- `memories.rs`: a unit test for the page filter's project, writer, type and window.
+- `search.test.js` (new, 14 Node tests): requests, chips, date phrases, saved-search round trip, facets. CI now runs every `*.test.js`.
+- `search.playwright.js` (new, run by hand against a seeded server): a query with two chips gives paged results, chips come off cleanly, a card moves through its rungs, Next pages past 20, a watched saved search runs again with its chips, AA contrast in light and dark, and 390 px. Passed. `smoke.playwright.js` opens a memory's actions from a result's Open link. Passed.
+
 ## 2026-12-06 — Today: the dashboard's landing screen, with a control strip, a day feed and what waits on you (Mill Board #1687, #764, D220)
 
 ### Added

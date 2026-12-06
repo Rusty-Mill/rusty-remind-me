@@ -34,6 +34,7 @@ fn save(store: &Store<'_>, name: &str, query: &str) {
             tags: None,
             include_sensitive: false,
             watch: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -166,6 +167,7 @@ fn a_changed_scope_is_stale_like_a_changed_query() {
             tags: None,
             include_sensitive: false,
             watch: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -262,6 +264,7 @@ fn save_scoped(store: &Store<'_>, tags: Option<Vec<&str>>) {
             tags: tags.map(|t| t.into_iter().map(str::to_string).collect()),
             include_sensitive: false,
             watch: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -327,6 +330,7 @@ fn a_blank_category_is_a_different_scope_from_none() {
         tags: None,
         include_sensitive: false,
         watch: false,
+        ..Default::default()
     };
     save_search(&store, &input).unwrap();
     answer(&store, &["mem_a", "mem_b"]).unwrap();

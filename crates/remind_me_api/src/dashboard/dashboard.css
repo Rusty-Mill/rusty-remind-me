@@ -157,6 +157,24 @@ button.pill:hover:not(:disabled){border-color:var(--ink)}
 .wiki h1{font-size:22px;margin:0 0 10px}.wiki h2{font-size:17px;margin:18px 0 8px}.wiki h3{font-size:14px;margin:14px 0 6px}
 .wiki p{margin:0 0 2px}.wiki .gap{height:8px}
 
+/* Search (#1689): filter chips, the add-filter form, result cards, pages.
+   A chip the route cannot honour says so in words, not only by style. */
+.facets{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.fchip{display:inline-flex;align-items:center;gap:4px;background:var(--cyan-wash);color:var(--ink);border:1px solid transparent;border-radius:4px;padding:2px 4px 2px 10px;min-height:34px;font-size:14px;overflow-wrap:anywhere}
+.fchip.off{background:none;border:1px dashed var(--line2);text-decoration:line-through}
+.fchip .fnote{font-size:12px;color:var(--mute);text-decoration:none;display:inline-block}
+.fchip .x{background:none;border:0;padding:0;min-width:30px;min-height:30px;justify-content:center;color:var(--mute)}
+.fchip .x:hover{color:var(--ink)}
+button.fchip.add{background:none;border:1px dashed var(--line2);padding:2px 10px}
+.addchip{margin:0 0 12px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.addchip select{width:auto}
+.res .row{margin-bottom:6px}
+.res .res-by{overflow-wrap:anywhere}
+.res a.res-open{margin-left:auto;min-height:32px;padding:4px 10px}
+.pager{justify-content:center;margin-top:14px}
+.fdl{margin:0;font-size:13px}.fdl dt{color:var(--mute);font-size:12px;margin-top:6px}.fdl dd{margin:2px 0 0;overflow-wrap:anywhere}
+.sidebtn[aria-pressed=true]{background:var(--ink);color:var(--card);font-weight:600}
+
 /* Stats: tiles, bars and the trend line. Bars carry their number as text. */
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .tile{flex:1 1 150px;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 14px}

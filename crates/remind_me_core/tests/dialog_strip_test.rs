@@ -91,6 +91,7 @@ fn paged(
             category: category.map(Into::into),
             tags: Some(tags.iter().map(|t| t.to_string()).collect()),
             entity: None,
+            chips: Default::default(),
             limit: 10,
             offset: 0,
         },

@@ -92,12 +92,6 @@ test("topTags sorts by count and caps", () => {
   assert.deepEqual(L.topTags(undefined, 5), []);
 });
 
-test("memoryQuery sends only what is set", () => {
-  assert.equal(L.memoryQuery({}), "limit=200");
-  assert.equal(L.memoryQuery({ q: "x y", category: "fact", tags: ["a", "b"] }), "q=x+y&category=fact&tags=a%2Cb&limit=200");
-  assert.equal(L.memoryQuery({ q: "   " }), "limit=200");
-});
-
 test("import, compile and distill summaries", () => {
   assert.equal(L.importSummary({ status: "ok", memories_created: 3, file: "a.json" }), "✓ Imported 3 memories from a.json");
   assert.equal(L.importSummary({ status: "skipped", reason: "empty" }), "Skipped: empty");
@@ -224,11 +218,6 @@ test("activeProjects: active only, across stages, deduplicated and sorted", () =
   };
   assert.deepEqual(L.activeProjects(byStage), ["alpha", "zeta"]);
   assert.deepEqual(L.activeProjects(undefined), []);
-});
-
-test("memoryQuery sends project only when one is picked", () => {
-  assert.match(L.memoryQuery({ project: "rusty-remind-me" }), /project=rusty-remind-me/);
-  assert.doesNotMatch(L.memoryQuery({ project: "" }), /project/);
 });
 
 test("paletteItems: empty lists views and projects, not every wiki page", () => {

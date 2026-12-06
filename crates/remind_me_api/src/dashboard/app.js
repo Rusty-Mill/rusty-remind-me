@@ -13,7 +13,7 @@
  * A view whose slice has not shipped shows the old screen or a note. */
 const SCREENS = {
   today: { main: todayView, byProject: true },
-  search: { main: browseView, side: browseSide, byProject: true },
+  search: { main: searchView, side: searchSide, byProject: true },
   explore: { main: entityView, side: entitySide },
   timeline: { main: () => comingView("Timeline", "#1690", "A day-by-day record of what was saved, with times hanging in the margin", [["Sources", "sources"], ["Search", "search"]]) },
   decisions: { main: decisionsView, byProject: true },

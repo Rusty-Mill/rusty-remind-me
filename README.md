@@ -781,7 +781,7 @@ surfaces):
 | `GET` | `/api/memories/{memory_id}` | Fetch one memory by ID, with its `version` |
 | `PUT`, `PATCH` | `/api/memories/{memory_id}` | Update a memory; optional `if_version` (see below) |
 | `DELETE` | `/api/memories/{memory_id}` | Delete a memory |
-| `GET` | `/api/memories/search?q=...&limit=...` | Search memories — query params, not a POST body |
+| `GET` | `/api/memories/search?q=...&limit=...` | Search memories — query params, not a POST body. Filters: `category`, `tags`, `project`, `written_by`, `memory_type`, `since`/`until`; a blank `q` with a filter lists newest first |
 | `POST` | `/api/memories/bulk/delete`, `/bulk/tag`, `/bulk/reclassify` | Bulk operations over a set of memory IDs |
 | `GET` | `/api/vitality` | Vitality report |
 | `GET` | `/api/versions` | Version history |
@@ -803,7 +803,7 @@ surfaces):
 | `GET` | `/api/brief?project=...&since=...&token_budget=...` | One project's state, open items and recent activity; 404 with `suggestions` for an unknown name (`remind_me_brief`) |
 | `GET` | `/api/status` | Build, database, schema currency, backups and subsystem state (`remind_me_server_status`) |
 | `GET` | `/api/saved-searches` | List saved searches (`remind_me_list_saved_searches`) |
-| `POST` | `/api/saved-searches` | Create or update one by name (`remind_me_save_search`) |
+| `POST` | `/api/saved-searches` | Create or update one by name (`remind_me_save_search`); also keeps `entity`, `project`, `written_by`, `memory_type`, `since`/`until` |
 | `GET` | `/api/saved-searches/{name}/run` | Re-run a saved search's stored query and filters (`remind_me_run_saved_search`) |
 | `DELETE` | `/api/saved-searches/{name}` | Delete one, with its watch-tracking rows (`remind_me_delete_saved_search`) |
 | `GET` | `/metrics`, `/manifest.json`, `/` | Metrics, PWA manifest, and the dashboard itself |
