@@ -137,6 +137,26 @@ async function eachScreen(page, visit) {
       await page.getByRole("dialog", { name: "Set reminder" }).waitFor();
       await page.getByRole("button", { name: "Cancel" }).click();
     }
+    // The reader (#1688): a memory unfolds to its Original and folds back.
+    // Seed a capture first to see all four rungs; any memory opens it.
+    const read = page.locator(".mem").filter({ hasText: "summary" }).getByRole("button", { name: "Read" }).first();
+    const anyRead = page.getByRole("button", { name: "Read", exact: true }).first();
+    if (await anyRead.count()) {
+      await ((await read.count()) ? read : anyRead).click();
+      const reader = page.getByRole("dialog", { name: "Read" });
+      const depth = reader.getByRole("group", { name: "Reading depth" });
+      await depth.waitFor();
+      await depth.getByRole("button", { name: /^Original/ }).click();
+      assert.equal(await reader.locator(".st").getAttribute("data-level"), "3");
+      await page.waitForTimeout(400); // let the rungs finish unfolding
+      const bad = await page.evaluate(lowContrast);
+      if (bad.length) failures.push(`${theme} reader contrast: ${bad.slice(0, 5).join("; ")}`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${theme}-reader.png` });
+      await depth.getByRole("button", { name: /^Title/ }).click();
+      assert.equal(await reader.locator(".st").getAttribute("data-level"), "0");
+      await page.keyboard.press("Escape");
+      await reader.waitFor({ state: "detached", timeout: 2000 });
+    } else failures.push("no memory to read: seed one");
     // Typing in the rail's search box keeps focus through the re-render, and
     // from another view it lands on Search.
     await open(page, "Wiki");
