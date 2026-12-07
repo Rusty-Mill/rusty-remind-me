@@ -186,6 +186,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ),
     ("today_logic.js", include_str!("dashboard/today_logic.js")),
     ("search_logic.js", include_str!("dashboard/search_logic.js")),
+    ("sky_logic.js", include_str!("dashboard/sky_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
@@ -200,6 +201,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("palette.js", include_str!("dashboard/palette.js")),
     ("today.js", include_str!("dashboard/today.js")),
     ("decisions.js", include_str!("dashboard/decisions.js")),
+    ("sky.js", include_str!("dashboard/sky.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
 

@@ -14,7 +14,8 @@
 const SCREENS = {
   today: { main: todayView, byProject: true },
   search: { main: searchView, side: searchSide, byProject: true },
-  explore: { main: entityView, side: entitySide },
+  // No entity open: the constellation (#1315), which reads the project chip.
+  explore: { main: () => (S.arg ? entityView() : skyView()), side: entitySide, byProject: () => !S.arg },
   timeline: { main: timelineView, side: timelineSide, byProject: true },
   decisions: { main: decisionsView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
@@ -93,7 +94,7 @@ function projectChips() {
   const screen = SCREENS[S.view];
   return h("div", { class: "chips-bar" },
     h("div", { class: "chips", role: "group", "aria-label": "Project" }, chip("", "All projects"), names.map(n => chip(n, n))),
-    S.project && !screen.byProject && h("span", { class: "meta scope", role: "status" }, "This screen shows every project"));
+    S.project && !(typeof screen.byProject === "function" ? screen.byProject() : screen.byProject) && h("span", { class: "meta scope", role: "status" }, "This screen shows every project"));
 }
 
 function shell() {
@@ -123,6 +124,16 @@ function schedule(which) {
   });
 }
 function render() { schedule("app"); schedule("modal"); }
+
+/** Render now, not at the next frame: for page teardown, when no frame
+ * comes before the page is frozen. */
+function renderNow() {
+  if (pending.frame) cancelAnimationFrame(pending.frame);
+  pending = { app: false, modal: false, frame: 0 };
+  mount(appRoot, shell());
+  mount(modalRoot, modalLayer());
+  appRoot.inert = !!(S.modal || S.palette || S.keyAsk);
+}
 function renderModal() { schedule("modal"); }
 
 const typing = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -146,9 +157,17 @@ window.addEventListener("keydown", e => {
 });
 
 window.addEventListener("hashchange", applyRoute);
-// A page kept in the back-forward cache keeps its memory: end the admin
-// session as the page goes, so coming back needs the key again.
-window.addEventListener("pagehide", () => { if (adminKey) endAdminSession(); });
+// A page kept in the back-forward cache keeps its memory and its DOM: as it
+// goes, end the admin session, close an admin form (the admin key form holds
+// what was typed) and render the signed-out Admin at once, so a restored
+// page shows neither the key nor a just-issued one. On restore, render again.
+const ADMIN_MODALS = new Set(["adminKey", "issueKey", "revokeKey", "revokeClient", "adminConfirm"]);
+window.addEventListener("pagehide", () => {
+  endAdminSession();
+  if (S.modal && ADMIN_MODALS.has(S.modal.kind)) closeModal();
+  renderNow();
+});
+window.addEventListener("pageshow", e => { if (e.persisted) renderNow(); });
 
 // Pages and the compile backlog are also written from Claude sessions, so
 // they re-read when the tab regains focus; an open compile brief does too,
