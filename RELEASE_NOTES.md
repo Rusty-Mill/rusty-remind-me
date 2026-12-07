@@ -15,6 +15,11 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - Core: group order and counts, a question reopening when its answer stops being live, a sensitive decision answering nothing, project and blocking filters, legacy `answers` matching only their own project, an empty store. API `questions_test.rs`: happy path, filters, a bad flag (400), empty, the key, no write route, and `answers` on decisions. Node `questions.test.js` for the screen's pure functions.
 
+## 2026-12-07 — Serde JSON security update
+
+### Security
+- Update the workspace lockfile to `serde_json` 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Advisory checks and the existing Rusty Mill library pins are unchanged.
+
 ## 2026-12-07 — Explore: an empty topic tree says so; the Source filter stays on the page
 
 ### Fixed
