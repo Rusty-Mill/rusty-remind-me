@@ -2,6 +2,7 @@
 //! order, and that re-running it gives the same bytes.
 use remind_me_core::daemon::ops::{execute, Op};
 use remind_me_core::db::memories::{Memories, NewMemory};
+use remind_me_core::export_seal::{seal, verify};
 use remind_me_core::Database;
 use serde_json::json;
 
@@ -64,14 +65,14 @@ fn live_log_lists_numbered_decisions_first_then_the_rest_by_event_date() {
     seed(&db);
     assert_eq!(
         export(&db, false),
-        "# Decisions: Mill\n\n\
+        seal("# Decisions: Mill\n\n\
          Generated from remind-me on 2026-11-05 by \
          `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\
          D1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
          | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n\
          |---|---|---|---|---|---|---|---|---|\n\
          | D2 | 2026-11-03 | Use the engine store and keep every line | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
-         | — | 2026-10-30 | Keep one binary | — | — | — | done | — | `m-early` |\n"
+         | — | 2026-10-30 | Keep one binary | — | — | — | done | — | `m-early` |\n")
     );
 }
 
@@ -129,10 +130,12 @@ fn a_project_without_decisions_renders_an_empty_log() {
     let db = Database::open_in_memory().expect("database");
     assert_eq!(
         export(&db, false),
-        "# Decisions: Mill\n\nGenerated from remind-me by \
+        seal(
+            "# Decisions: Mill\n\nGenerated from remind-me by \
          `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\
          D1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
          _No decisions recorded._\n"
+        )
     );
 }
 
@@ -283,7 +286,8 @@ fn the_questions_list_derives_each_state_from_live_decisions() {
 
     assert_eq!(
         render(&db, "questions", "Mill"),
-        "# Open questions: Mill\n\n\
+        seal(
+            "# Open questions: Mill\n\n\
          Generated from remind-me on 2026-12-03 by \
          `rusty-remind-me export --template questions --project Mill`; do not hand-edit.\n\
          Q1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
@@ -292,8 +296,14 @@ fn the_questions_list_derives_each_state_from_live_decisions() {
          - [x] Q49 → D7\n\
          - [x] Q1001 → D1010\n\
          - [x] Q1002 → abandoned\n"
+        )
     );
-    assert!(render(&db, "questions", "nowhere").ends_with("_No questions recorded._\n"));
+    assert_eq!(
+        verify(&render(&db, "questions", "nowhere")),
+        Ok(()),
+        "an empty list is sealed too"
+    );
+    assert!(render(&db, "questions", "nowhere").contains("_No questions recorded._\n<!--"));
 }
 
 #[test]

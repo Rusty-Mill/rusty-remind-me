@@ -65,6 +65,7 @@ pub mod episodes;
 pub mod events;
 pub mod expansion;
 pub mod export;
+pub mod export_seal;
 pub mod extract;
 pub mod fts;
 pub mod graph_view;

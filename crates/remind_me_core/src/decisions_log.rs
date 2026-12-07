@@ -79,7 +79,8 @@ impl Template {
     }
 }
 
-/// Render `template` for `query`'s project. `include_superseded` applies
+/// Render `template` for `query`'s project; a markdown template ends with
+/// its [`crate::export_seal`] line. `include_superseded` applies
 /// to the markdown decisions log only: the questions list shows every
 /// state, and the JSONL form every row with its `live` flag.
 pub fn export_template(
@@ -93,9 +94,15 @@ pub fn export_template(
             template.as_str()
         )));
     }
+    let sealed = |log: DecisionsLog| DecisionsLog {
+        markdown: crate::export_seal::seal(&log.markdown),
+        ..log
+    };
+    // The markdown files are committed, so they carry the seal CI checks
+    // (card #1712); the JSONL form is read by jev, not committed.
     match template {
-        Template::Decisions => export(store, query),
-        Template::Questions => crate::questions_log::export(store, &query.project),
+        Template::Decisions => export(store, query).map(sealed),
+        Template::Questions => crate::questions_log::export(store, &query.project).map(sealed),
         Template::DecisionsJsonl => export_jsonl(store, &query.project),
     }
 }
