@@ -362,7 +362,7 @@ button.dec-wait-btn{border-color:var(--mag);color:var(--mag);font-weight:600}
 .sky-crumbs button[aria-current]{background:#eef0f2;color:#0d1014;font-weight:600}
 .sky-hint{position:absolute;right:12px;bottom:10px;left:12px;text-align:right;color:#a3abb5;font-size:13px;pointer-events:none}
 .sky-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:6px;align-items:center;color:#eef0f2}
-.sky-filters label{gap:6px}.sky-filters select{width:auto;min-height:36px}
+.sky-filters{flex-wrap:wrap}.sky-filters label{gap:6px;min-width:0}.sky-filters select{width:auto;max-width:18rem;min-height:36px;text-overflow:ellipsis}
 .sky-members{margin-top:12px}
 .sky-member{display:flex;gap:8px;align-items:baseline;color:var(--ink);text-decoration:none;padding:4px 0}
 .sky-member:hover span{text-decoration:underline}

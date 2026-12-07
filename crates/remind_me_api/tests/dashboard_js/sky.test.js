@@ -88,8 +88,27 @@ test("skyAction: topic focuses, memory opens its item, entity its page, cluster 
 test("skySummary counts what the level shows", () => {
   const graph = { focus: "x" };
   assert.equal(K.skySummary(graph, [topic("topic:A", 1), mem(1), mem(2)]), "1 topic · 2 memories");
-  assert.equal(K.skySummary(graph, []), "Nothing here under these filters.");
+  assert.equal(K.skySummary(graph, []), "Nothing here.");
+  assert.equal(K.skySummary(graph, [], true), "Nothing here under these filters.");
+  // An empty root with nothing filtered: no topic tree, not hidden by filters.
+  assert.equal(K.skySummary({ focus: "root" }, []), "No topics yet: this server's topic tree has not been built.");
+  assert.equal(K.skySummary({ focus: "root" }, [], true), "Nothing here under these filters.");
   assert.equal(K.skySummary(null, []), "");
+});
+
+test("skyStatusLine: only a current, settled, successful graph speaks", () => {
+  const emptyRoot = { focus: "root", nodes: [{ id: "root", kind: "root", label: "All topics", count: 0 }], key: "k-filtered" };
+  // A filtered empty root, read for the filtered state: the filter message.
+  assert.equal(K.skyStatusLine({ graph: emptyRoot, loading: false, error: null }, "k-filtered", true), "Nothing here under these filters.");
+  // The last filter cleared: the old graph is kept while the new read runs,
+  // and must not claim the tree is unbuilt, during the read or after a failure.
+  assert.equal(K.skyStatusLine({ graph: emptyRoot, loading: true, error: null }, "k-clear", false), "");
+  assert.equal(K.skyStatusLine({ graph: emptyRoot, loading: false, error: null }, "k-clear", false), "");
+  assert.equal(K.skyStatusLine({ graph: emptyRoot, loading: false, error: "Could not read the graph" }, "k-filtered", true), "");
+  assert.equal(K.skyStatusLine({ graph: null, loading: false, error: null }, "k-clear", false), "");
+  // The same empty root read for the unfiltered state: the tree is unbuilt.
+  assert.equal(K.skyStatusLine({ graph: { ...emptyRoot, key: "k-clear" }, loading: false, error: null }, "k-clear", false),
+    "No topics yet: this server's topic tree has not been built.");
 });
 
 test("skyHash is stable and skyHue in range", () => {

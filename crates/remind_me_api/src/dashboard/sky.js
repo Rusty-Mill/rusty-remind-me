@@ -42,8 +42,8 @@ async function loadSky() {
     if (ticket !== skyTicket) return;
     if (!graph.error && focus.kind === "topic" && graph.truncated) graph.memberTotal = await skyMemberTotal(focus.id);
     if (ticket !== skyTicket) return;
-    if (graph.error) { sky.error = graph.error; sky.graph = null; } else sky.graph = graph;
-  } catch (e) { if (ticket === skyTicket) sky.error = "Could not read the graph: " + e.message; }
+    if (graph.error) { sky.error = graph.error; sky.graph = null; } else { graph.key = key; sky.graph = graph; }
+  } catch (e) { if (ticket === skyTicket) { sky.error = "Could not read the graph: " + e.message; sky.graph = null; } }
   if (ticket !== skyTicket) return;
   sky.loading = false;
   SKY.zoom = 1; SKY.panX = 0; SKY.panY = 0; SKY.hover = -1;
@@ -267,6 +267,9 @@ function skyMembersPanel() {
 }
 
 /** Explore with no entity open: the constellation. */
+/** Whether the project chip or a sky filter narrows what is shown. */
+const skyFiltered = () => !!(S.project || Object.values(S.sky.filters).some(Boolean));
+
 function skyView() {
   const sky = S.sky;
   if (sky.key !== skyKey() && !sky.loading) queueMicrotask(loadSky);
@@ -280,7 +283,7 @@ function skyView() {
       sky.loading && h("div", { class: "sky-status", role: "status" }, spinner(), "Reading the graph"),
       h("div", { class: "sky-hint" }, "Click or scroll into a star to go deeper; scroll out to go up. Drag to pan.")),
     h("div", { class: "row between", style: "margin-top:8px" },
-      h("span", { class: "meta", role: "status" }, skySummary(sky.graph, stars)),
+      h("span", { class: "meta", role: "status" }, skyStatusLine(sky, skyKey(), skyFiltered())),
       sky.graph && sky.graph.truncated && h("span", { class: "meta" }, "Capped at " + sky.graph.cap + " stars: narrow with the filters.")),
     skyMembersPanel(),
     h("nav", { class: "sky-list", "aria-label": "Stars" }, stars.map(s =>
