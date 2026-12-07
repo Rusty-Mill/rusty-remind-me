@@ -528,6 +528,12 @@ impl ScopeFilter {
         let Some(status) = self.project_status else {
             return Ok(self.clone());
         };
+        if let Some(board) = crate::board_projects::in_force(store) {
+            return Ok(Self {
+                status_projects: Some(StatusProjects(board_names(store, &board, status)?)),
+                ..self.clone()
+            });
+        }
         let projects = crate::project::list(store)?.projects;
         let wanted: std::collections::BTreeSet<&str> = projects
             .iter()
@@ -598,6 +604,30 @@ impl ScopeFilter {
             &m.written_by,
         )
     }
+}
+
+/// The names, normalised, that a `project_status` filter admits while a
+/// Mill Board list is in force (ADR-0043): each board project whose status
+/// maps to `status`, and every name of its entity.
+fn board_names(
+    store: &crate::db::Store<'_>,
+    board: &crate::board_projects::BoardList,
+    status: crate::project::Status,
+) -> crate::db::Result<std::collections::BTreeSet<String>> {
+    use crate::entity::{normalize_entity_name, resolve_entity};
+    let mut names = std::collections::BTreeSet::new();
+    for p in board
+        .projects
+        .iter()
+        .filter(|p| p.status.project_status() == status)
+    {
+        names.insert(normalize_entity_name(&p.name));
+        if let Some(entity) = resolve_entity(store, &p.name)? {
+            names.insert(normalize_entity_name(&entity.name));
+            names.extend(entity.aliases.iter().map(|a| normalize_entity_name(a)));
+        }
+    }
+    Ok(names)
 }
 
 #[cfg(test)]

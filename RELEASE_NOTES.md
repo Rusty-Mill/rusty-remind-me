@@ -11,6 +11,45 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - `cargo test --workspace` passes on the new tag.
 
+## 2026-12-07 — Dashboard: a Questions screen beside Decisions (Mill Board #1714, D244)
+
+### Added
+- `GET /api/questions`: the question log in four groups, `blocking` (open, `blocking: y`), `open`, `answered` and `abandoned`, each by Q-number, with counts and, for answered ones, the live decisions that answered them (`answered_by: [{id, ref}]`). `?project=` narrows, case-insensitive; `?blocking=y|n` keeps one kind, anything else is a 400. Sensitive and quarantined questions are never listed. Read-only (`remind_me_core::questions_view`), using the questions log's own answered and abandoned rules, so the screen and the generated OPEN_QUESTIONS.md agree.
+- `GET /api/decisions`: each decision gains `answers: [{id, ref}]`, the questions its `metadata.answers` names.
+- Dashboard: a Questions view in the rail after Decisions (`#questions`). Blocking questions come first in magenta, then open ones, then answered and abandoned ones folded. Each shows its Q-number, project, age, blocking flag, options, recommendation and interim choice, and links to the decisions that answered it. Decisions show "Answers Q…" links back.
+
+### Not in this change
+- Answering or editing a question from the screen; questions on Today. The questions in the hand-written OPEN_QUESTIONS.md files are not in the store, so they show only once card #1712 moves them in.
+
+### Tests
+- Core: group order and counts, a question reopening when its answer stops being live, a sensitive decision answering nothing, project and blocking filters, legacy `answers` matching only their own project, an empty store. API `questions_test.rs`: happy path, filters, a bad flag (400), empty, the key, no write route, and `answers` on decisions. Node `questions.test.js` for the screen's pure functions.
+
+## 2026-12-07 — Dashboard rail: the dialog browser is labelled "Dialogs" again (Mill Board #1715, D214)
+
+### Fixed
+- The #1686 shell labelled the dialog browser (#1651) "Sources", a word from the direction A mock, so the Dialogs tab D214 approved looked missing. The rail now reads Today, Search, Explore, Timeline, Decisions, Wiki, Dialogs, Admin. The route stays `#sources` and `#sources-<capture id>`, so existing links and the summary cards' "Dialog" button keep working. The palette still finds it by "sources".
+
+### Tests
+- `logic.test.js`: the rail's labels; "sources" and "dialogs" both reach the view in the palette, and "dia" ranks the Dialogs view first. `smoke.playwright.js`: at 390 px, the Decisions and Dialogs rail entries land on `#decisions` and `#sources` and show their screen's heading, so a missing entry or route fails.
+
+## 2026-12-07 — Generated decision and question files carry a seal CI can check (Mill Board #1712, D248, D249)
+
+### Added
+- `docs/design/pack-switch-plan.md`: the approved plan (D248) for switching every pack's DECISIONS.md and QUESTIONS.md to generated exports: inventory, preconditions, per-pack fold, switch order, checks and rollback. Answered legacy questions are frozen, not folded.
+- A markdown export (`decisions` and `questions` templates) ends with a seal line, `<!-- remind-me sha256:<hex>; verify: sed '$d' FILE | sha256sum -->`, the SHA-256 of every byte before it (`remind_me_core::export_seal`). CI can spot a hand edit with that one-liner and no store.
+- `rusty-remind-me export --verify PATH`: the same check, store-free; exits 1 and says why when the seal is missing or the body changed.
+
+### Changed
+- Every generated DECISIONS.md and OPEN_QUESTIONS.md gains one last line, so each changes once when regenerated; `--check` against an unsealed file reports it stale. The `decisions_jsonl` template is unchanged. No tool, argument or template name changed.
+
+### Tests
+- `export_seal` unit tests: known hash of `a\n`, byte-stable, edited body is a mismatch, missing or malformed seal. The decisions and questions export tests expect the sealed bytes; the CLI test covers `--verify` on a sealed, an edited and a missing file.
+
+## 2026-12-07 — Serde JSON security update
+
+### Security
+- Update the workspace lockfile to `serde_json` 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Advisory checks and the existing Rusty Mill library pins are unchanged.
+
 ## 2026-12-07 — Explore: an empty topic tree says so; the Source filter stays on the page
 
 ### Fixed

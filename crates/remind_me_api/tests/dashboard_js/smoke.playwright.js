@@ -22,7 +22,7 @@ const assert = require("node:assert/strict");
 const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
-const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"];
+const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Questions", "Wiki", "Dialogs", "Admin"];
 const ADMIN = ["Server", "Stats", "Wiki upkeep", "Projects", "Saved searches", "Keys and clients"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 
@@ -208,7 +208,7 @@ async function eachScreen(page, visit) {
     await page.keyboard.type("dialogs");
     await page.keyboard.press("Enter");
     await palette.waitFor({ state: "detached", timeout: 2000 });
-    assert.equal(new URL(page.url()).hash, "#sources", "the palette jumps to Sources");
+    assert.equal(new URL(page.url()).hash, "#sources", "the palette jumps to Dialogs");
 
     // A memory by id, through the palette, then by its URL.
     const id = await page.evaluate(() => SRS.page.memories[0] && SRS.page.memories[0].id);
@@ -372,6 +372,12 @@ async function eachScreen(page, visit) {
     await eachScreen(page, async v => {
       const wide = await page.evaluate(() => document.documentElement.scrollWidth);
       if (wide > 390) failures.push(`390px ${v} is ${wide}px wide`);
+      // #1715: Decisions and Dialogs are one tap from the rail and land on their screens.
+      const route = { Decisions: ["#decisions", "Decisions"], Dialogs: ["#sources", "Dialogs"] }[v];
+      if (route) {
+        assert.equal(new URL(page.url()).hash, route[0], `390px ${v} routes to ${route[0]}`);
+        await page.locator("#main h2", { hasText: route[1] }).first().waitFor({ timeout: 5000 });
+      }
       if (SHOTS && (v === "Search" || v === "Today")) await page.screenshot({ path: `${SHOTS}/mobile-${v.toLowerCase()}.png` });
     });
     await ctx.close();

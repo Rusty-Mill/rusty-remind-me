@@ -548,13 +548,36 @@ pub fn list(store: &Store<'_>) -> Result<ProjectList> {
 /// One project by name or alias. `Ok(None)` when it has no claims; an error
 /// naming the reason when its claims do not form a valid project.
 pub fn get(store: &Store<'_>, name: &str) -> Result<Option<Project>> {
+    get_from(store, &Claims::load(store)?, name)
+}
+
+/// Every project claim, read once and grouped by normalised subject, so a
+/// caller asking about many projects scans the store once rather than once
+/// per project (card #1720: proposals took 147 s scanning it per entity).
+pub(crate) struct Claims(BTreeMap<String, Vec<Memory>>);
+
+impl Claims {
+    /// Read every project claim in the store.
+    pub(crate) fn load(store: &Store<'_>) -> Result<Self> {
+        Ok(Self(claims_by_subject(store)?.0))
+    }
+
+    fn chain(&self, subject: &str) -> &[Memory] {
+        self.0
+            .get(&normalize_entity_name(subject))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// [`get`] over claims already read with [`Claims::load`].
+pub(crate) fn get_from(store: &Store<'_>, claims: &Claims, name: &str) -> Result<Option<Project>> {
     let subject = canonical_subject(store, name)?;
-    let chain = claims_for(store, &subject)?;
+    let chain = claims.chain(&subject);
     if chain.is_empty() {
         return Ok(None);
     }
     let mut invalid = Vec::new();
-    let project = project_from(store, &chain, &mut invalid)?;
+    let project = project_from(store, chain, &mut invalid)?;
     match invalid.into_iter().next() {
         Some(record) => Err(StoreError::Invalid(format!(
             "project '{}' is invalid: {}",
@@ -645,7 +668,7 @@ fn claims_for(store: &Store<'_>, subject: &str) -> Result<Vec<Memory>> {
 
 /// The entity's canonical name when `name` resolves (by name or alias), else
 /// `name` itself.
-fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
+pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(StoreError::Invalid("project name is empty".into()));
@@ -838,6 +861,10 @@ fn set_in(store: &Store<'_>, input: &SetInput) -> Result<WriteOutcome> {
 
     let subject = canonical_subject(store, &input.project)?;
     refuse_secret(&subject, "project name")?;
+    // Mill Board says which projects exist (D245, ADR-0043).
+    if let Some(board) = crate::board_projects::in_force(store) {
+        crate::board_projects::require(store, &board, &input.project)?;
+    }
     if let Some(ClaimValue::Parent(parent)) = input
         .claims
         .iter()

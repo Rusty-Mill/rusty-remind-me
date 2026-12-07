@@ -1068,6 +1068,54 @@ fn run_decisions(
 }
 
 /// Run a decisions op in the daemon and read its reply.
+const PROJECTS_USAGE: &str = "\
+Usage: rusty-remind-me projects refresh
+       rusty-remind-me projects reconcile [--json]
+  refresh fetches Mill Board's project list (REMIND_ME_MILL_BOARD_URL,
+  REMIND_ME_MILL_BOARD_TOKEN_FILE) into board_projects.json beside the store.
+  reconcile fetches the list (or uses the one in force) and prints how every
+  stored project name stands against it. It writes nothing, not even the
+  list, so run it before turning the list on. It reads through the daemon.";
+
+/// `projects refresh | reconcile` (card #1717, ADR-0043).
+fn run_projects(args: &[String], db_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["refresh"] => {
+            let board = remind_me_core::board_projects::HttpBoard::from_env()?
+                .ok_or("REMIND_ME_MILL_BOARD_URL is not set")?;
+            let dir = db_path.parent().ok_or("the store path has no folder")?;
+            let path = dir.join(remind_me_core::board_projects::CACHE_FILE_NAME);
+            let list = remind_me_core::board_projects::refresh_now(&board, &path)?;
+            println!(
+                "{} projects written to {}",
+                list.projects.len(),
+                path.display()
+            );
+            Ok(())
+        }
+        ["reconcile", rest @ ..] if rest.is_empty() || rest == ["--json"] => {
+            // Fetched here and passed in, so the dry run turns nothing on.
+            let board = match remind_me_core::board_projects::HttpBoard::from_env()? {
+                Some(source) => Some(remind_me_core::board_projects::fetch_now(&source)?),
+                None => None,
+            };
+            let op = Op::ProjectsReconcile { board };
+            let reply: serde_json::Value = daemon_plan(&mut daemon::existing_daemon(db_path)?, op)?;
+            if rest.is_empty() {
+                print!("{}", reply["markdown"].as_str().unwrap_or_default());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&reply["report"])?);
+            }
+            Ok(())
+        }
+        _ => {
+            eprintln!("{PROJECTS_USAGE}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn daemon_plan<T: serde::de::DeserializeOwned>(
     daemon: &mut remind_me_core::daemon::client::DaemonConnection,
     op: Op,
@@ -1078,6 +1126,7 @@ fn daemon_plan<T: serde::de::DeserializeOwned>(
 const EXPORT_USAGE: &str = "\
 Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
                               [--include-superseded] [--out <PATH> [--check]]
+       rusty-remind-me export --verify <PATH>
   Renders one project's view; prints to stdout unless --out names a file.
   TEMPLATE is decisions (the markdown DECISIONS.md log), questions (the
   OPEN_QUESTIONS.md list: open, then answered, then abandoned) or
@@ -1085,7 +1134,37 @@ Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
   with \"live\": false). --include-superseded applies to decisions only. --check writes nothing: it exits 0 when
   PATH already holds the rendered log, else prints \"stale: PATH\" and
   exits 1 (a missing file is stale). It reads through a daemon that is
-  already running and fails closed without one.";
+  already running and fails closed without one. A markdown export ends with
+  a seal line, the SHA-256 of every byte before it. --verify needs no store:
+  it exits 0 when PATH's seal holds, else prints why and exits 1. CI can run
+  the same check as `sed '$d' PATH | sha256sum`.";
+
+/// `export --verify PATH`, when those are the arguments: the store-free seal
+/// check (card #1712). `None` for every other `export` invocation.
+fn parse_export_verify(args: &[String]) -> Option<Result<std::path::PathBuf, String>> {
+    if args.first().map(String::as_str) != Some("--verify") {
+        return None;
+    }
+    Some(match args {
+        [_, path] => Ok(path.into()),
+        _ => Err(format!(
+            "Error: --verify takes exactly one PATH.\n{EXPORT_USAGE}"
+        )),
+    })
+}
+
+/// Check PATH's seal; prints why it fails. Ok(false) means it doesn't hold.
+fn export_seal_holds(path: &std::path::Path) -> Result<bool, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Error: cannot read {}: {e}", path.display()))?;
+    match remind_me_core::export_seal::verify(&text) {
+        Ok(()) => Ok(true),
+        Err(why) => {
+            println!("{}: {why}", path.display());
+            Ok(false)
+        }
+    }
+}
 
 /// Parsed `export` arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -1281,6 +1360,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", version_line());
         return Ok(());
     }
+    // Also ahead of the database: `export --verify` is the store-free seal
+    // check CI runs (card #1712), so it must not need, create or open a store.
+    if args.get(1).map(String::as_str) == Some("export") {
+        if let Some(path) = parse_export_verify(&args[2..]) {
+            let holds = path
+                .and_then(|p| export_seal_holds(&p))
+                .unwrap_or_else(|message| {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                });
+            if !holds {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     // Resolution lives in the core crate so `configure` below writes the same
     // path this opens. They disagreed before: this defaulted to `remind_me.db`
     // in the *current directory*, so the same command from two directories was
@@ -1332,6 +1427,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `None` unless the store synced once: its outbox still fills and
         // nothing else drains it (ADR-0032).
         let pruner = remind_me_core::sync::retention::start_pruner_for(&db.store());
+        // `None` unless REMIND_ME_MILL_BOARD_URL is set (ADR-0043).
+        let board = remind_me_core::board_projects::start_refresher_for(&db.store());
         // One read-only pass over the dialog store, if there is one (D132);
         // detached, since it never writes and must not hold up the server.
         let _dialog_check = remind_me_core::dialog_reconcile::start_for(&db.store());
@@ -1352,6 +1449,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(pruner) = pruner {
             pruner.stop();
+        }
+        if let Some(board) = board {
+            board.stop();
         }
         result?;
     } else {
@@ -1417,6 +1517,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             "daemon" => daemon::command(&args[2..], &db_path)?,
+            "projects" => run_projects(&args[2..], &db_path)?,
             // The hook-facing session commands (`session.rs`).
             "session"
             | "capture-transcript"
@@ -2845,6 +2946,35 @@ mod tests {
             export_is_current(&dir, "log\n").is_err(),
             "a directory is an error"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_verify_takes_one_path_and_checks_the_seal() {
+        assert_eq!(
+            parse_export_verify(&args(&["--template", "decisions"])),
+            None
+        );
+        assert_eq!(
+            parse_export_verify(&args(&["--verify", "D.md"])),
+            Some(Ok("D.md".into()))
+        );
+        for bad in [&["--verify"][..], &["--verify", "a", "b"]] {
+            assert!(
+                matches!(parse_export_verify(&args(bad)), Some(Err(_))),
+                "{bad:?}"
+            );
+        }
+        let dir = std::env::temp_dir().join(format!("rrm-export-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("DECISIONS.md");
+        let sealed = remind_me_core::export_seal::seal("| D1 | keep |\n");
+        std::fs::write(&path, &sealed).expect("write");
+        assert_eq!(export_seal_holds(&path), Ok(true));
+        std::fs::write(&path, sealed.replace("keep", "kept")).expect("write");
+        assert_eq!(export_seal_holds(&path), Ok(false), "hand edit");
+        assert!(export_seal_holds(&dir.join("missing.md")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
