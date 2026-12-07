@@ -402,6 +402,46 @@ mod tests {
     const CONNECTOR: &str = "connector-token-0123456789abcdef0123456789";
     const CAPTURE: &str = "capture-token-0123456789abcdef0123456789ab";
 
+    /// The admin verbs and the MCP tool answered with these exact keys while
+    /// `rusty_oauth_server` derived serde; `None` stayed `null`, never omitted.
+    #[test]
+    fn oauth_summaries_keep_their_serde_era_json_shape() {
+        let client = OAuthClientSummary {
+            client_id: "c1".into(),
+            client_name: None,
+            client_id_issued_at: Some(7),
+            redirect_uris: Some(vec!["https://a/cb".into()]),
+            access_tokens: 2,
+            refresh_tokens: 1,
+        };
+        assert_eq!(
+            oauth_client_json(&client),
+            serde_json::json!({
+                "client_id": "c1",
+                "client_name": null,
+                "client_id_issued_at": 7,
+                "redirect_uris": ["https://a/cb"],
+                "access_tokens": 2,
+                "refresh_tokens": 1,
+            })
+        );
+        let revoked = OAuthRevokeSummary {
+            client_id: "c1".into(),
+            client_name: Some("n".into()),
+            access_tokens: 2,
+            refresh_tokens: 1,
+        };
+        assert_eq!(
+            oauth_revoke_json(&revoked),
+            serde_json::json!({
+                "client_id": "c1",
+                "client_name": "n",
+                "access_tokens": 2,
+                "refresh_tokens": 1,
+            })
+        );
+    }
+
     #[test]
     fn a_capture_token_is_ready_only_when_long_visible_and_distinct() {
         assert_eq!(
