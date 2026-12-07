@@ -170,6 +170,16 @@ jobs:
       - name: node --test
         run: node --test crates/remind_me_api/tests/dashboard_js/*.test.js
 
+  export-seals:
+    # Generated DECISIONS.md and OPEN_QUESTIONS.md end with a seal over their
+    # exact bytes (Mill Board #1712, D249); a hand edit breaks it. Store-free.
+    name: generated pack files are unedited
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Recompute each seal listed in docs/handoff/packs.tsv
+        run: scripts/check_export_seals.sh rusty-remind-me
+
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.
   windows:
@@ -209,7 +219,7 @@ jobs:
     # The one check branch protection requires. A failed or cancelled job fails it.
     name: required-gate
     if: always()
-    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, dashboard-js, windows]
+    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, dashboard-js, export-seals, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job failed or was cancelled
