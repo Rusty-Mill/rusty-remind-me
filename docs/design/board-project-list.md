@@ -1,7 +1,7 @@
 # remind-me takes its project list from Mill Board
 
-Card #1717 (Mill Board, `kind:design`, `gate:owner`). Status: **draft, waiting on Nano's approval.**
-No code until approved. Expert answers: Q71, Q72 in `docs/handoff/OPEN_QUESTIONS.md`.
+Card #1717 (Mill Board, `kind:design`, `gate:owner`). Status: **approved** by Nano (decision card cmsg_012spbR8vYb6jWVUuV6ALzxuK7u3kbEi3afMHuuPxXieLk, 2026-12-07; D245-D247).
+Expert answers: Q71, Q72 in `docs/handoff/OPEN_QUESTIONS.md`.
 
 ## Why
 
@@ -15,14 +15,15 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
 
 1. **Port.** `remind_me_core` gets a `ProjectSource` port that returns `BoardProject { name,
    status: Active | Experiment | Paused | Archived, repos }`. No I/O in core.
-2. **Adapter.** It calls Mill Board's existing read, `POST /api/board_projects`, with the existing
-   `reqwest` in `remind_me_remote` (no new dependency). Config: `REMIND_ME_MILL_BOARD_URL` and
+2. **Adapter.** It calls Mill Board's existing read, `POST /api/board_projects`, with the
+   workspace's own `std` HTTP client (`sync/http.rs`, `http://` only; no new dependency). Config: `REMIND_ME_MILL_BOARD_URL` and
    `REMIND_ME_MILL_BOARD_TOKEN_FILE`. Unset means the feature is off and behaviour is as today.
    No change to Mill Board.
 3. **Last good list (Q71).** Kept in memory and written atomically to `board_projects.json` beside
    the store, with `fetched_at` and the URL. It is a rebuildable cache: not memories, no schema
-   change, no migration. Refresh at startup, every 10 minutes, and once on an unknown name (at most
-   once a minute). A failed fetch keeps the last list and marks it stale; `remind_me_server_status`
+   change, no migration. Refresh at daemon start, every 10 minutes, and on `rusty-remind-me projects
+   refresh`. (Built without the proposed refresh on an unknown name: that would put a network call
+   inside a write's lock.) A failed fetch keeps the last list and marks it stale; `remind_me_server_status`
    shows its age. Writes are never blocked by the board being down. If the feature is on but the
    list was never fetched, numbered writes fall back to today's ADR-0027 check.
 4. **Resolution.** A project name resolves when it is a board project's name, or an explicit alias
@@ -42,7 +43,8 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
 8. **`remind_me_project`** stays (removing it would be a D17 ask). Once the feature is on it refuses
    a claim for a name that is not on the board, and refuses status and repo predicates. That is a
    change to a public tool's behaviour, so it is listed here for approval (D3).
-9. **Dry-run report.** A read-only CLI, `rusty-remind-me projects reconcile --dry-run`, lists every
+9. **Dry-run report.** A read-only CLI, `rusty-remind-me projects reconcile`, fetches the list
+   without writing it (so it runs before the list is turned on) and lists every
    distinct `project` value on stored memories with its count and how it resolves (board name,
    alias, normalised suggestion, ambiguous, unknown), every ADR-0027 project not on the board, and
    the board's own spelling-duplicate pairs. It writes nothing. Nano reviews it before any alias is
@@ -93,3 +95,14 @@ scope here.
 
 Mill Board's registry and API, the GitHub repo list (#1716), and renaming `project` on existing
 memories in bulk without a dry run and Nano's go.
+
+## As built (PR #500)
+
+Steps 1 to 5, 7, 9 and 10, plus the off-board refusal in step 8. Still to do, as a separate
+change: retiring `project.status` and `project.repo` claims (D245 part 2, which touches the
+ADR-0027 projection) and stopping the 60-day dormant proposal for board projects.
+
+Rollout on the remindme host: run `rusty-remind-me projects reconcile` (writes nothing), send the
+report to Nano, add the aliases he approves (for example `let-em-loose` on the `let_em_loose`
+entity), then set `REMIND_ME_MILL_BOARD_URL` and `REMIND_ME_MILL_BOARD_TOKEN_FILE` for the store
+daemon. Until those are set nothing changes.

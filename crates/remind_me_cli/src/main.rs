@@ -1068,6 +1068,54 @@ fn run_decisions(
 }
 
 /// Run a decisions op in the daemon and read its reply.
+const PROJECTS_USAGE: &str = "\
+Usage: rusty-remind-me projects refresh
+       rusty-remind-me projects reconcile [--json]
+  refresh fetches Mill Board's project list (REMIND_ME_MILL_BOARD_URL,
+  REMIND_ME_MILL_BOARD_TOKEN_FILE) into board_projects.json beside the store.
+  reconcile fetches the list (or uses the one in force) and prints how every
+  stored project name stands against it. It writes nothing, not even the
+  list, so run it before turning the list on. It reads through the daemon.";
+
+/// `projects refresh | reconcile` (card #1717, ADR-0043).
+fn run_projects(args: &[String], db_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["refresh"] => {
+            let board = remind_me_core::board_projects::HttpBoard::from_env()?
+                .ok_or("REMIND_ME_MILL_BOARD_URL is not set")?;
+            let dir = db_path.parent().ok_or("the store path has no folder")?;
+            let path = dir.join(remind_me_core::board_projects::CACHE_FILE_NAME);
+            let list = remind_me_core::board_projects::refresh_now(&board, &path)?;
+            println!(
+                "{} projects written to {}",
+                list.projects.len(),
+                path.display()
+            );
+            Ok(())
+        }
+        ["reconcile", rest @ ..] if rest.is_empty() || rest == ["--json"] => {
+            // Fetched here and passed in, so the dry run turns nothing on.
+            let board = match remind_me_core::board_projects::HttpBoard::from_env()? {
+                Some(source) => Some(remind_me_core::board_projects::fetch_now(&source)?),
+                None => None,
+            };
+            let op = Op::ProjectsReconcile { board };
+            let reply: serde_json::Value = daemon_plan(&mut daemon::existing_daemon(db_path)?, op)?;
+            if rest.is_empty() {
+                print!("{}", reply["markdown"].as_str().unwrap_or_default());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&reply["report"])?);
+            }
+            Ok(())
+        }
+        _ => {
+            eprintln!("{PROJECTS_USAGE}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn daemon_plan<T: serde::de::DeserializeOwned>(
     daemon: &mut remind_me_core::daemon::client::DaemonConnection,
     op: Op,
@@ -1332,6 +1380,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `None` unless the store synced once: its outbox still fills and
         // nothing else drains it (ADR-0032).
         let pruner = remind_me_core::sync::retention::start_pruner_for(&db.store());
+        // `None` unless REMIND_ME_MILL_BOARD_URL is set (ADR-0043).
+        let board = remind_me_core::board_projects::start_refresher_for(&db.store());
         // One read-only pass over the dialog store, if there is one (D132);
         // detached, since it never writes and must not hold up the server.
         let _dialog_check = remind_me_core::dialog_reconcile::start_for(&db.store());
@@ -1352,6 +1402,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(pruner) = pruner {
             pruner.stop();
+        }
+        if let Some(board) = board {
+            board.stop();
         }
         result?;
     } else {
@@ -1417,6 +1470,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             "daemon" => daemon::command(&args[2..], &db_path)?,
+            "projects" => run_projects(&args[2..], &db_path)?,
             // The hook-facing session commands (`session.rs`).
             "session"
             | "capture-transcript"

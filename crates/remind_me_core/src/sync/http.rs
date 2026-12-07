@@ -56,8 +56,9 @@ fn parse_url(url: &str) -> Result<ParsedUrl, HttpError> {
     })
 }
 
-/// One `POST` of a JSON body, as one request/response round-trip.
-fn post(url: &str, body: &str) -> Result<(u16, String), HttpError> {
+/// One `POST` of a JSON body, as one request/response round-trip, with an
+/// `Authorization: Bearer` header when `bearer` is given.
+fn post(url: &str, body: &str, bearer: Option<&str>) -> Result<(u16, String), HttpError> {
     let parsed = parse_url(url)?;
     use std::net::ToSocketAddrs;
     let addr = (parsed.host.as_str(), parsed.port)
@@ -70,8 +71,9 @@ fn post(url: &str, body: &str) -> Result<(u16, String), HttpError> {
     stream.set_read_timeout(Some(IO_TIMEOUT)).ok();
     stream.set_write_timeout(Some(IO_TIMEOUT)).ok();
 
+    let auth = bearer.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
     let request_text = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\n\
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\n{auth}\
          Content-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
         path = parsed.path_and_query,
         host = parsed.host,
@@ -102,7 +104,14 @@ fn post(url: &str, body: &str) -> Result<(u16, String), HttpError> {
 /// not share a secret with — a user-configured notification webhook, where
 /// any credential belongs in the URL the service itself issued.
 pub fn post_json_unauthenticated(url: &str, body: &str) -> Result<(u16, String), HttpError> {
-    post(url, body)
+    post(url, body, None)
+}
+
+/// POST JSON with a bearer token, for a service this node holds a token for
+/// (Mill Board's project list, [`crate::board_projects`]). The server must
+/// frame its reply with `Content-Length`: chunked replies are not decoded.
+pub fn post_json_bearer(url: &str, token: &str, body: &str) -> Result<(u16, String), HttpError> {
+    post(url, body, Some(token))
 }
 
 #[cfg(test)]

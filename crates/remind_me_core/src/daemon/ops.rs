@@ -66,6 +66,14 @@ pub enum Op {
         #[serde(default)]
         refs: crate::decisions_backfill::RefOptions,
     },
+    /// How the stored project names stand against Mill Board's list, as
+    /// `{markdown, report}`; see [`crate::project_reconcile`]. Against
+    /// `board` when given (fetched by the caller, so a dry run need not turn
+    /// the list on), else the list in force. Writes nothing.
+    ProjectsReconcile {
+        #[serde(default)]
+        board: Option<crate::board_projects::BoardList>,
+    },
     /// One project's decisions as a markdown log; see [`crate::decisions_log`].
     DecisionsLog {
         project: String,
@@ -425,6 +433,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             project,
             source,
         )),
+        Op::ProjectsReconcile { board } => projects_reconcile(store, board.clone()),
         Op::DecisionsLog {
             project,
             include_superseded,
@@ -656,6 +665,21 @@ fn seed_summary(snapshot: &crate::topic_seed::Snapshot) -> Value {
         "memories": snapshot.nodes.iter().filter(|n| n.depth == 1).map(|n| n.size).sum::<usize>(),
         "nodes_per_level": levels,
     })
+}
+
+/// [`Op::ProjectsReconcile`]: refused until a board list is in force.
+fn projects_reconcile(
+    store: &Store<'_>,
+    board: Option<crate::board_projects::BoardList>,
+) -> Result<Value, String> {
+    let board = board.or_else(|| crate::board_projects::in_force(store)).ok_or(
+        "no Mill Board project list: set REMIND_ME_MILL_BOARD_URL and REMIND_ME_MILL_BOARD_TOKEN_FILE",
+    )?;
+    let report = crate::project_reconcile::report(store, &board).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "markdown": crate::project_reconcile::render(&report),
+        "report": report,
+    }))
 }
 
 fn to_value<T: Serialize>(result: crate::db::Result<T>) -> Result<Value, String> {
