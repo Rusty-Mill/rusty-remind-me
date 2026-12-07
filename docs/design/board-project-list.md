@@ -1,7 +1,7 @@
 # remind-me takes its project list from Mill Board
 
 Card #1717 (Mill Board, `kind:design`, `gate:owner`). Status: **draft, waiting on Nano's approval.**
-No code until approved. Expert answers: Q69, Q70 in `docs/handoff/OPEN_QUESTIONS.md`.
+No code until approved. Expert answers: Q71, Q72 in `docs/handoff/OPEN_QUESTIONS.md`.
 
 ## Why
 
@@ -19,7 +19,7 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
    `reqwest` in `remind_me_remote` (no new dependency). Config: `REMIND_ME_MILL_BOARD_URL` and
    `REMIND_ME_MILL_BOARD_TOKEN_FILE`. Unset means the feature is off and behaviour is as today.
    No change to Mill Board.
-3. **Last good list (Q69).** Kept in memory and written atomically to `board_projects.json` beside
+3. **Last good list (Q71).** Kept in memory and written atomically to `board_projects.json` beside
    the store, with `fetched_at` and the URL. It is a rebuildable cache: not memories, no schema
    change, no migration. Refresh at startup, every 10 minutes, and once on an unknown name (at most
    once a minute). A failed fetch keeps the last list and marks it stale; `remind_me_server_status`
@@ -73,12 +73,12 @@ scope here.
 
 - **A. ADR-0027 project records once the board decides existence.** Answered: **keep them for
   stage, path, parent and tracker**; drop status and repo claims; refuse projects not on the board
-  (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuFg9GBbPdySQnANnNwJ9AyF, 2026-12-07).
+  (D245; Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuFg9GBbPdySQnANnNwJ9AyF, 2026-12-07).
 - **B. Who may add an alias that maps a name to a board project.** Answered: **any writer, as
-  today** (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuKuAGCHNP7csLvku9o8gLWc, 2026-12-07).
+  today** (D246; Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuKuAGCHNP7csLvku9o8gLWc, 2026-12-07).
   No change to the alias write path; the dry-run report lists aliases so a bad one can be seen.
 - **C. Paused and archived projects and numbered decisions.** Answered: **both still take
-  numbered D/Q**, status shown, not enforced (Nano, decision card
+  numbered D/Q**, status shown, not enforced (D247; Nano, decision card
   cmsg_012spbR8vYb6jWVUuV6ALzxuRYHtDpxfM2BxhCYhpB7e4s, 2026-12-07).
 
 ## Build order after approval
