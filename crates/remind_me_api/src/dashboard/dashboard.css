@@ -330,7 +330,8 @@ a.act,button.act{transition:none;display:inline-flex;align-items:center;border:1
 .dec-group summary{cursor:pointer;margin-bottom:8px;min-height:32px;display:flex;align-items:center}
 .dec-t{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--cyan-fill);border-radius:6px;padding:10px 14px}
 .dec-t[data-g=due],.dec-t[data-g=contradicted]{border-left-color:var(--mag)}
-.dec-t[data-g=resolved]{border-left-color:var(--line2)}
+.dec-t[data-g=resolved],.dec-t[data-g=answered],.dec-t[data-g=abandoned]{border-left-color:var(--line2)}
+.dec-t[data-g=blocking]{border-left-color:var(--mag)}
 .dec-ref{font:700 16px/1 var(--num);letter-spacing:.02em;color:var(--ink)}
 .dec-s{margin:6px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
 .dec-why{margin:0 0 4px;color:var(--mute);overflow-wrap:anywhere}
