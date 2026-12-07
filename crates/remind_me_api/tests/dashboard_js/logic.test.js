@@ -207,7 +207,7 @@ test("routeHash is parseRoute's inverse", () => {
 
 test("every rail view routes, and Admin is last and quiet", () => {
   for (const n of L.NAV) assert.equal(L.parseRoute("#" + n.id).view, n.id);
-  assert.deepEqual(L.NAV.map(n => n.label), ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Sources", "Admin"]);
+  assert.deepEqual(L.NAV.map(n => n.label), ["Today", "Search", "Explore", "Timeline", "Decisions", "Questions", "Wiki", "Sources", "Admin"]);
   assert.equal(L.NAV.at(-1).quiet, true);
 });
 
