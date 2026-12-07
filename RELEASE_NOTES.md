@@ -7,11 +7,13 @@ Dated entries, newest first. One entry per merged pull request.
 ### Fixed
 - The #1686 shell labelled the dialog browser (#1651) "Sources", a word from the direction A mock, so the Dialogs tab D214 approved looked missing. The rail now reads Today, Search, Explore, Timeline, Decisions, Wiki, Dialogs, Admin. The route stays `#sources` and `#sources-<capture id>`, so existing links and the summary cards' "Dialog" button keep working. The palette still finds it by "sources".
 
-### Security
-- `Cargo.lock`: serde_json 1.0.151 → 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (lockfile only; cargo-deny was failing on `main`'s lockfile).
-
 ### Tests
 - `logic.test.js`: the rail's labels; "sources" and "dialogs" both reach the view in the palette, and "dia" ranks the Dialogs view first. `smoke.playwright.js`: at 390 px, the Decisions and Dialogs rail entries land on `#decisions` and `#sources` and show their screen's heading, so a missing entry or route fails.
+
+## 2026-12-07 — Serde JSON security update
+
+### Security
+- Update the workspace lockfile to `serde_json` 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Advisory checks and the existing Rusty Mill library pins are unchanged.
 
 ## 2026-12-07 — Explore: an empty topic tree says so; the Source filter stays on the page
 
