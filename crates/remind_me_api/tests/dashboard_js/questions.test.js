@@ -47,3 +47,70 @@ test("blockingLabel says the flag in words and nothing for legacy rows", () => {
   assert.equal(Q.blockingLabel({ blocking: "n" }), "Not blocking");
   assert.equal(Q.blockingLabel({}), "");
 });
+
+// A project switch (PR #503 review): the screen shows only a payload loaded
+// for the project now picked, so project A's rows and blocking count never
+// appear under B while B loads, after B loads, or after B fails.
+test("a project switch never shows the previous project's questions or count", async () => {
+  const A = { counts: { blocking: 2, open: 0, answered: 0, abandoned: 0 }, questions: [{ id: "a1", group: "blocking" }, { id: "a2", group: "blocking" }] };
+  const B = { counts: { blocking: 0, open: 1, answered: 0, abandoned: 0 }, questions: [{ id: "b1", group: "open" }] };
+  const pending = [];
+  globalThis.render = () => {};
+  globalThis.api = path => new Promise((resolve, reject) => pending.push({ path, resolve, reject }));
+  globalThis.S = { project: "A" };
+
+  const a = Q.loadQuestions();
+  pending.shift().resolve(A);
+  await a;
+  assert.equal(Q.shownQuestions(Q.QS, "A"), A);
+
+  // B pending: nothing of A's shows under B, and there is no error yet.
+  S.project = "B";
+  const b = Q.loadQuestions();
+  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
+  assert.equal(Q.questionsError(Q.QS, "B"), null);
+
+  // B succeeds: B's own rows and count.
+  pending.shift().resolve(B);
+  await b;
+  assert.deepEqual(Q.shownQuestions(Q.QS, "B").questions.map(q => q.id), ["b1"]);
+  assert.equal(Q.shownQuestions(Q.QS, "B").counts.blocking, 0);
+
+  // Back to A, then B fails: the error shows and neither A's nor B's old payload does.
+  S.project = "A";
+  const a2 = Q.loadQuestions(true);
+  pending.shift().resolve(A);
+  await a2;
+  S.project = "B";
+  const failed = Q.loadQuestions(true);
+  pending.shift().reject(new Error("offline"));
+  await failed;
+  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
+  assert.match(Q.questionsError(Q.QS, "B"), /offline/);
+  assert.equal(Q.shownQuestions(Q.QS, "A"), null, "A's payload is not kept as B's either");
+
+  // The all-projects sentinel is a project of its own.
+  S.project = "";
+  const all = Q.loadQuestions();
+  assert.equal(Q.shownQuestions(Q.QS, ""), null);
+  pending.shift().resolve(A);
+  await all;
+  assert.equal(Q.shownQuestions(Q.QS, ""), A);
+  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
+});
+
+test("only the latest request lands", async () => {
+  const pending = [];
+  globalThis.render = () => {};
+  globalThis.api = () => new Promise(resolve => pending.push(resolve));
+  globalThis.S = { project: "X" };
+  const first = Q.loadQuestions(true);
+  S.project = "Y";
+  const second = Q.loadQuestions(true);
+  pending[1]({ counts: { blocking: 0, open: 0, answered: 0, abandoned: 0 }, questions: [] });
+  await second;
+  pending[0]({ counts: { blocking: 9, open: 0, answered: 0, abandoned: 0 }, questions: [] });
+  await first;
+  assert.equal(Q.shownQuestions(Q.QS, "Y").counts.blocking, 0);
+  assert.equal(Q.shownQuestions(Q.QS, "X"), null);
+});

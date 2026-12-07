@@ -48,16 +48,18 @@ function blockingLabel(q) {
   return "";
 }
 
-if (typeof module !== "undefined") {
-  const L = require("./logic.js");
-  globalThis.plural = L.plural;
-  module.exports = { QUESTION_GROUPS, questionsPath, groupQuestions, refName, questionAge, blockingLabel };
-}
-
 // --- State and loading ------------------------------------------------------
 
-/** The screen's own state: what was loaded for which project, and the group filter. */
-const QS = { key: null, loading: false, error: null, data: null, group: "" };
+/** The screen's own state: the project last asked for (`key`), the payload
+ * and the project it belongs to (`dataKey`), and the group filter. */
+const QS = { key: null, loading: false, error: null, data: null, dataKey: null, group: "" };
+
+/** The payload to show for `project` ("" is every project): only one loaded
+ * for that project, so a switch never shows the last project's rows or count. */
+const shownQuestions = (qs, project) => (qs.data && qs.dataKey === project ? qs.data : null);
+
+/** The load error to show for `project`, if the last request was for it. */
+const questionsError = (qs, project) => (qs.key === project ? qs.error : null);
 
 let questionsTicket = 0;
 /** Load questions for the chip's project, unless already loaded for it.
@@ -71,8 +73,11 @@ async function loadQuestions(force = false) {
   let res = null, error = "";
   try { res = await api(questionsPath(key)); } catch (e) { error = ": " + (e.message || e); }
   if (ticket !== questionsTicket) return;
-  if (res && res.counts) QS.data = res;
-  else QS.error = "Could not load questions" + (error || (res && res.error ? ": " + res.error : "."));
+  if (res && res.counts) { QS.data = res; QS.dataKey = key; }
+  else {
+    QS.data = null; QS.dataKey = null;
+    QS.error = "Could not load questions" + (error || (res && res.error ? ": " + res.error : "."));
+  }
   QS.loading = false;
   render();
 }
@@ -81,20 +86,22 @@ async function loadQuestions(force = false) {
 
 function questionsView() {
   loadQuestions();
-  const counts = QS.data ? QS.data.counts : null;
+  const data = shownQuestions(QS, S.project);
+  const counts = data ? data.counts : null;
   return h("div", null,
     h("div", { class: "head" },
       h("div", null, h("h2", null, "Questions"),
         counts && h("p", { class: "meta", style: "margin:2px 0 0" },
           counts.blocking ? h("b", { class: "dec-mag" }, plural(counts.blocking, "blocking question") + " waiting on you") : "Nothing blocks on you")),
       h("button", { type: "button", onclick: () => loadQuestions(true), disabled: QS.loading }, QS.loading && spinner(), "Refresh")),
-    questionsBody());
+    questionsBody(data));
 }
 
-function questionsBody() {
-  if (QS.error) return note("err", QS.error);
-  if (!QS.data) return h("div", { role: "status" }, spinner(), " Loading questions");
-  const { counts, questions } = QS.data;
+function questionsBody(data) {
+  const error = questionsError(QS, S.project);
+  if (error) return note("err", error);
+  if (!data) return h("div", { role: "status" }, spinner(), " Loading questions");
+  const { counts, questions } = data;
   const groups = groupQuestions(questions);
   const shown = QUESTION_GROUPS.filter(g => !QS.group || QS.group === g.id);
   return h("div", null,
@@ -134,4 +141,10 @@ function questionTicket(q) {
     extra("Interim", q.interim),
     q.answered_by.length > 0 && h("div", { class: "dec-chain" }, h("span", { class: "lbl" }, "Answered by"),
       q.answered_by.map(d => h("a", { href: routeHash("item", d.id), title: "Open this decision" }, refName(d)))));
+}
+
+if (typeof module !== "undefined") {
+  const L = require("./logic.js");
+  globalThis.plural = L.plural;
+  module.exports = { QUESTION_GROUPS, questionsPath, groupQuestions, refName, questionAge, blockingLabel, QS, shownQuestions, questionsError, loadQuestions };
 }
