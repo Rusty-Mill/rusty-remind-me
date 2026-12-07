@@ -272,55 +272,82 @@ async function loadServerStatus() {
   a.loading = false; render();
 }
 
-/** POST /api/admin/{verb} with the admin session's key: `{ok, result}`, or
+/** Thrown for an admin reply whose session ended or was replaced while it
+ * was in flight: the caller drops it without touching state. */
+class AdminSessionEnded extends Error {}
+
+/** POST /api/admin/{verb} with the admin session's key: the result, or
  * throws with the server's refusal. A 401 or 403 means the key typed is not
- * an admin key: the session ends, and the page says how to issue one. */
+ * an admin key: the session ends, and the page says how to issue one. A
+ * reply for a session that is no longer current throws AdminSessionEnded. */
 async function adminCall(verb, args) {
+  const session = adminSessionId;
   if (!adminKey) throw new Error("Start an admin session first.");
   const res = await api("/admin/" + verb, { method: "POST", body: args || {}, raw: true, admin: true });
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401 || res.status === 403) { endAdminSession(); S.admin.notAdmin = true; }
+  if (session !== adminSessionId) throw new AdminSessionEnded("The admin session ended.");
+  if (res.status === 401 || res.status === 403) { endAdminSession(); S.admin.notAdmin = true; render(); }
   if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
   return body.result;
+}
+
+/** Run `work` for the current admin session, then `land` its outcome
+ * (`{ok}` or `{err}`) only if that session is still the current one. */
+async function inAdminSession(work, land) {
+  const session = adminSessionId;
+  let outcome;
+  try { outcome = { ok: await work() }; } catch (e) { outcome = { err: e.message }; }
+  if (session !== adminSessionId) return;
+  land(outcome);
+  render();
 }
 
 /** Run one of Admin's maintenance buttons; its outcome shows beside it. */
 async function runAdminAction(action) {
   const a = S.admin;
   a.running = action.label; render();
-  try { a.outcomes[action.label] = { ok: adminSummary(action.verb, await adminCall(action.verb, action.args)) }; }
-  catch (e) { a.outcomes[action.label] = { err: e.message }; }
-  a.running = ""; render();
-  if (action.verb === "backup") loadServerStatus();
+  await inAdminSession(async () => adminSummary(action.verb, await adminCall(action.verb, action.args)), o => {
+    a.outcomes[action.label] = o; a.running = "";
+    if (action.verb === "backup" && o.ok) loadServerStatus();
+  });
 }
 
 /** The named API keys and the remote connector's clients. */
 async function loadKeysAndClients() {
   const a = S.admin;
   a.running = "keys"; a.outcomes.keys = null; render();
-  try {
-    a.keys = (await adminCall("api-key", { action: "list" })).keys || [];
-    a.clients = (await adminCall("revoke-clients", {})).clients || [];
-  } catch (e) { a.outcomes.keys = { err: e.message }; }
-  a.running = ""; render();
+  await inAdminSession(async () => ({
+    keys: (await adminCall("api-key", { action: "list" })).keys || [],
+    clients: (await adminCall("revoke-clients", {})).clients || [],
+  }), o => {
+    a.running = "";
+    if (o.err) a.outcomes.keys = { err: o.err }; else { a.keys = o.ok.keys; a.clients = o.ok.clients; }
+  });
 }
 
-/** Issue a key; the plaintext lives on `S.admin.issued` until dismissed. */
+/** Issue a key; the plaintext lives on `S.admin.issued` until dismissed or
+ * the admin session ends, and never lands in a later session. */
 async function issueKey(name, scope) {
+  const session = adminSessionId;
   const result = await adminCall("api-key", { action: "issue", name, scope });
+  if (session !== adminSessionId) throw new AdminSessionEnded("The admin session ended.");
   S.admin.issued = { name: result.name, scope: result.scope, key: result.key };
   await loadKeysAndClients();
 }
 
 async function revokeKey(name) {
+  const session = adminSessionId;
   await adminCall("api-key", { action: "revoke", name });
   await loadKeysAndClients();
+  if (session !== adminSessionId) return;
   S.admin.outcomes.keys = { ok: "Revoked the key " + name + "." }; render();
 }
 
 async function revokeClient(id) {
+  const session = adminSessionId;
   const r = await adminCall("revoke-clients", { client_id: id });
   await loadKeysAndClients();
+  if (session !== adminSessionId) return;
   S.admin.outcomes.keys = { ok: adminSummary("revoke-clients", r) }; render();
 }
 

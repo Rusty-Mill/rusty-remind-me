@@ -59,7 +59,6 @@ const stored = page => page.evaluate(() => Object.keys(localStorage).map(k => lo
     await page.getByText("That key is not an admin key").waitFor();
     await page.getByRole("button", { name: "Start admin session" }).first().waitFor(); // the refused session ended
     await page.getByText(`rusty-remind-me admin api-key '{"action":"issue","name":"dashboard-admin","scope":"admin"}'`).first().waitFor();
-    await page.getByText(/admin route requires an admin key/).waitFor();
     if (errors.length) failures.push("flat key page errors: " + errors.join("; "));
     await ctx.close();
   }

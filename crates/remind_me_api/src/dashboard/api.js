@@ -23,18 +23,25 @@ function setApiKey(key) {
 }
 
 let adminKey = "";
+// Which admin session this is. Starting or ending one moves it on, so an
+// admin reply that lands later sees it changed and leaves the state alone.
+let adminSessionId = 0;
 
 /** Start an admin session with `key`, held in memory only. */
 function startAdminSession(key) {
-  adminKey = String(key || "").trim();
+  const k = String(key || "").trim();
+  if (!k) return false;
+  endAdminSession();
+  adminKey = k;
   S.admin.notAdmin = false;
-  return adminKey !== "";
+  return true;
 }
 
 /** End the admin session: drop the key and everything it showed, the
  * just-issued key first. */
 function endAdminSession() {
   adminKey = "";
+  adminSessionId++;
   Object.assign(S.admin, { issued: null, keys: null, clients: null, outcomes: {}, running: "" });
 }
 
@@ -50,9 +57,9 @@ function askForKey() {
 
 async function api(path, opts = {}) {
   const url = path.startsWith("http") ? path : API + path;
-  const key = opts.admin ? adminKey : apiKey;
   const { admin, ...init } = opts;
-  const send = () => fetch(url, {
+  // Read the key at each send: a retry after the key form uses the new one.
+  const send = (key = admin ? adminKey : apiKey) => fetch(url, {
     ...init,
     headers: {
       "Content-Type": "application/json",
