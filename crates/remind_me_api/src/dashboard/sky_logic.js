@@ -128,8 +128,9 @@ function skyAction(star) {
 
 const skyCount = (n, word, many = word + "s") => n + " " + (n === 1 ? word : many);
 
-/** A line saying what the level shows. */
-function skySummary(graph, stars) {
+/** A line saying what the level shows. An empty unfiltered root means the
+ * server has no topic tree yet, not that the filters hid everything. */
+function skySummary(graph, stars, filtered = false) {
   if (!graph) return "";
   const topics = stars.filter(s => s.kind === "topic").length;
   const mems = stars.filter(s => s.kind === "memory").length;
@@ -138,7 +139,9 @@ function skySummary(graph, stars) {
   if (mems) parts.push(skyCount(mems, "memory", "memories"));
   const more = stars.find(s => s.kind === "more");
   if (more) parts.push(more.label);
-  return parts.length ? parts.join(" · ") : "Nothing here under these filters.";
+  if (parts.length) return parts.join(" · ");
+  if (graph.focus === "root" && !filtered) return "No topics yet: this server's topic tree has not been built.";
+  return filtered ? "Nothing here under these filters." : "Nothing here.";
 }
 
 if (typeof module !== "undefined") {

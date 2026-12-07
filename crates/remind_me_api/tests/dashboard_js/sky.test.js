@@ -88,7 +88,11 @@ test("skyAction: topic focuses, memory opens its item, entity its page, cluster 
 test("skySummary counts what the level shows", () => {
   const graph = { focus: "x" };
   assert.equal(K.skySummary(graph, [topic("topic:A", 1), mem(1), mem(2)]), "1 topic · 2 memories");
-  assert.equal(K.skySummary(graph, []), "Nothing here under these filters.");
+  assert.equal(K.skySummary(graph, []), "Nothing here.");
+  assert.equal(K.skySummary(graph, [], true), "Nothing here under these filters.");
+  // An empty root with nothing filtered: no topic tree, not hidden by filters.
+  assert.equal(K.skySummary({ focus: "root" }, []), "No topics yet: this server's topic tree has not been built.");
+  assert.equal(K.skySummary({ focus: "root" }, [], true), "Nothing here under these filters.");
   assert.equal(K.skySummary(null, []), "");
 });
 

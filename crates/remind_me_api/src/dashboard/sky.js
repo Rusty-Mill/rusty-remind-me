@@ -267,6 +267,9 @@ function skyMembersPanel() {
 }
 
 /** Explore with no entity open: the constellation. */
+/** Whether the project chip or a sky filter narrows what is shown. */
+const skyFiltered = () => !!(S.project || Object.values(S.sky.filters).some(Boolean));
+
 function skyView() {
   const sky = S.sky;
   if (sky.key !== skyKey() && !sky.loading) queueMicrotask(loadSky);
@@ -280,7 +283,7 @@ function skyView() {
       sky.loading && h("div", { class: "sky-status", role: "status" }, spinner(), "Reading the graph"),
       h("div", { class: "sky-hint" }, "Click or scroll into a star to go deeper; scroll out to go up. Drag to pan.")),
     h("div", { class: "row between", style: "margin-top:8px" },
-      h("span", { class: "meta", role: "status" }, skySummary(sky.graph, stars)),
+      h("span", { class: "meta", role: "status" }, skySummary(sky.graph, stars, skyFiltered())),
       sky.graph && sky.graph.truncated && h("span", { class: "meta" }, "Capped at " + sky.graph.cap + " stars: narrow with the filters.")),
     skyMembersPanel(),
     h("nav", { class: "sky-list", "aria-label": "Stars" }, stars.map(s =>
