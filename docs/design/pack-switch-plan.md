@@ -203,8 +203,17 @@ on update) and Q49 (high-water mark).
 
 ## 7. Host prompt (read-only, before any switch)
 
+0. Read only through the running store. `export` without `--check` opens the
+   store itself (`Store::open`): it connects to the daemon, or starts one,
+   or falls back to opening the database locally with its write-capable
+   housekeeping. So read through the running server instead (MCP
+   `remind_me_export_memories` with `template` and `project`, inline
+   content). Use the CLI only after `systemctl is-active remind-me-store`
+   says active, and stop if its output says it opened the store itself.
+   `decisions import` without `--apply` already reads through a running
+   daemon and fails closed without one.
 1. Ceiling: for each project in §1, `export --template decisions_jsonl
-   --project <p>` and report the highest `number`; any ≥ 1001 that is not a
+   --project <p>` (after step 0) and report the highest `number`; any ≥ 1001 that is not a
    `next` issue stops the switch. jsonl leaves out deleted, sensitive and
    quarantined rows and other types, so this is narrower than D208 (1)'s
    scan; good enough to find a legacy n ≥ 1001, which can only cause

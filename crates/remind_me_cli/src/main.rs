@@ -1312,6 +1312,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", version_line());
         return Ok(());
     }
+    // Also ahead of the database: `export --verify` is the store-free seal
+    // check CI runs (card #1712), so it must not need, create or open a store.
+    if args.get(1).map(String::as_str) == Some("export") {
+        if let Some(path) = parse_export_verify(&args[2..]) {
+            let holds = path
+                .and_then(|p| export_seal_holds(&p))
+                .unwrap_or_else(|message| {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                });
+            if !holds {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     // Resolution lives in the core crate so `configure` below writes the same
     // path this opens. They disagreed before: this defaulted to `remind_me.db`
     // in the *current directory*, so the same command from two directories was
@@ -1408,18 +1424,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_decisions(&db_path, parsed)?;
             }
             "export" => {
-                if let Some(path) = parse_export_verify(&args[2..]) {
-                    let holds =
-                        path.and_then(|p| export_seal_holds(&p))
-                            .unwrap_or_else(|message| {
-                                eprintln!("{message}");
-                                std::process::exit(1);
-                            });
-                    if !holds {
-                        std::process::exit(1);
-                    }
-                    return Ok(());
-                }
                 let parsed = match parse_export_args(&args[2..]) {
                     Ok(parsed) => parsed,
                     Err(message) => {
