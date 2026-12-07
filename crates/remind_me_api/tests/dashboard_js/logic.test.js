@@ -207,7 +207,7 @@ test("routeHash is parseRoute's inverse", () => {
 
 test("every rail view routes, and Admin is last and quiet", () => {
   for (const n of L.NAV) assert.equal(L.parseRoute("#" + n.id).view, n.id);
-  assert.deepEqual(L.NAV.map(n => n.label), ["Today", "Search", "Explore", "Timeline", "Decisions", "Questions", "Wiki", "Sources", "Admin"]);
+  assert.deepEqual(L.NAV.map(n => n.label), ["Today", "Search", "Explore", "Timeline", "Decisions", "Questions", "Wiki", "Dialogs", "Admin"]);
   assert.equal(L.NAV.at(-1).quiet, true);
 });
 
@@ -230,11 +230,12 @@ test("paletteItems: empty lists views and projects, not every wiki page", () => 
 
 test("paletteItems: spoken words reach the view, label prefix ranks first", () => {
   assert.equal(L.paletteItems("dialogs")[0].view, "sources");
+  assert.equal(L.paletteItems("sources")[0].view, "sources"); // the rail's old label (#1715)
   assert.equal(L.paletteItems("home")[0].view, "today");
   assert.equal(L.paletteItems("settings")[0].view, "admin");
   const w = L.paletteItems("dia", { pages: [{ slug: "dialog-store", title: "Dialog store" }] });
-  assert.equal(w[0].kind, "wiki");
-  assert.equal(w[0].arg, "dialog-store");
+  assert.equal(w[0].view, "sources"); // label prefix "Dialogs" first
+  assert.ok(w.some(i => i.kind === "wiki" && i.arg === "dialog-store"));
 });
 
 test("paletteItems: a memory id opens it, and any text can be searched", () => {

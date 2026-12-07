@@ -15,6 +15,14 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - Core: group order and counts, a question reopening when its answer stops being live, a sensitive decision answering nothing, project and blocking filters, legacy `answers` matching only their own project, an empty store. API `questions_test.rs`: happy path, filters, a bad flag (400), empty, the key, no write route, and `answers` on decisions. Node `questions.test.js` for the screen's pure functions.
 
+## 2026-12-07 — Dashboard rail: the dialog browser is labelled "Dialogs" again (Mill Board #1715, D214)
+
+### Fixed
+- The #1686 shell labelled the dialog browser (#1651) "Sources", a word from the direction A mock, so the Dialogs tab D214 approved looked missing. The rail now reads Today, Search, Explore, Timeline, Decisions, Wiki, Dialogs, Admin. The route stays `#sources` and `#sources-<capture id>`, so existing links and the summary cards' "Dialog" button keep working. The palette still finds it by "sources".
+
+### Tests
+- `logic.test.js`: the rail's labels; "sources" and "dialogs" both reach the view in the palette, and "dia" ranks the Dialogs view first. `smoke.playwright.js`: at 390 px, the Decisions and Dialogs rail entries land on `#decisions` and `#sources` and show their screen's heading, so a missing entry or route fails.
+
 ## 2026-12-07 — Serde JSON security update
 
 ### Security

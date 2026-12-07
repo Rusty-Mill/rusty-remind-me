@@ -138,6 +138,7 @@ pub fn proposals(store: &Store<'_>) -> Result<Vec<Proposal>> {
     let entities = Entities::new(store);
     let now = Utc::now();
     let dormant_after = Duration::days(dormant_after_days());
+    let claims = project::Claims::load(store)?;
 
     let mut out = Vec::new();
     for entity in entities.all()? {
@@ -145,7 +146,7 @@ pub fn proposals(store: &Store<'_>) -> Result<Vec<Proposal>> {
         if project::looks_secret(&entity.name) {
             continue;
         }
-        let live = match project::get(store, &entity.name) {
+        let live = match project::get_from(store, &claims, &entity.name) {
             Ok(live) => live,
             // Claims that do not form a valid project are reported by
             // `project::list`; a rule guessing over them could replace a
