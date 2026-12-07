@@ -115,3 +115,55 @@ fn an_empty_graph_is_just_the_root() {
     assert_eq!(response.json()["edges"].as_array().unwrap().len(), 0);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// A store for `sky.playwright.js` (#1315): three top-level topics, two
+/// subtopics under Engineering, and 400 memories in Rust, more than one
+/// level's cap, so the view shows a cluster star. Writes the store at
+/// `REMIND_ME_SKY_FIXTURE`; run it by name, then serve that store:
+///   REMIND_ME_SKY_FIXTURE=/tmp/sky.db cargo test -p remind_me_api --test graph_test -- --ignored sky_fixture
+#[test]
+#[ignore = "writes a store for the browser test; run by hand"]
+fn sky_fixture() {
+    let Ok(path) = std::env::var("REMIND_ME_SKY_FIXTURE") else {
+        panic!("set REMIND_ME_SKY_FIXTURE to the store path to write");
+    };
+    let db = remind_me_core::Database::open(&path).unwrap();
+    let store = db.store();
+    let set = |name: &str, parent: Parent| {
+        topic::set(
+            &store,
+            &SetInput {
+                topic: TopicName::parse(name).unwrap(),
+                parent: Some(parent),
+                status: Some(Status::Active),
+                evidence: Vec::new(),
+                because: Some("sky fixture".into()),
+                confirmed_by: "human".into(),
+            },
+        )
+        .unwrap();
+    };
+    for name in ["Engineering", "Reading", "Mill Board"] {
+        set(name, Parent::Root);
+    }
+    let engineering = TopicName::parse("Engineering").unwrap();
+    for name in ["Rust", "Async"] {
+        set(name, Parent::Topic(engineering.clone()));
+    }
+    let place = |n: usize| match n % 10 {
+        0..=7 => "Rust",
+        8 => "Reading",
+        _ => "Mill Board",
+    };
+    for n in 0..500 {
+        let id = format!("mem_sky_{n:03}");
+        let mut row = NewMemory::new(
+            id.clone(),
+            format!("Sky fixture memory {n}: a note filed under {}", place(n)),
+            &format!("2026-11-{:02}T{:02}:00:00+00:00", 1 + n % 28, n % 24),
+        );
+        row.category = if n % 5 == 0 { "decision" } else { "fact" }.into();
+        Memories::new(&store).insert(&row).unwrap();
+        topic::assign(&store, &id, &TopicName::parse(place(n)).unwrap()).unwrap();
+    }
+}

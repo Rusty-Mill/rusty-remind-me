@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-07 — Explore: the topic constellation with semantic zoom (Mill Board #1315, D220, D223, D242)
+
+### Added
+- **Explore** (`#explore`) opens on the constellation: the top-level topics as stars in a dark inset, sized by how many memories they hold. A click on a star, or scrolling in over it, goes one level deeper: its subtopics and its own memories. Scrolling out at the widest zoom goes back up, and the crumbs jump to any level. Drag pans; the wheel zooms about the pointer. A memory star opens its Item, an entity star its Explore page. `#explore-<name>` still opens an entity, as before.
+- Scale without drawing everything: each level is one capped `GET /api/graph` read around its focus (300 nodes), members past the cap fold into one "N more" cluster star that lists them beside the sky through `GET /api/topics/members` (50 a page), and labels thin out as the view zooms out (memories are labelled only when a level has a few, or once zoomed in). Plain canvas 2D, no new dependency (D242).
+- Filters: the project chip, category, source and time (past week, month or year), all read server-side through the filters `/api/graph` already takes. Under the sky, the same stars as a list of buttons, for the keyboard and screen readers.
+
+### Not in this change
+- No API, MCP or schema change: the view reads the two routes from part 1 (#483). No WebGL: a level never holds more than the cap.
+
+### Tests
+- Node `sky.test.js`: the graph query, the cluster star, a deterministic layout inside the box, label thinning, hit-testing, click actions, the summary line. `graph_test.rs` gains an ignored `sky_fixture` that writes a store for the browser test. Playwright `sky.playwright.js` (light and dark, 1440 and 390): the root shows three topics, a canvas click expands one level, a topic over the cap shows 299 memories and a 101-member cluster whose list pages, the category filter is applied by the server, scrolling out goes up, a memory opens its Item; no page errors or 4xx, no sideways scroll, AA contrast off the canvas.
+
 ## 2026-12-06 — Primary search keeps dialogs found by their tags; parity reads past the top (Mill Board #1655, D239, D240)
 
 ### Fixed
