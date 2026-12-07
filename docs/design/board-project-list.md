@@ -1,0 +1,96 @@
+# remind-me takes its project list from Mill Board
+
+Card #1717 (Mill Board, `kind:design`, `gate:owner`). Status: **draft, waiting on Nano's approval.**
+No code until approved. Expert answers: Q69, Q70 in `docs/handoff/OPEN_QUESTIONS.md`.
+
+## Why
+
+Nano, voice 2026-12-07 (`mem_1a9e80529bb54907a323746f1a7cfb03`): Mill Board is the source of
+truth for which projects exist, their status and their repos. remind-me reads that list and keeps
+only aliases on top. Today a numbered decision or question (ADR-0041) is refused unless the project
+is registered through ADR-0027 claims, and only about three are. Mill Board lists 42 projects.
+`rusty-remind-me` itself is unregistered, which is why D232 to D238 were numbered by hand (Q68).
+
+## Design
+
+1. **Port.** `remind_me_core` gets a `ProjectSource` port that returns `BoardProject { name,
+   status: Active | Experiment | Paused | Archived, repos }`. No I/O in core.
+2. **Adapter.** It calls Mill Board's existing read, `POST /api/board_projects`, with the existing
+   `reqwest` in `remind_me_remote` (no new dependency). Config: `REMIND_ME_MILL_BOARD_URL` and
+   `REMIND_ME_MILL_BOARD_TOKEN_FILE`. Unset means the feature is off and behaviour is as today.
+   No change to Mill Board.
+3. **Last good list (Q69).** Kept in memory and written atomically to `board_projects.json` beside
+   the store, with `fetched_at` and the URL. It is a rebuildable cache: not memories, no schema
+   change, no migration. Refresh at startup, every 10 minutes, and once on an unknown name (at most
+   once a minute). A failed fetch keeps the last list and marks it stale; `remind_me_server_status`
+   shows its age. Writes are never blocked by the board being down. If the feature is on but the
+   list was never fetched, numbered writes fall back to today's ADR-0027 check.
+4. **Resolution.** A project name resolves when it is a board project's name, or an explicit alias
+   of one. Nothing else: no case or `-`/`_` folding at write time, because that would put new
+   global rows under one spelling while legacy rows stay under another (D210, D30, D83). An unknown
+   name is refused with "did you mean <board name>" when a normalised match exists. This serves the
+   add path and the update recheck (D209 (2)).
+5. **Aliases.** Stored as entity aliases on the project's entity (ADR-0027 §2, D112), not in a
+   second list. Who may add one is question B below.
+6. **ADR-0027 records.** Question A below. The recommended option keeps them for stage, path,
+   parent and tracker, and stops status and repo claims, which the board now owns.
+7. **Status.** Question C below. `remind_me_search`'s `project_status` filter takes ADR-0027's
+   values (active, dormant, abandoned) today. Proposal: keep the parameter and its values, and map
+   board status onto them (active and experiment → active, paused → dormant, archived →
+   abandoned), so no public parameter changes (D17). ADR-0027's 60-day dormant proposal stops for
+   projects the board knows.
+8. **`remind_me_project`** stays (removing it would be a D17 ask). Once the feature is on it refuses
+   a claim for a name that is not on the board, and refuses status and repo predicates. That is a
+   change to a public tool's behaviour, so it is listed here for approval (D3).
+9. **Dry-run report.** A read-only CLI, `rusty-remind-me projects reconcile --dry-run`, lists every
+   distinct `project` value on stored memories with its count and how it resolves (board name,
+   alias, normalised suggestion, ambiguous, unknown), every ADR-0027 project not on the board, and
+   the board's own spelling-duplicate pairs. It writes nothing. Nano reviews it before any alias is
+   added or any fold is run.
+10. **ADR.** The implementing PR adds ADR-0043, amending ADR-0027 §1 and ADR-0041 §4.
+
+## What the store already shows (top 10 projects only, `remind_me_digest` stats, 2026-12-07)
+
+| Stored project | Memories | Against the board |
+|---|---|---|
+| let-em-loose | 1209 | board spells it `let_em_loose`: needs an alias (D71 chose `let-em-loose`) |
+| rusty_mill | 979 | on the board |
+| rusty-remind-me | 808 | on the board |
+| memory | 703 | not a board project |
+| rusty_term | 598 | on the board |
+| pythrust | 350 | on the board (paused) |
+| user | 241 | not a board project |
+| rusty_mux | 203 | on the board |
+| baileyrd | 192 | not a board project (a GitHub login) |
+| portfolio_intelligence | 152 | on the board, which also has `portfolio-intelligence` |
+
+The full list needs the dry-run CLI (step 9). The board itself has spelling-duplicate pairs:
+`converge-continuum`/`converge_continuum`, `portfolio-intelligence`/`portfolio_intelligence`,
+`attest`/`rusty_attest`, `homelab`/`homelab-images`. Cleaning those up is Mill Board work, out of
+scope here.
+
+## Questions for Nano
+
+- **A. ADR-0027 project records once the board decides existence.** (a) Keep them for stage, path,
+  parent and tracker; drop status and repo claims; refuse projects not on the board.
+  (b) Retire them completely. (c) Keep them unchanged, so off-board projects still resolve.
+  Recommend (a): it deletes nothing and keeps the facts the board does not hold.
+- **B. Who may add an alias that maps a name to a board project.** (a) A person only, through the
+  CLI or dashboard. (b) Any writer, as today. Recommend (a): any model could otherwise make a new
+  spelling count as a board project.
+- **C. Paused and archived projects and numbered decisions.** (a) Both still take numbered D/Q,
+  status shown. (b) Paused yes, archived no. (c) Neither. Recommend (a): pausing or closing a
+  project is itself a decision.
+
+## Build order after approval
+
+1. The dry-run CLI (step 9), read-only; run on the remindme host and the report goes to Nano.
+2. Port, adapter, cache and resolution (steps 1 to 4), with tests: happy path, alias match,
+   unknown project, paused and archived, board unavailable, never fetched.
+3. Aliases Nano approves from the report, then `--fold` per spelling, each dry-run first (D83).
+4. ADR-0043 and the `remind_me_project` changes.
+
+## Out of scope
+
+Mill Board's registry and API, the GitHub repo list (#1716), and renaming `project` on existing
+memories in bulk without a dry run and Nano's go.
