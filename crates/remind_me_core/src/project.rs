@@ -668,7 +668,7 @@ fn claims_for(store: &Store<'_>, subject: &str) -> Result<Vec<Memory>> {
 
 /// The entity's canonical name when `name` resolves (by name or alias), else
 /// `name` itself.
-fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
+pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(StoreError::Invalid("project name is empty".into()));
@@ -861,6 +861,10 @@ fn set_in(store: &Store<'_>, input: &SetInput) -> Result<WriteOutcome> {
 
     let subject = canonical_subject(store, &input.project)?;
     refuse_secret(&subject, "project name")?;
+    // Mill Board says which projects exist (D245, ADR-0043).
+    if let Some(board) = crate::board_projects::in_force(store) {
+        crate::board_projects::require(store, &board, &input.project)?;
+    }
     if let Some(ClaimValue::Parent(parent)) = input
         .claims
         .iter()

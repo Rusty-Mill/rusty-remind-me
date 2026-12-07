@@ -364,6 +364,8 @@ wrote it:
 | `REMIND_ME_NODE_ID` | This install's identity, stamped on every row it writes | unset |
 | `REMIND_ME_CLIENT` | Human-readable label for the writer, alongside `node_id` | `unknown` |
 | `REMIND_ME_CLIENTS_FILE` | The client registry (ADR-0028 §1): registered client ids with their handshake `aliases`, `oauth_clients` and REST `api_keys` names. With it, `client` resolves credential > `REMIND_ME_CLIENT` > registered alias > `unknown` and the raw handshake goes to `metadata.client_app`; without it the old handshake-first rule stays. `remind_me_server_status` reports it under `clients` | `clients.json` beside the store |
+| `REMIND_ME_MILL_BOARD_URL` | Mill Board's base URL on this machine (`http://localhost` or `http://127.x.x.x`, e.g. `http://127.0.0.1:8787`); any other host is refused, because the token travels unencrypted. A board on another host needs a separately reviewed secure transport. The store daemon fetches the board's project list from it at start and every 10 minutes into `board_projects.json` beside the store; while that file exists, Mill Board decides which projects take global decision and question numbers (ADR-0043). `remind_me_server_status` reports it under `board_projects` | unset (ADR-0027 registry decides) |
+| `REMIND_ME_MILL_BOARD_TOKEN_FILE` | A file holding the bearer token for `REMIND_ME_MILL_BOARD_URL` | unset |
 | `REMIND_ME_SYNC_DISABLE` | `1`/`true`/`yes`/`on`: stop a store that synced before the removal from keeping sync bookkeeping (outbox rows and delete tombstones) and empty its outbox | unset |
 | `REMIND_ME_COMPACT_INTERVAL_SECS` | Seconds between the store daemon's compactions of the engine tables it has written to since the last one; `0` turns them off. Read by the daemon only | `3600` |
 
@@ -763,6 +765,19 @@ without touching the node:
 rusty-remind-me copy-store --to ./engine-copy                  # from the configured database path
 rusty-remind-me copy-store --from old.db --to ./engine-copy    # from another file
 ```
+
+### Projects from Mill Board
+
+Mill Board decides which projects exist (ADR-0043). Before turning the list
+on, check how the stored project names stand against it; this fetches the
+list but writes nothing:
+```bash
+rusty-remind-me projects reconcile          # markdown report; --json for the data
+```
+Add an alias on the entity for each spelling the board does not use, then set
+`REMIND_ME_MILL_BOARD_URL` and `REMIND_ME_MILL_BOARD_TOKEN_FILE` for the store
+daemon. `rusty-remind-me projects refresh` fetches the list at once. Deleting
+`board_projects.json` and unsetting the URL turns it off again.
 
 ## REST API Endpoints
 

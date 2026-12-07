@@ -119,6 +119,9 @@ pub struct ServerStatus {
     /// The writer trust weights in force and where they came from
     /// (`trust.json`, card #1442).
     pub trust: crate::trust::TrustStatus,
+    /// Mill Board's project list (ADR-0043): off, unusable, or ready with
+    /// when it was fetched and whether it is stale.
+    pub board_projects: serde_json::Value,
 }
 
 /// Collect the status snapshot.
@@ -189,5 +192,6 @@ pub fn server_status(store: &Store<'_>) -> Result<ServerStatus> {
         refine: crate::refine::status(store, chrono::Utc::now()),
         clients: crate::clients::status(),
         trust: crate::trust::status(),
+        board_projects: crate::board_projects::status(store),
     })
 }
