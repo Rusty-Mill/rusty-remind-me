@@ -195,6 +195,7 @@ svg.trend polygon{fill:var(--cyan-wash)}svg.trend polyline{fill:none;stroke:var(
 .compile b{font-size:15px}
 .cmd{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-top:1px solid var(--line)}
 .cmd:first-child{border-top:0;padding-top:0}
+.copy code{display:block;overflow-wrap:anywhere;background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:7px 10px;color:var(--ink)}
 .cmd code{background:var(--sunk);border:1px solid var(--line);border-radius:4px;padding:7px 10px;overflow-wrap:anywhere}
 details.adv summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
 details.adv[open] summary{margin-bottom:8px}

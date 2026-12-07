@@ -12,7 +12,7 @@
 mod test_env;
 
 use remind_me_core::api_keys::{
-    self, ApiKeyError, VerifiedKey, API_KEYS_FILE_ENV, DEFAULT_KEY_NAME, SCOPE_READ,
+    self, ApiKeyError, Scope, VerifiedKey, API_KEYS_FILE_ENV, DEFAULT_KEY_NAME, SCOPE_READ,
     SCOPE_READ_WRITE,
 };
 use std::sync::{Mutex, OnceLock};
@@ -272,7 +272,7 @@ fn an_unknown_scope_on_disk_is_treated_as_read_only() {
 fn a_read_write_key_may_use_every_method() {
     let key = VerifiedKey {
         name: "rw".to_string(),
-        scope: SCOPE_READ_WRITE.to_string(),
+        scope: Scope::ReadWrite,
     };
     for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
         assert!(key.may_use(method), "{method} refused for a read-write key");
@@ -283,7 +283,7 @@ fn a_read_write_key_may_use_every_method() {
 fn a_read_key_may_only_use_non_mutating_methods() {
     let key = VerifiedKey {
         name: "ro".to_string(),
-        scope: SCOPE_READ.to_string(),
+        scope: Scope::Read,
     };
     assert!(key.may_use("GET"));
     assert!(key.may_use("HEAD"));
@@ -296,7 +296,7 @@ fn a_read_key_may_only_use_non_mutating_methods() {
 fn may_use_is_case_insensitive_on_the_method() {
     let key = VerifiedKey {
         name: "ro".to_string(),
-        scope: SCOPE_READ.to_string(),
+        scope: Scope::Read,
     };
     // A handler that passes through the raw request method must not bypass
     // the check just because the caller used lowercase.

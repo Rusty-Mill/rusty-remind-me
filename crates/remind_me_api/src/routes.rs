@@ -1085,6 +1085,49 @@ pub fn api_topics(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Para
     }
 }
 
+/// `POST /api/admin/{verb}`: one of the MCP admin group's tools (card #1696).
+/// The admin key scope is checked before this runs (`check_auth`). Answers
+/// `{verb, ok: true, result}`, `result` being the JSON the MCP tool returns.
+/// An `api-key` issue's plaintext is in that body and nowhere else.
+pub fn api_admin(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Params) -> (u16, Body) {
+    use core::admin_verbs::{AdminError, AdminVerb, KeyAction};
+    let name = params.get("verb").map(String::as_str).unwrap_or_default();
+    let args = if req.body.iter().all(u8::is_ascii_whitespace) {
+        Value::Null
+    } else {
+        match json_body(req) {
+            Ok(v) => v,
+            Err(e) => return e,
+        }
+    };
+    let verb = match AdminVerb::parse(name, &args) {
+        Ok(v) => v,
+        Err(e) => return admin_err(e),
+    };
+    // Admin keys are minted on the host only (`rusty-remind-me admin
+    // api-key`), never over HTTP.
+    if let AdminVerb::ApiKey(KeyAction::Issue { scope, .. }) = &verb {
+        if *scope == core::api_keys::Scope::Admin {
+            return admin_err(AdminError::Invalid(
+                "an admin key is issued only on the host: rusty-remind-me admin api-key".into(),
+            ));
+        }
+    }
+    match core::admin_verbs::run(store, &verb) {
+        Ok(result) => ok(json!({ "verb": name, "ok": true, "result": result })),
+        Err(e) => admin_err(e),
+    }
+}
+
+fn admin_err(e: core::admin_verbs::AdminError) -> (u16, Body) {
+    use core::admin_verbs::AdminError;
+    match e {
+        AdminError::Invalid(m) => err(400, m),
+        AdminError::UnknownVerb(m) | AdminError::NotFound(m) => err(404, m),
+        AdminError::Failed(m) => internal_err(m),
+    }
+}
+
 /// The filters the two Explore reads share: `project`, `category`, `source`,
 /// and a `since`/`until` window parsed as search parses it.
 fn member_filter(req: &Request) -> Result<core::graph_view::MemberFilter, (u16, Body)> {
@@ -2173,6 +2216,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["GET"],
         pattern: "/api/graph",
         handler: api_graph,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/admin/{verb}",
+        handler: api_admin,
     },
     Route {
         methods: &["GET"],

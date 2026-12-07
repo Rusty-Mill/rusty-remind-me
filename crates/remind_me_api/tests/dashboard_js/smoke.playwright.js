@@ -259,7 +259,7 @@ async function eachScreen(page, visit) {
       await open(page, "Server", "Admin");
       if (dbPath) await page.getByText(dbPath).first().waitFor();
       await page.getByRole("button", { name: "Download JSON", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Copy: Back up now" }).waitFor();
+      await page.getByRole("button", { name: "Back up now" }).waitFor();
       await open(page, "Wiki upkeep", "Admin");
       await page.getByText(/^Advanced:/).click();
       await page.getByRole("button", { name: "Open the maintainer brief" }).click();

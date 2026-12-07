@@ -1890,7 +1890,16 @@ impl McpServer {
                                     .get("scope")
                                     .and_then(Value::as_str)
                                     .unwrap_or(api_keys::SCOPE_READ);
-                                match api_keys::create_key(&name, scope) {
+                                // An admin key is minted on the host only, by
+                                // `rusty-remind-me admin api-key` (card #1696).
+                                let minted = if scope == api_keys::SCOPE_ADMIN {
+                                    Err(api_keys::ApiKeyError::Invalid(
+                                        "an admin key is issued only on the host: rusty-remind-me admin api-key '{\"action\":\"issue\",\"name\":\"…\",\"scope\":\"admin\"}'".to_string(),
+                                    ))
+                                } else {
+                                    api_keys::create_key(&name, scope)
+                                };
+                                match minted {
                                     // The only time the plaintext exists in
                                     // readable form anywhere. Said plainly,
                                     // because a caller who does not copy it
@@ -5782,6 +5791,27 @@ mod tests {
             tools.iter().all(|t| t["name"] != "remind_me_self_update"),
             "remind_me_self_update must not be an MCP tool"
         );
+    }
+
+    #[test]
+    fn test_api_key_refuses_to_mint_an_admin_key() {
+        // An admin key is minted on the host only (card #1696). Refused
+        // before the key file is read or written, so no scratch store.
+        let server = McpServer::new(Database::open_in_memory().unwrap());
+        let resp = server
+            .handle_request(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "remind_me_api_key",
+                    "arguments": { "action": "issue", "name": "ops", "scope": "admin" },
+                } })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("only on the host"));
     }
 
     #[test]

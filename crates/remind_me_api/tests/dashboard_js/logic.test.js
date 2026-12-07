@@ -278,10 +278,27 @@ test("adminCommand quotes JSON for a POSIX shell", () => {
   assert.equal(L.shellQuote("revoke-clients"), "revoke-clients");
 });
 
-test("ADMIN_ACTIONS name only verbs the CLI's admin group has", () => {
-  const verbs = ["backup", "reindex", "archive-prune", "export-memories", "revoke-clients", "api-key"];
+test("ADMIN_ACTIONS: route verbs only; deleting or long ones confirm", () => {
+  const verbs = ["backup", "reindex", "archive-prune", "api-key", "revoke-clients"];
   for (const a of L.ADMIN_ACTIONS) assert.ok(verbs.includes(a.verb), a.verb);
-  for (const v of ["backup", "reindex", "archive-prune", "api-key", "revoke-clients"]) assert.ok(L.ADMIN_ACTIONS.some(a => a.verb === v), v);
+  for (const v of ["backup", "reindex", "archive-prune"]) assert.ok(L.ADMIN_ACTIONS.some(a => a.verb === v), v);
+  const prunes = L.ADMIN_ACTIONS.filter(a => a.verb === "archive-prune");
+  assert.ok(prunes.some(a => a.args.dry_run === true && !a.confirm), "a dry run needs no confirm");
+  assert.ok(prunes.filter(a => a.args.dry_run !== true).every(a => a.confirm), "a real prune confirms");
+  assert.equal(L.ADMIN_KEY_ARGS.scope, "admin");
+  assert.equal(L.adminCommand("api-key", L.ADMIN_KEY_ARGS), `rusty-remind-me admin api-key '{"action":"issue","name":"dashboard-admin","scope":"admin"}'`);
+});
+
+test("adminSummary says what each verb did", () => {
+  assert.equal(L.adminSummary("backup", { path: "/b/x", total_backups: 3, pruned: 1 }), "Backed up to /b/x. 3 backups kept, 1 pruned.");
+  assert.equal(L.adminSummary("reindex", { degraded: true }), "No embedder is configured or reachable; nothing was embedded.");
+  assert.equal(L.adminSummary("reindex", { missing: 2, embedded: 1, chunks_created: 1 }), "1 memory embedded of 2 missing (1 chunk).");
+  assert.equal(L.adminSummary("archive-prune", { limits_configured: false, dry_run: true }), "No archive retention limit is configured, so nothing can be pruned.");
+  const report = { limits_configured: true, examined: 9, removed_for_age: 2, removed_for_size: 1, bytes_reclaimed: 2048, bytes_remaining: 10, dry_run: true };
+  assert.equal(L.adminSummary("archive-prune", report), "Would remove 3 archives of 9, 2.0 KB to reclaim; 10 B kept.");
+  assert.equal(L.adminSummary("archive-prune", { ...report, dry_run: false }), "Removed 3 archives of 9, 2.0 KB reclaimed; 10 B kept.");
+  assert.equal(L.adminSummary("revoke-clients", { status: "revoked", client_name: "claude.ai", access_tokens: 1, refresh_tokens: 1 }), "Revoked claude.ai and 2 tokens.");
+  assert.equal(L.byteSize(3 * 1048576), "3.0 MB");
 });
 
 test("exportFileName: dated, json or jsonl", () => {
