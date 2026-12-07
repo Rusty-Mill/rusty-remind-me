@@ -355,6 +355,30 @@ pub use rusty_oauth_server::{
     StateStore as OAuthStateStore, TokenCounts as OAuthTokenCounts, TokenKind,
 };
 
+/// One OAuth client as JSON, for the admin verbs and the MCP tool.
+/// `rusty_oauth_server` no longer derives serde (the monorepo's serde exit),
+/// so the shape it used to serialize to is built here, field for field.
+pub fn oauth_client_json(c: &OAuthClientSummary) -> serde_json::Value {
+    serde_json::json!({
+        "client_id": c.client_id,
+        "client_name": c.client_name,
+        "client_id_issued_at": c.client_id_issued_at,
+        "redirect_uris": c.redirect_uris,
+        "access_tokens": c.access_tokens,
+        "refresh_tokens": c.refresh_tokens,
+    })
+}
+
+/// A revoked OAuth client as JSON; see [`oauth_client_json`].
+pub fn oauth_revoke_json(r: &OAuthRevokeSummary) -> serde_json::Value {
+    serde_json::json!({
+        "client_id": r.client_id,
+        "client_name": r.client_name,
+        "access_tokens": r.access_tokens,
+        "refresh_tokens": r.refresh_tokens,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
