@@ -32,7 +32,7 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
    add path and the update recheck (D209 (2)).
 5. **Aliases.** Stored as entity aliases on the project's entity (ADR-0027 §2, D112), not in a
    second list. Any writer may add one, as today (question B).
-6. **ADR-0027 records.** Question A below. The recommended option keeps them for stage, path,
+6. **ADR-0027 records.** Question A below: Nano chose to keep them for stage, path,
    parent and tracker, and stops status and repo claims, which the board now owns.
 7. **Status.** Question C below. `remind_me_search`'s `project_status` filter takes ADR-0027's
    values (active, dormant, abandoned) today. Proposal: keep the parameter and its values, and map
@@ -71,10 +71,9 @@ scope here.
 
 ## Questions for Nano
 
-- **A. ADR-0027 project records once the board decides existence.** (a) Keep them for stage, path,
-  parent and tracker; drop status and repo claims; refuse projects not on the board.
-  (b) Retire them completely. (c) Keep them unchanged, so off-board projects still resolve.
-  Recommend (a): it deletes nothing and keeps the facts the board does not hold.
+- **A. ADR-0027 project records once the board decides existence.** Answered: **keep them for
+  stage, path, parent and tracker**; drop status and repo claims; refuse projects not on the board
+  (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuFg9GBbPdySQnANnNwJ9AyF, 2026-12-07).
 - **B. Who may add an alias that maps a name to a board project.** Answered: **any writer, as
   today** (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuKuAGCHNP7csLvku9o8gLWc, 2026-12-07).
   No change to the alias write path; the dry-run report lists aliases so a bad one can be seen.
