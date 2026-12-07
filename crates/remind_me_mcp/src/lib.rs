@@ -1296,7 +1296,11 @@ impl McpServer {
                         );
                         let body = if client_id.is_empty() {
                             json!({
-                                "clients": store.list_clients(),
+                                "clients": store
+                                    .list_clients()
+                                    .iter()
+                                    .map(remind_me_core::remote::oauth_client_json)
+                                    .collect::<Vec<_>>(),
                                 "state_file": store.path().to_string_lossy(),
                                 "hint": "Pass client_id to revoke a client and all of its tokens.",
                             })
@@ -1304,7 +1308,7 @@ impl McpServer {
                             match store.revoke_client(client_id) {
                                 Ok(Some(summary)) => {
                                     let mut body =
-                                        serde_json::to_value(summary).unwrap_or(json!({}));
+                                        remind_me_core::remote::oauth_revoke_json(&summary);
                                     body["status"] = json!("revoked");
                                     body
                                 }

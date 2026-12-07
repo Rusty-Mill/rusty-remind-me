@@ -224,13 +224,13 @@ fn run_clients(client_id: Option<&str>) -> Result<Value, AdminError> {
     let store = crate::remote::OAuthStateStore::new(crate::remote::oauth_state_file_path());
     let Some(client_id) = client_id else {
         return Ok(json!({
-            "clients": store.list_clients(),
+            "clients": store.list_clients().iter().map(crate::remote::oauth_client_json).collect::<Vec<_>>(),
             "state_file": store.path().to_string_lossy(),
         }));
     };
     match store.revoke_client(client_id) {
         Ok(Some(summary)) => {
-            let mut body = to_json(summary);
+            let mut body = crate::remote::oauth_revoke_json(&summary);
             body["status"] = json!("revoked");
             Ok(body)
         }
