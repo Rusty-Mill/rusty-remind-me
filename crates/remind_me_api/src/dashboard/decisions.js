@@ -211,6 +211,8 @@ function decisionTicket(d, byId) {
     chain("Replaces", d.supersedes),
     chain("Replaced by", d.superseded_by ? [d.superseded_by] : []),
     chain("May contradict", d.conflicts),
+    (d.answers || []).length > 0 && h("div", { class: "dec-chain" }, h("span", { class: "lbl" }, "Answers"),
+      d.answers.map(q => h("a", { href: routeHash("item", q.id), title: "Open this question" }, q.ref || q.id.slice(0, 12)))),
     d.group !== "resolved" && actionBar(d, waits));
 }
 

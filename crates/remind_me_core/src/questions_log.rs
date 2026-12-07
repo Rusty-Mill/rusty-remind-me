@@ -43,16 +43,10 @@ pub fn export(store: &Store<'_>, project: &str) -> crate::db::Result<DecisionsLo
 
 /// Render `project`'s questions among `questions`, answered by `decisions`.
 pub fn render(project: &str, questions: &[Memory], decisions: &[Memory]) -> DecisionsLog {
-    let answering: Vec<&Memory> = decisions
-        .iter()
-        .filter(|d| is_live(d) && !d.sensitive)
-        .filter(|d| !crate::quarantine::is_quarantined(&d.metadata))
-        .collect();
+    let answering = answering(decisions);
     let mut rows: Vec<(State, &Memory)> = questions
         .iter()
-        .filter(|q| q.memory_type.as_deref() == Some(Log::Question.kind()))
-        .filter(|q| q.deleted_at.is_none() && !q.sensitive)
-        .filter(|q| !crate::quarantine::is_quarantined(&q.metadata))
+        .filter(|q| listed(q))
         .filter(|q| in_project(q, project))
         .map(|q| (state(q, &answering), q))
         .collect();
@@ -73,6 +67,25 @@ pub fn render(project: &str, questions: &[Memory], decisions: &[Memory]) -> Deci
         markdown: out,
         rows: rows.len(),
     }
+}
+
+/// The decisions whose `answers` count: live, not sensitive, not
+/// quarantined. The Questions screen reads answered status by this rule too.
+pub(crate) fn answering(decisions: &[Memory]) -> Vec<&Memory> {
+    decisions
+        .iter()
+        .filter(|d| is_live(d) && !d.sensitive)
+        .filter(|d| !crate::quarantine::is_quarantined(&d.metadata))
+        .collect()
+}
+
+/// Whether a question may be listed at all: a question, not deleted,
+/// sensitive or quarantined.
+pub(crate) fn listed(question: &Memory) -> bool {
+    question.memory_type.as_deref() == Some(Log::Question.kind())
+        && question.deleted_at.is_none()
+        && !question.sensitive
+        && !crate::quarantine::is_quarantined(&question.metadata)
 }
 
 /// Where a question sorts: open, answered, then abandoned; numbered ones
@@ -139,7 +152,7 @@ fn state(question: &Memory, answering: &[&Memory]) -> State {
 }
 
 /// Whether `decision`'s `answers` names `question`.
-fn answers(decision: &Memory, question: &Memory) -> bool {
+pub(crate) fn answers(decision: &Memory, question: &Memory) -> bool {
     let Some(held) =
         metadata_str(question, Log::Question.key()).and_then(|r| Log::Question.parse(r))
     else {

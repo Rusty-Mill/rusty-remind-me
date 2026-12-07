@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-07 — Dashboard: a Questions screen beside Decisions (Mill Board #1714, D244)
+
+### Added
+- `GET /api/questions`: the question log in four groups, `blocking` (open, `blocking: y`), `open`, `answered` and `abandoned`, each by Q-number, with counts and, for answered ones, the live decisions that answered them (`answered_by: [{id, ref}]`). `?project=` narrows, case-insensitive; `?blocking=y|n` keeps one kind, anything else is a 400. Sensitive and quarantined questions are never listed. Read-only (`remind_me_core::questions_view`), using the questions log's own answered and abandoned rules, so the screen and the generated OPEN_QUESTIONS.md agree.
+- `GET /api/decisions`: each decision gains `answers: [{id, ref}]`, the questions its `metadata.answers` names.
+- Dashboard: a Questions view in the rail after Decisions (`#questions`). Blocking questions come first in magenta, then open ones, then answered and abandoned ones folded. Each shows its Q-number, project, age, blocking flag, options, recommendation and interim choice, and links to the decisions that answered it. Decisions show "Answers Q…" links back.
+
+### Not in this change
+- Answering or editing a question from the screen; questions on Today. The questions in the hand-written OPEN_QUESTIONS.md files are not in the store, so they show only once card #1712 moves them in.
+
+### Tests
+- Core: group order and counts, a question reopening when its answer stops being live, a sensitive decision answering nothing, project and blocking filters, legacy `answers` matching only their own project, an empty store. API `questions_test.rs`: happy path, filters, a bad flag (400), empty, the key, no write route, and `answers` on decisions. Node `questions.test.js` for the screen's pure functions.
+
 ## 2026-12-07 — Dashboard rail: the dialog browser is labelled "Dialogs" again (Mill Board #1715, D214)
 
 ### Fixed

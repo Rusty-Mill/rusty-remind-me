@@ -97,6 +97,9 @@ pub struct DecisionEntry {
     /// The standing decisions this one may contradict, by id. Empty unless
     /// the decision is standing itself.
     pub conflicts: Vec<String>,
+    /// The questions this decision answers (its `metadata.answers`, matched
+    /// as the questions log matches them), by id and number (#1714, D244).
+    pub answers: Vec<crate::questions_view::RefLink>,
 }
 
 /// The whole screen: counts, then every decision newest first.
@@ -129,7 +132,24 @@ pub fn view_at(store: &Store<'_>, query: &ViewQuery, now: DateTime<Utc>) -> Resu
         .filter(shown)
         .collect();
     let pairs = Curation::new(store).contradiction_pairs(MAX_ENTITY_FANOUT, None, usize::MAX)?;
-    Ok(view_of(&decisions, &pairs, query, now))
+    let questions = Memories::new(store).live_of_type(crate::decision_ref::Log::Question.kind())?;
+    let mut view = view_of(&decisions, &pairs, query, now);
+    attach_answers(&mut view, &decisions, &questions);
+    Ok(view)
+}
+
+/// Fill each entry's `answers` from `questions`. Decisions with no
+/// `answers` metadata are skipped without scanning the questions.
+pub fn attach_answers(view: &mut DecisionsView, decisions: &[Memory], questions: &[Memory]) {
+    let by_id: HashMap<&str, &Memory> = decisions.iter().map(|d| (d.id.as_str(), d)).collect();
+    for entry in &mut view.decisions {
+        let Some(decision) = by_id.get(entry.id.as_str()) else {
+            continue;
+        };
+        if decision.metadata.get("answers").is_some() {
+            entry.answers = crate::questions_view::answered_by(decision, questions);
+        }
+    }
 }
 
 /// [`view`] over `decisions` and the entity-sharing `pairs` already read.
@@ -323,6 +343,7 @@ fn entry(
         superseded_by: m.superseded_by.clone(),
         supersedes,
         conflicts,
+        answers: Vec::new(),
     }
 }
 

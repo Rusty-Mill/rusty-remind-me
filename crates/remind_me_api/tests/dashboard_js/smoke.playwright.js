@@ -22,7 +22,7 @@ const assert = require("node:assert/strict");
 const BASE = process.env.BASE || "http://127.0.0.1:8123";
 const KEY = process.env.KEY || "";
 const SHOTS = process.env.SHOTS || "";
-const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Wiki", "Dialogs", "Admin"];
+const VIEWS = ["Today", "Search", "Explore", "Timeline", "Decisions", "Questions", "Wiki", "Dialogs", "Admin"];
 const ADMIN = ["Server", "Stats", "Wiki upkeep", "Projects", "Saved searches", "Keys and clients"];
 const MODALS = [["Add", "Add memory"], ["Import", "Import chat history"]];
 

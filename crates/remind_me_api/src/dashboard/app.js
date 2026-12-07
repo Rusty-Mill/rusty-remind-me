@@ -18,6 +18,7 @@ const SCREENS = {
   explore: { main: () => (S.arg ? entityView() : skyView()), side: entitySide, byProject: () => !S.arg },
   timeline: { main: timelineView, side: timelineSide, byProject: true },
   decisions: { main: decisionsView, byProject: true },
+  questions: { main: questionsView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
   sources: { main: dialogsView },
   admin: { main: adminView },
