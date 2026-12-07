@@ -272,12 +272,14 @@ async function loadServerStatus() {
   a.loading = false; render();
 }
 
-/** POST /api/admin/{verb}: `{ok, result}`, or throws with the server's
- * refusal. A 403 marks this browser's key as not an admin key. */
+/** POST /api/admin/{verb} with the admin session's key: `{ok, result}`, or
+ * throws with the server's refusal. A 401 or 403 means the key typed is not
+ * an admin key: the session ends, and the page says how to issue one. */
 async function adminCall(verb, args) {
-  const res = await api("/admin/" + verb, { method: "POST", body: args || {}, raw: true });
+  if (!adminKey) throw new Error("Start an admin session first.");
+  const res = await api("/admin/" + verb, { method: "POST", body: args || {}, raw: true, admin: true });
   const body = await res.json().catch(() => ({}));
-  S.admin.notAdmin = res.status === 403;
+  if (res.status === 401 || res.status === 403) { endAdminSession(); S.admin.notAdmin = true; }
   if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
   return body.result;
 }

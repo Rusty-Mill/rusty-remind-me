@@ -302,6 +302,19 @@ function confirmBody(m, text, label, action) {
       onclick: () => submit(m, action, o => (o && o.error ? o.error : closeModal())) }, busyLabel(m, label))));
 }
 
+/** The admin key for this session. Held in memory by api.js; never stored. */
+function adminKeyForm(m) {
+  const start = e => {
+    e.preventDefault();
+    if (startAdminSession(m.value)) { closeModal(); render(); }
+  };
+  return h("form", { class: "form", onsubmit: start },
+    h("p", { style: "margin:0" }, "Issued on the server with ", h("code", null, adminCommand("api-key", ADMIN_KEY_ARGS)),
+      ". It stays in this tab's memory until the session ends, and is never stored."),
+    field("Admin key", h("input", { type: "password", k: "admin-key", autocomplete: "off", value: m.value || "", oninput: e => { m.value = e.target.value; } })),
+    actions(cancel(), h("button", { class: "primary", type: "submit" }, "Start session")));
+}
+
 /** Issue a named key. Admin keys are issued on the host only. */
 function issueKeyForm(m) {
   const ok = (m.name || "").trim();
@@ -381,6 +394,7 @@ const MODALS = {
   deleteWiki: { title: () => "Delete wiki page", width: 440,
     body: m => confirmBody(m, ["Permanently delete ", h("b", null, m.page.title), "? The markdown file is removed and the index regenerated. Memories are untouched, but [[links]] to this page will dangle. This cannot be undone."],
       "Delete", () => deleteWikiPage(m.page.slug)) },
+  adminKey: { title: () => "Start an admin session", width: 460, body: adminKeyForm },
   issueKey: { title: () => "Issue an API key", width: 460, body: issueKeyForm, open: m => Object.assign(m, { name: "", scope: "read" }) },
   revokeKey: { title: () => "Revoke API key", width: 420,
     body: m => confirmBody(m, ["Revoke the key ", h("code", null, m.name), "? Anything using it is refused from the next request."], "Revoke", () => revokeKey(m.name)) },

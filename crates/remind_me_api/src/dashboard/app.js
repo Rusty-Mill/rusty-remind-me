@@ -36,6 +36,7 @@ function go(view, arg = "") {
 /** Make `S` match the hash and load what its argument names. */
 function applyRoute() {
   const { view, arg } = parseRoute(window.location.hash);
+  if (view !== "admin" && adminKey) endAdminSession(); // leaving Admin ends its session
   S.view = view; S.arg = arg;
   if (view === "wiki") { if (arg) openWikiPage(arg); else S.wiki.current = null; }
   if (view === "explore") { if (arg) openEntity(arg); else S.ent.current = null; }
@@ -145,6 +146,9 @@ window.addEventListener("keydown", e => {
 });
 
 window.addEventListener("hashchange", applyRoute);
+// A page kept in the back-forward cache keeps its memory: end the admin
+// session as the page goes, so coming back needs the key again.
+window.addEventListener("pagehide", () => { if (adminKey) endAdminSession(); });
 
 // Pages and the compile backlog are also written from Claude sessions, so
 // they re-read when the tab regains focus; an open compile brief does too,

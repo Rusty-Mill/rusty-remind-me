@@ -6,8 +6,9 @@
 //
 // Backup, reindex, archive pruning, API keys and client revocation are
 // buttons on POST /api/admin/{verb} (card #1696, D233). The route takes only
-// an admin-scoped key, issued on the host; until this browser holds one, the
-// buttons answer with the command that issues it.
+// an admin-scoped key, issued on the host and typed here for one admin
+// session: held in memory, never stored, dropped on leaving Admin (api.js).
+// A key that is not one gets the command that issues it.
 "use strict";
 
 function adminView() {
@@ -33,13 +34,24 @@ function copyCommand(cmd) {
   return h("div", { class: "row copy" }, h("code", { class: "grow" }, cmd), h("button", { type: "button", onclick: copy, "aria-label": "Copy the command" }, "Copy"));
 }
 
-/** Shown once a button was refused for want of an admin key. */
+/** Shown once a key was refused as not an admin key. */
 function notAdminNote() {
   if (!S.admin.notAdmin) return null;
   return h("div", { class: "note warn stack tight", role: "status" },
-    h("div", null, "These buttons need an admin key, and this browser's key is not one. Issue one on the server, then use it here with Change key on ",
-      h("a", { href: routeHash("admin", "key") }, "Keys and clients"), "."),
+    h("div", null, "That key is not an admin key. Issue one on the server, then start the session with it."),
     copyCommand(adminCommand("api-key", ADMIN_KEY_ARGS)));
+}
+
+/** The admin session: start it with an admin key, or end it. */
+function adminSessionBar() {
+  const on = !!adminKey;
+  return h("div", { class: "row between", style: "margin-bottom:10px" },
+    h("div", { class: "grow meta" }, on
+      ? "Admin session on. The admin key is held in this tab only, and leaving Admin ends the session."
+      : "These buttons need an admin key for this session. It is never stored: a reload or leaving Admin forgets it."),
+    on
+      ? h("button", { type: "button", disabled: !!S.admin.running, onclick: () => { endAdminSession(); render(); } }, "End admin session")
+      : h("button", { class: "primary", type: "button", onclick: () => openModal({ kind: "adminKey" }) }, "Start admin session"));
 }
 
 /** What an action did last, or why it failed. */
@@ -55,7 +67,7 @@ function actionRow(action) {
   return h("div", { class: "cmd" },
     h("div", { class: "row between" },
       h("div", { class: "grow" }, h("b", null, action.label), h("div", { class: "meta" }, action.text)),
-      h("button", { type: "button", class: action.confirm && action.args.dry_run === false ? "danger" : null, disabled: !!a.running, onclick: run },
+      h("button", { type: "button", class: action.confirm && action.args.dry_run === false ? "danger" : null, disabled: !!a.running || !adminKey, onclick: run },
         busy ? spinner() : icon("play"), action.label)),
     outcomeNote(a.outcomes[action.label]));
 }
@@ -94,7 +106,8 @@ function serverPage() {
       h("div", { class: "row" }, ["json", "jsonl"].map(f =>
         h("button", { type: "button", disabled: !!a.exporting, onclick: () => exportMemories(f) }, a.exporting === f ? spinner() : icon("download"), "Download " + f.toUpperCase())))),
     adminPanel("Maintenance",
-      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "These run on the server and need an admin key."),
+      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "These run on the server."),
+      adminSessionBar(),
       notAdminNote(),
       h("div", { class: "stack" }, ADMIN_ACTIONS.map(actionRow))));
 }
@@ -124,14 +137,15 @@ function keyPage() {
       h("h3", { style: "margin:0" }, "This browser"),
       h("p", { style: "margin:0" }, apiKey ? "A key is kept in this browser. Requests send it as a bearer token." : "No key is kept in this browser. A request that needs one asks for it."),
       h("div", { class: "row" },
-        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && (a.notAdmin = false, reloadAll())) }, apiKey ? "Change key" : "Enter key"),
+        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && reloadAll()) }, apiKey ? "Change key" : "Enter key"),
         apiKey && h("button", { type: "button", onclick: () => { setApiKey(""); render(); } }, "Forget key"))),
     adminPanel("API keys and connected clients",
-      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "Named keys and the remote connector's clients. Needs an admin key."),
+      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "Named keys and the remote connector's clients."),
+      adminSessionBar(),
       notAdminNote(),
       issuedNote(a.issued),
       outcomeNote(a.outcomes.keys),
-      h("div", { class: "row" },
+      adminKey && h("div", { class: "row" },
         h("button", { type: "button", disabled: !!a.running, onclick: loadKeysAndClients }, a.running === "keys" ? spinner() : null, a.keys ? "Refresh" : "Show keys and clients"),
         h("button", { class: "primary", type: "button", disabled: !!a.running, onclick: () => openModal({ kind: "issueKey" }) }, icon("plus"), "Issue a key")),
       a.keys && keyList(a.keys),

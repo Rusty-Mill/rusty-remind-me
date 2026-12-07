@@ -1,9 +1,14 @@
-// Dashboard: the fetch layer and the API key.
+// Dashboard: the fetch layer, the API key and the admin key.
 //
-// The one place that knows the key exists, where it is kept and what a 401
-// means. Everything else calls `api(path, opts)` and gets parsed JSON, or the
-// response itself with `raw: true` (a download that is not JSON). A 401
+// The one place that knows the keys exist, where they are kept and what a
+// 401 means. Everything else calls `api(path, opts)` and gets parsed JSON, or
+// the response itself with `raw: true` (a download that is not JSON). A 401
 // opens the in-page key form (forms.js) and retries once with what is typed.
+//
+// The admin key (#1696) is apart: `admin: true` sends it instead, a 401 does
+// not ask for the ordinary key, and it lives in this tab's memory only for
+// one admin session. It is never written to storage, so a reload, a closed
+// tab or leaving Admin ends the session.
 "use strict";
 
 const API = window.location.origin + "/api";
@@ -15,6 +20,22 @@ try { apiKey = localStorage.getItem(API_KEY_STORAGE) || ""; } catch (_) { /* sto
 function setApiKey(key) {
   apiKey = key;
   try { localStorage.setItem(API_KEY_STORAGE, key); } catch (_) { /* storage unavailable */ }
+}
+
+let adminKey = "";
+
+/** Start an admin session with `key`, held in memory only. */
+function startAdminSession(key) {
+  adminKey = String(key || "").trim();
+  S.admin.notAdmin = false;
+  return adminKey !== "";
+}
+
+/** End the admin session: drop the key and everything it showed, the
+ * just-issued key first. */
+function endAdminSession() {
+  adminKey = "";
+  Object.assign(S.admin, { issued: null, keys: null, clients: null, outcomes: {}, running: "" });
 }
 
 // One open key form at a time: requests that 401 while it is open wait on
@@ -29,16 +50,18 @@ function askForKey() {
 
 async function api(path, opts = {}) {
   const url = path.startsWith("http") ? path : API + path;
+  const key = opts.admin ? adminKey : apiKey;
+  const { admin, ...init } = opts;
   const send = () => fetch(url, {
-    ...opts,
+    ...init,
     headers: {
       "Content-Type": "application/json",
-      ...(apiKey ? { Authorization: "Bearer " + apiKey } : {}),
+      ...(key ? { Authorization: "Bearer " + key } : {}),
       ...(opts.headers || {}),
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let res = await send();
-  if (res.status === 401 && (await askForKey())) res = await send();
+  if (res.status === 401 && !admin && (await askForKey())) res = await send();
   return opts.raw ? res : res.json();
 }
