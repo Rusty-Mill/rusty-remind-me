@@ -48,55 +48,100 @@ test("blockingLabel says the flag in words and nothing for legacy rows", () => {
   assert.equal(Q.blockingLabel({}), "");
 });
 
-// A project switch (PR #503 review): the screen shows only a payload loaded
-// for the project now picked, so project A's rows and blocking count never
-// appear under B while B loads, after B loads, or after B fails.
-test("a project switch never shows the previous project's questions or count", async () => {
-  const A = { counts: { blocking: 2, open: 0, answered: 0, abandoned: 0 }, questions: [{ id: "a1", group: "blocking" }, { id: "a2", group: "blocking" }] };
-  const B = { counts: { blocking: 0, open: 1, answered: 0, abandoned: 0 }, questions: [{ id: "b1", group: "open" }] };
-  const pending = [];
+// A project switch (PR #503 review): the rendered screen, header and rows,
+// shows only a payload loaded for the project now picked, so project A's
+// rows and blocking count never appear under B while B loads, after B
+// loads, or after B fails; the all-projects sentinel likewise.
+
+/** Plain-object stand-ins for the page's DOM helpers, so the real view
+ * functions render under Node. */
+function stubDom() {
+  globalThis.h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children });
+  globalThis.spinner = () => h("i", null);
+  globalThis.note = (kind, text) => h("div", { class: "note " + kind }, text);
+  globalThis.empty = (title, text) => h("div", { class: "empty" }, title, text);
+  globalThis.routeHash = (view, arg = "") => "#" + view + (arg ? "-" + arg : "");
   globalThis.render = () => {};
+}
+
+/** All the text a rendered node holds. */
+function textOf(node) {
+  if (node === null || node === undefined || node === false) return "";
+  if (Array.isArray(node)) return node.map(textOf).join(" ");
+  if (typeof node !== "object") return String(node);
+  return node.children.map(textOf).join(" ");
+}
+
+/** The question numbers a rendered node lists. */
+function refsOf(node, out = []) {
+  if (Array.isArray(node)) node.forEach(n => refsOf(n, out));
+  else if (node && typeof node === "object") {
+    if (node.attrs.class === "dec-ref") out.push(textOf(node));
+    node.children.forEach(c => refsOf(c, out));
+  }
+  return out;
+}
+
+const counts = (blocking, open) => ({ blocking, open, answered: 0, abandoned: 0 });
+const row = (id, ref, group) => ({ id, question_ref: ref, group, project: "", content: id, created_at: "2026-12-01T10:00:00Z", answered_by: [] });
+
+test("a project switch never shows the previous project's questions or count", async () => {
+  stubDom();
+  const A = { counts: counts(2, 0), questions: [row("a1", "Q1001", "blocking"), row("a2", "Q1002", "blocking")] };
+  const B = { counts: counts(0, 1), questions: [row("b1", "Q1003", "open")] };
+  const pending = [];
   globalThis.api = path => new Promise((resolve, reject) => pending.push({ path, resolve, reject }));
+  const settle = async (how, value) => { const p = pending.shift(); p[how](value); await new Promise(r => setImmediate(r)); };
+
   globalThis.S = { project: "A" };
+  Q.questionsView(); // starts A's load
+  await settle("resolve", A);
+  let screen = Q.questionsView();
+  assert.match(textOf(screen), /2 blocking questions waiting on you/);
+  assert.deepEqual(refsOf(screen), ["Q1001", "Q1002"]);
 
-  const a = Q.loadQuestions();
-  pending.shift().resolve(A);
-  await a;
-  assert.equal(Q.shownQuestions(Q.QS, "A"), A);
-
-  // B pending: nothing of A's shows under B, and there is no error yet.
+  // B pending: the view starts B's load; nothing of A's shows.
   S.project = "B";
-  const b = Q.loadQuestions();
-  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
-  assert.equal(Q.questionsError(Q.QS, "B"), null);
+  screen = Q.questionsView();
+  assert.equal(pending[0].path, "/questions?project=B");
+  assert.doesNotMatch(textOf(screen), /waiting on you|Nothing blocks/);
+  assert.deepEqual(refsOf(screen), []);
+  assert.match(textOf(screen), /Loading questions/);
 
-  // B succeeds: B's own rows and count.
-  pending.shift().resolve(B);
-  await b;
-  assert.deepEqual(Q.shownQuestions(Q.QS, "B").questions.map(q => q.id), ["b1"]);
-  assert.equal(Q.shownQuestions(Q.QS, "B").counts.blocking, 0);
+  // B succeeds: B's own count and rows.
+  await settle("resolve", B);
+  screen = Q.questionsView();
+  assert.match(textOf(screen), /Nothing blocks on you/);
+  assert.deepEqual(refsOf(screen), ["Q1003"]);
 
-  // Back to A, then B fails: the error shows and neither A's nor B's old payload does.
+  // Back to A, then B fails: the error shows, with neither A's nor B's rows or count.
   S.project = "A";
-  const a2 = Q.loadQuestions(true);
-  pending.shift().resolve(A);
-  await a2;
+  Q.questionsView();
+  await settle("resolve", A);
   S.project = "B";
-  const failed = Q.loadQuestions(true);
-  pending.shift().reject(new Error("offline"));
-  await failed;
-  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
-  assert.match(Q.questionsError(Q.QS, "B"), /offline/);
-  assert.equal(Q.shownQuestions(Q.QS, "A"), null, "A's payload is not kept as B's either");
+  screen = Q.questionsView();
+  assert.deepEqual(refsOf(screen), []);
+  await settle("reject", new Error("offline"));
+  screen = Q.questionsView();
+  assert.match(textOf(screen), /Could not load questions: offline/);
+  assert.doesNotMatch(textOf(screen), /waiting on you|Nothing blocks/);
+  assert.deepEqual(refsOf(screen), []);
 
-  // The all-projects sentinel is a project of its own.
+  // All projects is a project of its own, both ways.
   S.project = "";
-  const all = Q.loadQuestions();
-  assert.equal(Q.shownQuestions(Q.QS, ""), null);
-  pending.shift().resolve(A);
-  await all;
-  assert.equal(Q.shownQuestions(Q.QS, ""), A);
-  assert.equal(Q.shownQuestions(Q.QS, "B"), null);
+  screen = Q.questionsView();
+  assert.equal(pending[0].path, "/questions");
+  assert.deepEqual(refsOf(screen), []);
+  assert.doesNotMatch(textOf(screen), /offline|waiting on you/);
+  await settle("resolve", A);
+  screen = Q.questionsView();
+  assert.deepEqual(refsOf(screen), ["Q1001", "Q1002"]);
+  S.project = "B";
+  screen = Q.questionsView();
+  assert.deepEqual(refsOf(screen), []);
+  assert.doesNotMatch(textOf(screen), /waiting on you/);
+  await settle("resolve", B);
+  assert.deepEqual(refsOf(Q.questionsView()), ["Q1003"]);
 });
 
 test("only the latest request lands", async () => {

@@ -146,5 +146,5 @@ function questionTicket(q) {
 if (typeof module !== "undefined") {
   const L = require("./logic.js");
   globalThis.plural = L.plural;
-  module.exports = { QUESTION_GROUPS, questionsPath, groupQuestions, refName, questionAge, blockingLabel, QS, shownQuestions, questionsError, loadQuestions };
+  module.exports = { QUESTION_GROUPS, questionsPath, groupQuestions, refName, questionAge, blockingLabel, QS, shownQuestions, questionsError, loadQuestions, questionsView };
 }
