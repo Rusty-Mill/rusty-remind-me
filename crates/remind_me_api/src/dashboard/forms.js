@@ -302,6 +302,20 @@ function confirmBody(m, text, label, action) {
       onclick: () => submit(m, action, o => (o && o.error ? o.error : closeModal())) }, busyLabel(m, label))));
 }
 
+/** Issue a named key. Admin keys are issued on the host only. */
+function issueKeyForm(m) {
+  const ok = (m.name || "").trim();
+  const go = () => submit(m, () => issueKey(ok, m.scope), () => closeModal());
+  return h("div", { class: "form" },
+    field("Name", h("input", { type: "text", k: "key-name", value: m.name || "", placeholder: "laptop", oninput: e => { m.name = e.target.value; redraw(m); } }), "Lists and revokes the key; it is not the key."),
+    h("fieldset", { class: "row" }, h("legend", { class: "lbl" }, "Scope"),
+      [["read", "Read only"], ["read-write", "Read and write"]].map(([v, label]) =>
+        h("label", { class: "row" }, h("input", { type: "radio", name: "key-scope", checked: m.scope === v, onchange: () => { m.scope = v; redraw(m); } }), label))),
+    h("p", { class: "meta", style: "margin:0" }, "The key is shown once, here on Admin, and never again: only its hash is stored."),
+    errorNote(m),
+    actions(cancel(), h("button", { class: "primary", type: "button", disabled: m.busy || !ok, onclick: go }, busyLabel(m, "Issue key"))));
+}
+
 // --- The API key ------------------------------------------------------------------
 // Replaces window.prompt: a request that got 401 waits on this form, and
 // retries once with the key typed here.
@@ -367,6 +381,14 @@ const MODALS = {
   deleteWiki: { title: () => "Delete wiki page", width: 440,
     body: m => confirmBody(m, ["Permanently delete ", h("b", null, m.page.title), "? The markdown file is removed and the index regenerated. Memories are untouched, but [[links]] to this page will dangle. This cannot be undone."],
       "Delete", () => deleteWikiPage(m.page.slug)) },
+  issueKey: { title: () => "Issue an API key", width: 460, body: issueKeyForm, open: m => Object.assign(m, { name: "", scope: "read" }) },
+  revokeKey: { title: () => "Revoke API key", width: 420,
+    body: m => confirmBody(m, ["Revoke the key ", h("code", null, m.name), "? Anything using it is refused from the next request."], "Revoke", () => revokeKey(m.name)) },
+  revokeClient: { title: () => "Revoke client", width: 440,
+    body: m => confirmBody(m, ["Revoke ", h("b", null, m.client.client_name || m.client.client_id), " and all of its tokens? It must connect and authorize again."],
+      "Revoke", () => revokeClient(m.client.client_id)) },
+  adminConfirm: { title: m => m.action.label, width: 440,
+    body: m => confirmBody(m, m.action.confirm, m.action.label, () => { closeModal(); runAdminAction(m.action); }) },
   deleteSearch: { title: () => "Delete saved search", width: 440,
     body: m => confirmBody(m, ["Delete the saved search ", h("code", null, m.name), " and the seen-memory rows its watch kept? The memories it matches are not touched."],
       "Delete", () => deleteSavedSearch(m.name)) },

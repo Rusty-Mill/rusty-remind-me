@@ -1171,6 +1171,8 @@ const ADMIN_USAGE: &str = "\
 Usage: rusty-remind-me admin <verb> [JSON-ARGS]
   verbs: backup, reindex, archive-prune, export-memories, revoke-clients, api-key
          (JSON-ARGS is the tool's argument object, e.g. '{\"client_id\":\"...\"}')
+         an admin key (dashboard Admin buttons) is issued only here:
+         api-key '{\"action\":\"issue\",\"name\":\"ops\",\"scope\":\"admin\"}'
        rusty-remind-me admin self-update [--force]";
 
 /// The `admin` tool group, which MCP clients no longer see by default
@@ -1203,6 +1205,9 @@ fn run_admin(db_path: &std::path::Path, rest: &[String]) -> Result<(), Box<dyn s
         }
         None => json!({}),
     };
+    if let Some(name) = admin_key_request(verb, &arguments) {
+        return issue_admin_key(name);
+    }
     // Before the daemon is reached: a daemon connection carries this process's
     // value of the variable, and the admin group is hidden by default.
     // `admin` is the person, not a client: an inherited `REMIND_ME_CLIENT`
@@ -1232,6 +1237,27 @@ fn run_admin(db_path: &std::path::Path, rest: &[String]) -> Result<(), Box<dyn s
     if result["isError"].as_bool().unwrap_or(false) {
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// The name in an `api-key` issue for `scope: "admin"`, which the CLI
+/// handles itself: an admin key is minted on the host only, never through
+/// MCP or the HTTP admin route (card #1696).
+fn admin_key_request<'a>(verb: &str, args: &'a Value) -> Option<&'a str> {
+    let issue = verb == "api-key"
+        && args["action"].as_str() == Some("issue")
+        && args["scope"].as_str() == Some(remind_me_core::api_keys::SCOPE_ADMIN);
+    issue.then(|| args["name"].as_str().unwrap_or_default())
+}
+
+fn issue_admin_key(name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use remind_me_core::api_keys;
+    let key = api_keys::create_key(name, api_keys::SCOPE_ADMIN)?;
+    println!(
+        "Issued API key '{}' (scope=admin).\n\n{}\n\nThis is the only time this key is shown: only its hash is stored. Copy it now; if lost, revoke it and issue another.",
+        name.trim(),
+        key
+    );
     Ok(())
 }
 
@@ -2344,6 +2370,17 @@ fn parse_queries(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_admin_scoped_issue_is_handled_on_the_host() {
+        let admin = json!({ "action": "issue", "name": "ops", "scope": "admin" });
+        assert_eq!(admin_key_request("api-key", &admin), Some("ops"));
+        let rw = json!({ "action": "issue", "name": "ops", "scope": "read-write" });
+        assert_eq!(admin_key_request("api-key", &rw), None);
+        assert_eq!(admin_key_request("backup", &admin), None);
+        let list = json!({ "action": "list", "scope": "admin" });
+        assert_eq!(admin_key_request("api-key", &list), None);
+    }
 
     #[test]
     fn dialogs_strip_applies_only_with_a_digest_and_restore_takes_apply() {

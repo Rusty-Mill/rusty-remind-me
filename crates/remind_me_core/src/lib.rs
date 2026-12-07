@@ -5,6 +5,7 @@ extern crate self as remind_me_core;
 #[cfg(test)]
 mod test_env;
 
+pub mod admin_verbs;
 pub mod analytics;
 pub mod ann_index;
 pub mod api_keys;

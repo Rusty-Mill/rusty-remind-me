@@ -67,6 +67,7 @@ pub use auto_distill::{AutoDistill, DistillAsk, DistillStatus, Distiller};
 pub use background::{Started, Status};
 
 use http::{match_pattern, Body};
+use remind_me_core::api_keys::{Scope, VerifiedKey, DEFAULT_KEY_NAME};
 use remind_me_core::daemon::settings::digest;
 use remind_me_core::webhook::constant_time_eq;
 use remind_me_core::wiki_fs::Wiki;
@@ -85,6 +86,11 @@ pub const API_KEY_ENV: &str = "REMIND_ME_API_KEY";
 const MUTATING_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 /// Where the dashboard starts and watches automatic compiles.
+/// The admin route, `POST /api/admin/{verb}` (card #1696): only an admin
+/// key passes [`check_auth`] for anything under it.
+const ADMIN_PATH: &str = "/api/admin";
+const ADMIN_PREFIX: &str = "/api/admin/";
+
 const AUTO_COMPILE_PATH: &str = "/api/wiki/compile/auto";
 
 /// Where the dashboard starts and watches research distills (#1311).
@@ -390,6 +396,16 @@ impl ApiServer {
     }
 }
 
+/// The scope of the flat `REMIND_ME_API_KEY`: read-write, exactly as before
+/// scopes existed. Not admin: the flat key is copied onto other clients, and
+/// the admin verbs delete data or show secrets (card #1696, D233).
+const FLAT_KEY_SCOPE: Scope = Scope::ReadWrite;
+
+/// Whether `path` is the admin route, which needs [`Scope::Admin`].
+fn is_admin_path(path: &str) -> bool {
+    path == ADMIN_PATH || path.starts_with(ADMIN_PREFIX)
+}
+
 /// `Ok` with the verified key's name (`None` when no key is configured and
 /// the request may proceed unauthenticated), or `Err((status, body))` with
 /// the response to send.
@@ -406,38 +422,55 @@ fn check_auth(
                 })),
             ));
         }
+        if is_admin_path(&request.path) {
+            return Err((401, Body::Json(json!({ "error": "Unauthorized" }))));
+        }
         return Ok(None);
     };
+    let (name, scope) = verify_key(request, expected)
+        .ok_or((401, Body::Json(json!({ "error": "Unauthorized" }))))?;
+    match refusal(&name, scope, request) {
+        None => Ok(Some(name)),
+        // 403, not 401: the key is genuine and was authenticated. Answering
+        // 401 would send the holder looking for a credentials problem they
+        // do not have.
+        Some(why) => Err((403, Body::Json(json!({ "error": why })))),
+    }
+}
+
+/// The presented key's name and scope: the flat key first (the common path
+/// is one comparison), then the named, scope-limited keys (issue #120).
+fn verify_key(request: &http::Request, expected: &str) -> Option<(String, Scope)> {
     let presented = request.authorization.strip_prefix("Bearer ").map(digest);
     if presented.is_some_and(|got| constant_time_eq(got.as_bytes(), expected.as_bytes())) {
-        // The flat key is always read-write, exactly as it was before
-        // scopes existed. Adding scopes must not retroactively restrict a
-        // deployment already relying on it.
-        return Ok(Some(remind_me_core::api_keys::DEFAULT_KEY_NAME.to_string()));
+        return Some((DEFAULT_KEY_NAME.to_string(), FLAT_KEY_SCOPE));
     }
+    rusty_oauth::bearer::token_from_authorization(&request.authorization)
+        .and_then(remind_me_core::api_keys::verify)
+        .map(|v| (v.name, v.scope))
+}
 
-    // A named, scope-limited key (issue #120). Checked only after the flat
-    // key misses, so the common path is one comparison.
-    let verified = rusty_oauth::bearer::token_from_authorization(&request.authorization)
-        .and_then(remind_me_core::api_keys::verify);
-    let Some(verified) = verified else {
-        return Err((401, Body::Json(json!({ "error": "Unauthorized" }))));
-    };
-    if verified.may_use(&request.method) {
-        return Ok(Some(verified.name));
-    }
-    // 403, not 401: the key is genuine and was authenticated. Answering 401
-    // would send the holder looking for a credentials problem they do not
-    // have.
-    Err((
-        403,
-        Body::Json(json!({
-            "error": format!(
-                "API key '{}' is read-only (scope=read); {} requires a read-write key",
-                verified.name, request.method
+/// Why a genuine key with `scope` may not make `request`, or `None`.
+fn refusal(name: &str, scope: Scope, request: &http::Request) -> Option<String> {
+    if is_admin_path(&request.path) {
+        return (scope < Scope::Admin).then(|| {
+            format!(
+                "API key '{}' has scope={}; the admin route requires an admin key",
+                name,
+                scope.as_str()
             )
-        })),
-    ))
+        });
+    }
+    let key = VerifiedKey {
+        name: name.to_string(),
+        scope,
+    };
+    (!key.may_use(&request.method)).then(|| {
+        format!(
+            "API key '{}' is read-only (scope=read); {} requires a read-write key",
+            name, request.method
+        )
+    })
 }
 
 fn resolve_api_key() -> Option<String> {

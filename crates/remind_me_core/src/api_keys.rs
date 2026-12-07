@@ -40,7 +40,47 @@ pub const DEFAULT_KEY_NAME: &str = "default";
 
 pub const SCOPE_READ: &str = "read";
 pub const SCOPE_READ_WRITE: &str = "read-write";
-pub const SCOPES: [&str; 2] = [SCOPE_READ, SCOPE_READ_WRITE];
+/// May also call `POST /api/admin/{verb}` (card #1696). Issued only from the
+/// host's CLI: neither the MCP tool nor the admin route mints one.
+pub const SCOPE_ADMIN: &str = "admin";
+pub const SCOPES: [&str; 3] = [SCOPE_READ, SCOPE_READ_WRITE, SCOPE_ADMIN];
+
+/// What a key may do, ordered: each scope can do everything the one before
+/// it can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scope {
+    Read,
+    ReadWrite,
+    Admin,
+}
+
+impl Scope {
+    /// A scope named exactly, or `None`.
+    pub fn parse_known(raw: &str) -> Option<Self> {
+        match raw {
+            SCOPE_READ => Some(Self::Read),
+            SCOPE_READ_WRITE => Some(Self::ReadWrite),
+            SCOPE_ADMIN => Some(Self::Admin),
+            _ => None,
+        }
+    }
+
+    /// A stored scope. Unknown reads as `Read`: a hand-edited or
+    /// future-versioned file must fail closed, since the alternative grants
+    /// write access on a typo.
+    pub fn from_stored(raw: &str) -> Self {
+        Self::parse_known(raw).unwrap_or(Self::Read)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => SCOPE_READ,
+            Self::ReadWrite => SCOPE_READ_WRITE,
+            Self::Admin => SCOPE_ADMIN,
+        }
+    }
+}
 
 /// Methods a `read`-scoped key may not use.
 pub const MUTATING_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
@@ -72,17 +112,14 @@ pub struct ApiKeyInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedKey {
     pub name: String,
-    pub scope: String,
+    pub scope: Scope,
 }
 
 impl VerifiedKey {
-    /// Whether this key may use `method`.
-    ///
-    /// Unknown scopes are treated as read-only rather than read-write. A
-    /// hand-edited or future-versioned file must fail closed: the alternative
-    /// grants write access on a typo.
+    /// Whether this key may use `method` on an ordinary route. The admin
+    /// route also needs [`Scope::Admin`].
     pub fn may_use(&self, method: &str) -> bool {
-        if self.scope == SCOPE_READ_WRITE {
+        if self.scope >= Scope::ReadWrite {
             return true;
         }
         !MUTATING_METHODS.contains(&method.to_ascii_uppercase().as_str())
@@ -248,8 +285,8 @@ pub fn verify(presented: &str) -> Option<VerifiedKey> {
     for key in read_keys() {
         if crate::webhook::constant_time_eq(key.key_hash.as_bytes(), presented_hash.as_bytes()) {
             found.get_or_insert(VerifiedKey {
+                scope: Scope::from_stored(&key.scope),
                 name: key.name,
-                scope: key.scope,
             });
         }
     }
@@ -259,6 +296,31 @@ pub fn verify(presented: &str) -> Option<VerifiedKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(scope: Scope) -> VerifiedKey {
+        VerifiedKey {
+            name: "k".into(),
+            scope,
+        }
+    }
+
+    #[test]
+    fn scopes_are_ordered_and_unknown_fails_closed() {
+        assert!(Scope::Read < Scope::ReadWrite && Scope::ReadWrite < Scope::Admin);
+        assert_eq!(Scope::from_stored("ADMIN"), Scope::Read);
+        assert_eq!(Scope::from_stored("superuser"), Scope::Read);
+        for raw in SCOPES {
+            assert_eq!(Scope::parse_known(raw).map(Scope::as_str), Some(raw));
+        }
+    }
+
+    #[test]
+    fn read_write_and_admin_may_write_read_may_not() {
+        assert!(!key(Scope::Read).may_use("POST"));
+        assert!(key(Scope::Read).may_use("GET"));
+        assert!(key(Scope::ReadWrite).may_use("delete"));
+        assert!(key(Scope::Admin).may_use("POST"));
+    }
 
     #[test]
     fn default_store_path_uses_the_hyphenated_data_directory() {

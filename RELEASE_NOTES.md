@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-07 — Admin gets buttons: POST /api/admin/{verb} behind an admin key scope (Mill Board #1696, D233, D241, D243)
+
+### Added
+- `POST /api/admin/{verb}` runs one of the MCP admin group's tools: `backup`, `reindex`, `archive-prune`, `api-key` and `revoke-clients`, through the same core functions (`remind_me_core::admin_verbs`). The body is the tool's argument object; the answer is `{verb, ok: true, result}` with `result` the tool's own JSON. 400 for bad arguments, 401 without a known key, 403 for a key that is not admin, 404 for an unknown verb or a name that does not exist, 405 for anything but POST, 500 when the handler fails. `archive-prune` is a dry run unless `dry_run` is `false`. `reindex` runs synchronously: the API answers nothing else until it finishes (D241).
+- A third key scope, `admin` (`read` < `read-write` < `admin`). Only an admin key reaches the admin route; elsewhere it behaves as read-write. The flat `REMIND_ME_API_KEY` stays read-write, so it is refused there (D243). An admin key is issued only on the host: `rusty-remind-me admin api-key '{"action":"issue","name":"ops","scope":"admin"}'`. The MCP `remind_me_api_key` tool and the admin route refuse to mint one.
+- Dashboard Admin: the copy-the-command rows are buttons. Server has Back up now, Reindex embeddings (asks first: it holds the API), Check transcript archives (dry run) and Prune transcript archives (asks first), each with its outcome beside it. Keys and clients lists named keys and the remote connector's clients, issues a read or read-write key (shown once, on the page, until dismissed) and revokes a key or a client after a confirm. A button refused for want of an admin key says so and gives the host command that issues one.
+
+### Not in this change
+- No per-verb routes, no self-update over HTTP, no schema or store change. The MCP tool's schema is unchanged; its `scope` enum still lists `read` and `read-write`.
+- A 202 job for `reindex`: a follow-up card if it proves slow.
+
+### Tests
+- `admin_test.rs`: every verb refuses read, read-write and the flat key (403) and an unknown key (401); an admin key runs each verb; archive prune defaults to a dry run and refuses `"false"` as a string; an issued key is in the response, not on disk, works as read-write and stops after revoke; an admin key is never minted over HTTP; status codes for an unknown verb, bad JSON, a missing name, an unknown client and GET. Core: scope order and fail-closed parsing, verb parsing. MCP: the tool refuses an admin scope. CLI: only an admin-scoped issue is handled on the host. Node: `ADMIN_ACTIONS`, `adminSummary`. Playwright `admin.playwright.js` (light and dark, 1440 and 390): the flat key is refused with the host command, backup and the dry run report, a real prune asks first, a key is issued once, listed and revoked.
+
 ## 2026-12-06 — Primary search keeps dialogs found by their tags; parity reads past the top (Mill Board #1655, D239, D240)
 
 ### Fixed

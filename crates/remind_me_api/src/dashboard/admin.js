@@ -4,10 +4,10 @@
 // Nothing here shows on an everyday screen, and the database path shows
 // nowhere else.
 //
-// Backup, reindex, archive pruning, API keys and client revocation are MCP
-// admin tools with no HTTP route, so their page gives the exact server
-// command to copy instead of a button. Nano's call (D233): this for now, one
-// POST /api/admin/{verb} behind an admin-only key scope later (card #1696).
+// Backup, reindex, archive pruning, API keys and client revocation are
+// buttons on POST /api/admin/{verb} (card #1696, D233). The route takes only
+// an admin-scoped key, issued on the host; until this browser holds one, the
+// buttons answer with the command that issues it.
 "use strict";
 
 function adminView() {
@@ -22,21 +22,43 @@ function adminView() {
 const adminPanel = (title, ...body) => h("section", { class: "panel", style: "margin-top:14px" }, h("h3", null, title), ...body);
 const kv = (label, value, extra) => h("div", null, label + " ", h("code", null, value), extra || "");
 
-/** A server command to copy, with what it does. */
-function commandRow(action) {
-  const cmd = adminCommand(action.verb, action.args);
+/** A copyable command, for the one thing only the host can do. */
+function copyCommand(cmd) {
   const copy = async e => {
     const btn = e.currentTarget;
     try { await navigator.clipboard.writeText(cmd); btn.textContent = "Copied"; }
     catch (_) { btn.textContent = "Select and copy"; }
     setTimeout(() => { btn.textContent = "Copy"; }, 1500);
   };
-  return h("div", { class: "cmd" },
-    h("div", null, h("b", null, action.label), h("div", { class: "meta" }, action.text)),
-    h("div", { class: "row" }, h("code", { class: "grow" }, cmd), h("button", { type: "button", onclick: copy, "aria-label": "Copy: " + action.label }, "Copy")));
+  return h("div", { class: "row copy" }, h("code", { class: "grow" }, cmd), h("button", { type: "button", onclick: copy, "aria-label": "Copy the command" }, "Copy"));
 }
 
-const commandsFor = verbs => ADMIN_ACTIONS.filter(a => verbs.includes(a.verb)).map(commandRow);
+/** Shown once a button was refused for want of an admin key. */
+function notAdminNote() {
+  if (!S.admin.notAdmin) return null;
+  return h("div", { class: "note warn stack tight", role: "status" },
+    h("div", null, "These buttons need an admin key, and this browser's key is not one. Issue one on the server, then use it here with Change key on ",
+      h("a", { href: routeHash("admin", "key") }, "Keys and clients"), "."),
+    copyCommand(adminCommand("api-key", ADMIN_KEY_ARGS)));
+}
+
+/** What an action did last, or why it failed. */
+function outcomeNote(o) {
+  if (!o) return null;
+  return o.err ? note("err", o.err) : note("ok", o.ok);
+}
+
+/** A maintenance button, with what it does and its last outcome. */
+function actionRow(action) {
+  const a = S.admin, busy = a.running === action.label;
+  const run = () => action.confirm ? openModal({ kind: "adminConfirm", action }) : runAdminAction(action);
+  return h("div", { class: "cmd" },
+    h("div", { class: "row between" },
+      h("div", { class: "grow" }, h("b", null, action.label), h("div", { class: "meta" }, action.text)),
+      h("button", { type: "button", class: action.confirm && action.args.dry_run === false ? "danger" : null, disabled: !!a.running, onclick: run },
+        busy ? spinner() : icon("play"), action.label)),
+    outcomeNote(a.outcomes[action.label]));
+}
 
 /** Subsystem state as words: a subsystem this build never had says "not
  * implemented", not "stopped". */
@@ -72,8 +94,9 @@ function serverPage() {
       h("div", { class: "row" }, ["json", "jsonl"].map(f =>
         h("button", { type: "button", disabled: !!a.exporting, onclick: () => exportMemories(f) }, a.exporting === f ? spinner() : icon("download"), "Download " + f.toUpperCase())))),
     adminPanel("Maintenance",
-      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "These run on the server; the dashboard has no route for them yet. Copy a command into a shell there."),
-      h("div", { class: "stack" }, commandsFor(["backup", "reindex", "archive-prune"]))));
+      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "These run on the server and need an admin key."),
+      notAdminNote(),
+      h("div", { class: "stack" }, ADMIN_ACTIONS.map(actionRow))));
 }
 
 /** The wiki's plumbing: the brief for a Claude session, the watermark and
@@ -94,17 +117,53 @@ function wikiUpkeepPage() {
 
 /** The browser's own key, then the server's keys and connected clients. */
 function keyPage() {
+  const a = S.admin;
   return h("div", null,
     h("div", { class: "head" }, h("h2", null, "Keys and clients")),
     h("section", { class: "panel stack" },
       h("h3", { style: "margin:0" }, "This browser"),
       h("p", { style: "margin:0" }, apiKey ? "A key is kept in this browser. Requests send it as a bearer token." : "No key is kept in this browser. A request that needs one asks for it."),
       h("div", { class: "row" },
-        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && reloadAll()) }, apiKey ? "Change key" : "Enter key"),
+        h("button", { class: "primary", type: "button", onclick: () => askForKey().then(ok => ok && (a.notAdmin = false, reloadAll())) }, apiKey ? "Change key" : "Enter key"),
         apiKey && h("button", { type: "button", onclick: () => { setApiKey(""); render(); } }, "Forget key"))),
     adminPanel("API keys and connected clients",
-      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "Run on the server. A new key is printed once and never again."),
-      h("div", { class: "stack" }, commandsFor(["api-key", "revoke-clients"]))));
+      h("p", { class: "meta", style: "margin:-6px 0 10px" }, "Named keys and the remote connector's clients. Needs an admin key."),
+      notAdminNote(),
+      issuedNote(a.issued),
+      outcomeNote(a.outcomes.keys),
+      h("div", { class: "row" },
+        h("button", { type: "button", disabled: !!a.running, onclick: loadKeysAndClients }, a.running === "keys" ? spinner() : null, a.keys ? "Refresh" : "Show keys and clients"),
+        h("button", { class: "primary", type: "button", disabled: !!a.running, onclick: () => openModal({ kind: "issueKey" }) }, icon("plus"), "Issue a key")),
+      a.keys && keyList(a.keys),
+      a.clients && clientList(a.clients)));
+}
+
+/** A key just issued: shown here once, until dismissed. Only its hash is
+ * stored, so it cannot be shown again. */
+function issuedNote(k) {
+  if (!k) return null;
+  return h("div", { class: "note ok stack tight", role: "status" },
+    h("div", null, "Issued ", h("b", null, k.name), " (" + k.scope + "). Copy it now: it is shown only this once."),
+    copyCommand(k.key),
+    h("div", null, h("button", { type: "button", onclick: () => { S.admin.issued = null; render(); } }, "I have copied it")));
+}
+
+function keyList(keys) {
+  return h("div", { class: "stack tight", style: "margin-top:12px" },
+    h("span", { class: "lbl" }, plural(keys.length, "named key")),
+    keys.map(k => h("div", { class: "row between" },
+      h("div", { class: "grow" }, h("b", null, k.name), h("span", { class: "meta" }, " " + k.scope + " · " + formatDay(k.created_at))),
+      h("button", { class: "danger", type: "button", onclick: () => openModal({ kind: "revokeKey", name: k.name }) }, "Revoke"))),
+    keys.length === 0 && h("div", { class: "meta" }, "No named keys. The flat key in the server's configuration always works."));
+}
+
+function clientList(clients) {
+  return h("div", { class: "stack tight", style: "margin-top:12px" },
+    h("span", { class: "lbl" }, plural(clients.length, "connected client")),
+    clients.map(c => h("div", { class: "row between" },
+      h("div", { class: "grow" }, h("b", null, c.client_name || c.client_id), h("span", { class: "meta" }, " " + plural((c.access_tokens || 0) + (c.refresh_tokens || 0), "token"))),
+      h("button", { class: "danger", type: "button", onclick: () => openModal({ kind: "revokeClient", client: c }) }, "Revoke"))),
+    clients.length === 0 && h("div", { class: "meta" }, "No clients have connected through the remote connector."));
 }
 
 // --- Stats --------------------------------------------------------------------

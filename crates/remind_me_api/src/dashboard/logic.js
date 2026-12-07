@@ -363,14 +363,43 @@ function compileLine(pending, run, now = Date.now()) {
 /** The admin verbs the dashboard cannot run: each is an MCP admin tool with
  * no HTTP route, run through `rusty-remind-me admin <verb>` on the server.
  * `args` is an example argument object; `{}` means none. */
+/** Admin's maintenance buttons: each runs POST /api/admin/{verb} (#1696).
+ * `confirm` (the confirm's text) marks one that deletes or takes long. */
 const ADMIN_ACTIONS = [
   { verb: "backup", label: "Back up now", text: "A WAL-safe online backup beside the database. Older ones past the retention count are pruned.", args: {} },
-  { verb: "reindex", label: "Reindex embeddings", text: "Embeds every memory that has no vector yet; existing ones are kept.", args: {} },
-  { verb: "archive-prune", label: "Prune transcript archives", text: "Applies the archive retention limits, oldest first. Dry run by default; memories are untouched.", args: { dry_run: true } },
-  { verb: "api-key", label: "Issue an API key", text: "Issues a named read or read-write key. The key is printed once; only its hash is stored.", args: { action: "issue", name: "laptop", scope: "read" } },
-  { verb: "api-key", label: "List or revoke API keys", text: "Lists keys by name, or revokes one.", args: { action: "revoke", name: "laptop" } },
-  { verb: "revoke-clients", label: "Connected clients", text: "Lists the remote connector's OAuth clients with their token counts; with a client_id, revokes that one.", args: {} },
+  { verb: "reindex", label: "Reindex embeddings", text: "Embeds every memory that has no vector yet; existing ones are kept.", args: {},
+    confirm: "Embed every memory that has no vector yet? The server answers nothing else until it finishes, which can take minutes." },
+  { verb: "archive-prune", label: "Check transcript archives", text: "A dry run: what the archive retention limits would remove. Memories are untouched.", args: { dry_run: true } },
+  { verb: "archive-prune", label: "Prune transcript archives", text: "Removes archived transcripts past the retention limits, oldest first. Memories are untouched.", args: { dry_run: false },
+    confirm: "Permanently delete the archived transcripts past the retention limits? Memories are untouched. This cannot be undone." },
 ];
+
+/** The host command that issues the admin key the Admin buttons need. */
+const ADMIN_KEY_ARGS = { action: "issue", name: "dashboard-admin", scope: "admin" };
+
+/** Bytes as a short size. */
+function byteSize(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(1) + " MB";
+}
+
+/** One sentence for what an admin verb did, from its `result`. */
+function adminSummary(verb, r) {
+  r = r || {};
+  if (verb === "backup") return "Backed up to " + r.path + ". " + plural(r.total_backups || 0, "backup") + " kept, " + (r.pruned || 0) + " pruned.";
+  if (verb === "reindex") return r.degraded ? "No embedder is configured or reachable; nothing was embedded."
+    : plural(r.embedded || 0, "memory", "memories") + " embedded of " + (r.missing || 0) + " missing (" + plural(r.chunks_created || 0, "chunk") + ").";
+  if (verb === "archive-prune") {
+    if (!r.limits_configured) return "No archive retention limit is configured, so nothing can be pruned.";
+    const n = (r.removed_for_age || 0) + (r.removed_for_size || 0);
+    return (r.dry_run ? "Would remove " : "Removed ") + plural(n, "archive") + " of " + r.examined + ", " + byteSize(r.bytes_reclaimed) +
+      (r.dry_run ? " to reclaim; " : " reclaimed; ") + byteSize(r.bytes_remaining) + " kept.";
+  }
+  if (verb === "revoke-clients" && r.status === "revoked") return "Revoked " + (r.client_name || r.client_id) + " and " + plural((r.access_tokens || 0) + (r.refresh_tokens || 0), "token") + ".";
+  return "Done.";
+}
 
 /** One argument for a POSIX shell, single-quoted where it needs it. */
 function shellQuote(s) {
@@ -397,6 +426,6 @@ if (typeof module !== "undefined") {
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
-    compileLine, ADMIN_ACTIONS, shellQuote, adminCommand, exportFileName,
+    compileLine, ADMIN_ACTIONS, ADMIN_KEY_ARGS, byteSize, adminSummary, shellQuote, adminCommand, exportFileName,
   };
 }
