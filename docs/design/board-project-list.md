@@ -78,9 +78,9 @@ scope here.
 - **B. Who may add an alias that maps a name to a board project.** Answered: **any writer, as
   today** (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuKuAGCHNP7csLvku9o8gLWc, 2026-12-07).
   No change to the alias write path; the dry-run report lists aliases so a bad one can be seen.
-- **C. Paused and archived projects and numbered decisions.** (a) Both still take numbered D/Q,
-  status shown. (b) Paused yes, archived no. (c) Neither. Recommend (a): pausing or closing a
-  project is itself a decision.
+- **C. Paused and archived projects and numbered decisions.** Answered: **both still take
+  numbered D/Q**, status shown, not enforced (Nano, decision card
+  cmsg_012spbR8vYb6jWVUuV6ALzxuRYHtDpxfM2BxhCYhpB7e4s, 2026-12-07).
 
 ## Build order after approval
 
