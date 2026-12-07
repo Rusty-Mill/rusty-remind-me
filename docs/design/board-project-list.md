@@ -31,7 +31,7 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
    name is refused with "did you mean <board name>" when a normalised match exists. This serves the
    add path and the update recheck (D209 (2)).
 5. **Aliases.** Stored as entity aliases on the project's entity (ADR-0027 §2, D112), not in a
-   second list. Who may add one is question B below.
+   second list. Any writer may add one, as today (question B).
 6. **ADR-0027 records.** Question A below. The recommended option keeps them for stage, path,
    parent and tracker, and stops status and repo claims, which the board now owns.
 7. **Status.** Question C below. `remind_me_search`'s `project_status` filter takes ADR-0027's
@@ -75,9 +75,9 @@ scope here.
   parent and tracker; drop status and repo claims; refuse projects not on the board.
   (b) Retire them completely. (c) Keep them unchanged, so off-board projects still resolve.
   Recommend (a): it deletes nothing and keeps the facts the board does not hold.
-- **B. Who may add an alias that maps a name to a board project.** (a) A person only, through the
-  CLI or dashboard. (b) Any writer, as today. Recommend (a): any model could otherwise make a new
-  spelling count as a board project.
+- **B. Who may add an alias that maps a name to a board project.** Answered: **any writer, as
+  today** (Nano, decision card cmsg_012spbR8vYb6jWVUuV6ALzxuKuAGCHNP7csLvku9o8gLWc, 2026-12-07).
+  No change to the alias write path; the dry-run report lists aliases so a bad one can be seen.
 - **C. Paused and archived projects and numbered decisions.** (a) Both still take numbered D/Q,
   status shown. (b) Paused yes, archived no. (c) Neither. Recommend (a): pausing or closing a
   project is itself a decision.
