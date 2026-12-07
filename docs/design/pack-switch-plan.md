@@ -75,9 +75,19 @@ empty store. What each pack needs beyond that dry run:
 | rusty_fuse | import dry run | open Qs | none |
 | ai_env_manager | import dry run | open Qs | spelling `ai-env-manager` vs `ai_env_manager` needs D83 `--fold` first (D210) |
 | millwright | top-level slug table and handoff D-table both import under `millwright`; they don't collide (slugs vs D-numbers) | letter-coded Qs: keep the code as the legacy `question_ref` (`E2`) or fold as prose; expert's call | Millwright expert owns its packs |
-| rusty_term | import dry run of #13 and #15 under one project (D69) | open Qs of #14 and #16 | one `--project rusty_term` export renders **both** logs in one table (§4.4) |
+| rusty_term | import dry run of #13, and of #15 with `--ref-prefix gui-design` (D69; the 2026-12-07 run left the flag out, so its 113 `changed` rows are compared with the wrong D-numbers) | open Qs of #14 and #16 | one `--project rusty_term` export renders **both** logs in one table (§4.4) |
 | let-em-loose | each section's full text must fit one decision row; headings, cross-links and grouping are lost | #18 is a reference doc, not a queue | spelling `let-em-loose` vs `let_em_loose` (D210 fold); the LEL stamp retires on switch; LEL expert decides the narrative |
 | rusty_mux | no ids, mostly agent-written | none | recommend freeze, not generate (§3) |
+
+### Host run, 2026-12-07 (read-only)
+
+No exported number reached 1001 (highest D376, rusty_term). Only `let-em-loose`
+is registered; its alias `let_em_loose` does not resolve on lookup and holds one
+decision. Dry runs, new/unchanged/fill/changed/conflicts: remind-me 0/208/0/0/0;
+wheelhouse 14/0/0/0/0 (the rows exist without refs, as §2 expects); rusty_fuse
+0/0/16/0/0; aem 1/0/40/7/0; millwright 13/0/30/2/16; millwright handoff
+0/0/11/0/0; rusty_term 68/1/173/175/8; gui-design 5/0/0/113/2 (no prefix); lel
+131/141/0/71/0. Reports: `/mnt/project-files/remind-me/1712-fold/`.
 
 ## 3. Switch order
 
