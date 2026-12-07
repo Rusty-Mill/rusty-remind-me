@@ -159,7 +159,7 @@ fn sky_fixture() {
         let id = format!("mem_sky_{n:03}");
         let mut row = NewMemory::new(
             id.clone(),
-            &format!("Sky fixture memory {n}: a note filed under {}", place(n)),
+            format!("Sky fixture memory {n}: a note filed under {}", place(n)),
             &format!("2026-11-{:02}T{:02}:00:00+00:00", 1 + n % 28, n % 24),
         );
         row.category = if n % 5 == 0 { "decision" } else { "fact" }.into();
