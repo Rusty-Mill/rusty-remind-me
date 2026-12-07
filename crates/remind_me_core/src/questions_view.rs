@@ -344,16 +344,17 @@ mod tests {
         );
         let own = decision("d-own", "D7", &["Q49"]);
         let named = decision("d-named", "D8", &["rusty_term Q49"]);
+        let questions = [legacy];
         let view = view_of(
-            &[legacy.clone()],
+            &questions,
             &[own.clone(), named.clone()],
             &ViewQuery::default(),
         );
         assert_eq!(view.questions[0].answered_by.len(), 1);
         assert_eq!(view.questions[0].answered_by[0].id, "d-named");
-        assert!(answered_by(&own, &[legacy.clone()]).is_empty());
+        assert!(answered_by(&own, &questions).is_empty());
         assert_eq!(
-            answered_by(&named, &[legacy])[0].reference.as_deref(),
+            answered_by(&named, &questions)[0].reference.as_deref(),
             Some("Q49")
         );
     }
