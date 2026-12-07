@@ -201,6 +201,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("palette.js", include_str!("dashboard/palette.js")),
     ("today.js", include_str!("dashboard/today.js")),
     ("decisions.js", include_str!("dashboard/decisions.js")),
+    ("questions.js", include_str!("dashboard/questions.js")),
     ("sky.js", include_str!("dashboard/sky.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
@@ -610,6 +611,37 @@ pub fn api_decisions(
         include_resolved: query_flag(req, "include_resolved"),
     };
     match core::decisions_view::view(store, &query) {
+        Ok(view) => ok(view),
+        Err(e) => internal_err(e),
+    }
+}
+
+/// `core::questions_view::view`, the dashboard's Questions screen (#1714,
+/// D244): questions grouped blocking, open, answered and abandoned, with
+/// the decisions that answered them. `?project=` narrows, case-insensitive;
+/// `?blocking=y|n` keeps only blocking or non-blocking questions, anything
+/// else is a 400. Sensitive and quarantined questions are never listed.
+pub fn api_questions(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let blocking = match req.query_str("blocking").map(str::trim) {
+        None | Some("") => None,
+        Some("y") => Some(true),
+        Some("n") => Some(false),
+        Some(other) => return err(400, format!("blocking must be y or n, not {other:?}")),
+    };
+    let query = core::questions_view::ViewQuery {
+        project: req
+            .query_str("project")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string),
+        blocking,
+    };
+    match core::questions_view::view(store, &query) {
         Ok(view) => ok(view),
         Err(e) => internal_err(e),
     }
@@ -2084,6 +2116,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["GET"],
         pattern: "/api/decisions",
         handler: api_decisions,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/questions",
+        handler: api_questions,
     },
     Route {
         methods: &["GET"],

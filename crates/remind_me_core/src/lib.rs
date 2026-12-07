@@ -93,6 +93,7 @@ pub mod provenance;
 pub mod quarantine;
 pub mod query_expansion;
 pub mod questions_log;
+pub mod questions_view;
 pub mod rate_limit;
 pub mod readwise_import;
 pub mod recalibrate;
