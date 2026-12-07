@@ -2,6 +2,19 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-07 — Generated decision and question files carry a seal CI can check (Mill Board #1712, D248, D249)
+
+### Added
+- `docs/design/pack-switch-plan.md`: the approved plan (D248) for switching every pack's DECISIONS.md and QUESTIONS.md to generated exports: inventory, preconditions, per-pack fold, switch order, checks and rollback. Answered legacy questions are frozen, not folded.
+- A markdown export (`decisions` and `questions` templates) ends with a seal line, `<!-- remind-me sha256:<hex>; verify: sed '$d' FILE | sha256sum -->`, the SHA-256 of every byte before it (`remind_me_core::export_seal`). CI can spot a hand edit with that one-liner and no store.
+- `rusty-remind-me export --verify PATH`: the same check, store-free; exits 1 and says why when the seal is missing or the body changed.
+
+### Changed
+- Every generated DECISIONS.md and OPEN_QUESTIONS.md gains one last line, so each changes once when regenerated; `--check` against an unsealed file reports it stale. The `decisions_jsonl` template is unchanged. No tool, argument or template name changed.
+
+### Tests
+- `export_seal` unit tests: known hash of `a\n`, byte-stable, edited body is a mismatch, missing or malformed seal. The decisions and questions export tests expect the sealed bytes; the CLI test covers `--verify` on a sealed, an edited and a missing file.
+
 ## 2026-12-07 — Explore: an empty topic tree says so; the Source filter stays on the page
 
 ### Fixed

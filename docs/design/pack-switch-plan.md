@@ -1,7 +1,7 @@
 # Switch every pack to generated DECISIONS.md and QUESTIONS.md
 
-Status: plan, 2026-12-07, card #1712 (`gate:owner`). Nothing is regenerated,
-folded or switched until Nano approves this plan. Builds on
+Status: approved by Nano 2026-12-07 (D248), card #1712. §4.2 settled as
+option (a): answered legacy questions are frozen, not folded. Builds on
 [global-decision-log.md](global-decision-log.md) (D205, D207 to D210) and the
 remind-me pilot (D179, D182, D183).
 
@@ -156,12 +156,14 @@ CI runners can't reach the remindme host. So two checks:
   `remind-me-dialogs-check`, runs `export --check` for every row of
   `docs/handoff/packs.tsv` (repo, path, project, template) against fresh
   clones and logs `stale: PATH`. The pack's expert regenerates in a PR.
-- **Hand edit (in CI, store-free):** the export writes a SHA-256 of the body
-  into the header, defined so `tail` plus `sha256sum` recomputes it. CI in
-  each repo runs that one-liner on every file in the map, so it needs no
-  remind-me binary; the CLI gets a store-free `--verify` flag beside
-  `--check`. A header change with no tool, argument or template rename is not
-  a D3 ask (D182 (1) precedent); the expert's default, recorded with the PR.
+- **Hand edit (in CI, store-free):** a markdown export ends with a seal
+  line, `<!-- remind-me sha256:<hex>; verify: sed '$d' FILE | sha256sum -->`,
+  the SHA-256 of every byte before it. CI in each repo recomputes it with that
+  one-liner for every file in the map, so it needs no remind-me binary;
+  `rusty-remind-me export --verify PATH` does the same store-free. The seal
+  goes last, not in the header, so the title line and `decisions import`
+  parsing are unchanged. D249 [default] (D182 (1): no tool, argument or
+  template rename, so not a D3 ask).
 
 `packs.tsv` is the project-to-path map D178 (3) deferred to the cut-over.
 A shell loop over it is enough; no `--all` flag.
@@ -212,3 +214,6 @@ on update) and Q49 (high-water mark).
    history in `QUESTIONS-legacy.md` (recommended); (b) fold every question and
    set `answers` on each legacy decision (hundreds of writes, D3/D30); (c) as
    (a) but no legacy file, history stays in git.
+
+Answered 2026-12-07T14:31Z: Nano chose "Approve; freeze answered Qs"
+(recorded as D248).
