@@ -66,6 +66,13 @@ fn post(url: &str, body: &str, bearer: Option<&str>) -> Result<(u16, String), Ht
         .ok()
         .and_then(|mut a| a.next())
         .ok_or_else(|| HttpError(format!("cannot resolve host {:?}", parsed.host)))?;
+    // A bearer token travels unencrypted: only to this machine, checked on
+    // the address actually dialled, not on the name (ADR-0043).
+    if bearer.is_some() && !addr.ip().is_loopback() {
+        return Err(HttpError(format!(
+            "refusing to send a token in plain HTTP to {addr}, which is not this machine"
+        )));
+    }
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|e| HttpError(format!("cannot reach {}: {}", url, e)))?;
     stream.set_read_timeout(Some(IO_TIMEOUT)).ok();
@@ -141,6 +148,15 @@ mod tests {
         assert_eq!(parsed.host, "example.com");
         assert_eq!(parsed.port, 80);
         assert_eq!(parsed.path_and_query, "/foo");
+    }
+
+    #[test]
+    fn a_token_is_never_sent_to_an_address_off_this_machine() {
+        // An IP literal resolves without a lookup, and the refusal comes
+        // before any connection, so this stays offline.
+        let e = post_json_bearer("http://192.0.2.1:9/api", "secret", "{}").unwrap_err();
+        assert!(e.0.contains("not this machine"), "{e}");
+        assert!(!e.0.contains("secret"));
     }
 
     #[test]
