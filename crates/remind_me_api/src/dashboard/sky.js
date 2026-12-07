@@ -15,7 +15,7 @@ S.sky = {
   path: [{ kind: "root", id: "", label: "All topics" }], // crumbs; the last is the focus
   filters: { category: "", source: "", since: "" },
   graph: null, key: "", loading: false, error: null,
-  members: null, // the cluster's list: {topic, page, loading, error}
+  members: null, // the cluster's list: {topic, key, page, loading, error}
 };
 
 const SKY = { canvas: null, ctx: null, stars: [], labels: new Set(), W: 0, H: 0, zoom: 1, panX: 0, panY: 0, hover: -1, frame: 0, drag: null };
@@ -33,10 +33,14 @@ let skyTicket = 0;
 /** Read the focus's neighbourhood. Only the latest request may land. */
 async function loadSky() {
   const sky = S.sky, key = skyKey(), ticket = ++skyTicket;
-  sky.key = key; sky.loading = true; sky.error = null; render();
+  sky.key = key; sky.loading = true; sky.error = null;
+  if (sky.members && sky.members.key !== key) sky.members = null;
+  render();
   try {
     const focus = sky.path[sky.path.length - 1];
     const graph = await api(skyQuery(focus, { ...sky.filters, project: S.project }));
+    if (ticket !== skyTicket) return;
+    if (!graph.error && focus.kind === "topic" && graph.truncated) graph.memberTotal = await skyMemberTotal(focus.id);
     if (ticket !== skyTicket) return;
     if (graph.error) { sky.error = graph.error; sky.graph = null; } else sky.graph = graph;
   } catch (e) { if (ticket === skyTicket) sky.error = "Could not read the graph: " + e.message; }
@@ -55,6 +59,7 @@ function skyGo(path) {
 }
 
 function skyAct(star) {
+  if (S.sky.loading) return; // the stars on show belong to the level being left
   const act = skyAction(star);
   if (!act) return;
   if (act.type === "focus") skyGo([...S.sky.path, act.focus]);
@@ -63,17 +68,35 @@ function skyAct(star) {
   else if (act.type === "members") skyMembers(act.topic, 0);
 }
 
-/** One page of a topic's members, for its cluster star. */
-async function skyMembers(topic, offset) {
-  const f = S.sky.filters;
-  const m = S.sky.members = { topic, page: S.sky.members && S.sky.members.topic === topic ? S.sky.members.page : null, loading: true, error: null };
-  render();
-  const q = new URLSearchParams({ topic, limit: "50", offset: String(offset) });
-  for (const [k, v] of Object.entries({ project: S.project, ...f })) if (v) q.set(k, v);
+/** The /topics/members query for `topic` under the project and filters. */
+function skyMembersQuery(topic, limit, offset) {
+  const q = new URLSearchParams({ topic, limit: String(limit), offset: String(offset) });
+  for (const [k, v] of Object.entries({ project: S.project, ...S.sky.filters })) if (v) q.set(k, v);
+  return "/topics/members?" + q;
+}
+
+/** How many direct members `topic` has under the filters, or undefined. */
+async function skyMemberTotal(topic) {
   try {
-    const page = await api("/topics/members?" + q);
+    const page = await api(skyMembersQuery(topic, 1, 0));
+    return page.error ? undefined : page.total;
+  } catch (e) {
+    console.warn("sky: could not count the members of " + topic, e);
+    return undefined;
+  }
+}
+
+/** One page of a topic's members, for its cluster star. A reply for a
+ * panel since closed or replaced is dropped. */
+async function skyMembers(topic, offset) {
+  const prev = S.sky.members, key = skyKey();
+  const m = S.sky.members = { topic, key, page: prev && prev.topic === topic && prev.key === key ? prev.page : null, loading: true, error: null };
+  render();
+  try {
+    const page = await api(skyMembersQuery(topic, 50, offset));
+    if (S.sky.members !== m) return;
     if (page.error) m.error = page.error; else m.page = page;
-  } catch (e) { m.error = "Could not list the members: " + e.message; }
+  } catch (e) { if (S.sky.members !== m) return; m.error = "Could not list the members: " + e.message; }
   m.loading = false; render();
 }
 

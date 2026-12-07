@@ -28,11 +28,16 @@ test("skyStars: drops the focus; a cut topic gets one cluster star for the rest"
   const nodes = [focus, topic("topic:Async", 40), mem(1), mem(2)];
   const whole = K.skyStars({ focus: focus.id, nodes, truncated: false });
   assert.deepEqual(whole.map(s => s.id), ["topic:Async", "m1", "m2"]);
-  const cut = K.skyStars({ focus: focus.id, nodes, truncated: true });
+  // The rest is the filtered direct-member total less the members shown,
+  // never the focus's own count (its whole subtree, unfiltered).
+  const cut = K.skyStars({ focus: focus.id, nodes, truncated: true, memberTotal: 103 });
   const more = cut.find(s => s.kind === "more");
-  assert.equal(more.count, 898);
-  assert.equal(more.label, "898 more");
+  assert.equal(more.count, 101);
+  assert.equal(more.label, "101 more");
   assert.equal(more.topic, "topic:Rust");
+  // No total (the count failed), or none left (subtopics filled the cap): no cluster.
+  assert.ok(!K.skyStars({ focus: focus.id, nodes, truncated: true }).some(s => s.kind === "more"));
+  assert.ok(!K.skyStars({ focus: focus.id, nodes, truncated: true, memberTotal: 2 }).some(s => s.kind === "more"));
   // At the root a cut adds nothing: there is no member list to page.
   const root = { id: "root", kind: "root", label: "All topics", count: 2 };
   assert.ok(!K.skyStars({ focus: "root", nodes: [root, topic("topic:A", 5)], truncated: true }).some(s => s.kind === "more"));

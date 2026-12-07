@@ -35,14 +35,16 @@ const skyHue = id => skyHash(id) % 360;
 
 /** The children of the focus, as stars: everything but the focus itself.
  * When the focus is a topic whose members the cap cut, one cluster star
- * stands for the rest. */
+ * stands for the rest. `graph.memberTotal` is the topic's direct members
+ * under the filters, as /topics/members counts them (the focus node's own
+ * count spans its subtree and ignores filters); without it, no cluster. */
 function skyStars(graph) {
   if (!graph || !graph.nodes) return [];
   const stars = graph.nodes.filter(n => n.id !== graph.focus);
   const focus = graph.nodes.find(n => n.id === graph.focus);
   const shownMembers = stars.filter(n => n.kind === "memory").length;
-  if (focus && focus.kind === "topic" && graph.truncated) {
-    const rest = Math.max(0, focus.count - shownMembers);
+  if (focus && focus.kind === "topic" && graph.truncated && Number.isFinite(graph.memberTotal)) {
+    const rest = Math.max(0, graph.memberTotal - shownMembers);
     if (rest > 0) stars.push({ id: "more:" + focus.id, kind: "more", label: rest.toLocaleString("en-US") + " more", count: rest, topic: focus.id });
   }
   return stars;
