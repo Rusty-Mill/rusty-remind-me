@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-07 — Serde JSON security update
+
+### Security
+- Update the workspace lockfile to `serde_json` 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Advisory checks and the existing Rusty Mill library pins are unchanged.
+
 ## 2026-12-07 — Explore: an empty topic tree says so; the Source filter stays on the page
 
 ### Fixed
