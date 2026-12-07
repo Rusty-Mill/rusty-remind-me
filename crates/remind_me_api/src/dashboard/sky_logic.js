@@ -144,6 +144,15 @@ function skySummary(graph, stars, filtered = false) {
   return filtered ? "Nothing here under these filters." : "Nothing here.";
 }
 
+/** The status line under the sky: `skySummary` of a graph read for the
+ * current state (`key`), or nothing while a read is in flight, after one
+ * failed, or for a graph an older state read: a stale empty graph must not
+ * claim the topic tree is unbuilt. */
+function skyStatusLine(sky, key, filtered) {
+  if (sky.loading || sky.error || !sky.graph || sky.graph.key !== key) return "";
+  return skySummary(sky.graph, skyStars(sky.graph), filtered);
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { SKY_CAP, SKY_LABELS, SKY_FEW, SKY_ALL_LABELS, SKY_SINCE, skyQuery, skyHash, skyHue, skyStars, skyRadius, skyLayout, skyLabelled, skyHit, skyAction, skySummary };
+  module.exports = { SKY_CAP, SKY_LABELS, SKY_FEW, SKY_ALL_LABELS, SKY_SINCE, skyQuery, skyHash, skyHue, skyStars, skyRadius, skyLayout, skyLabelled, skyHit, skyAction, skySummary, skyStatusLine };
 }

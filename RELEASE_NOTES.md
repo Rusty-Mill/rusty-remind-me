@@ -9,7 +9,7 @@ Dated entries, newest first. One entry per merged pull request.
 - The Source filter grew to fit its longest source name (263 characters on remindme), so the page scrolled sideways. The filters wrap, and each select is capped at 18rem with an ellipsis.
 
 ### Tests
-- `sky.test.js`: `skySummary` for an empty root with and without filters, and an empty level below it. A browser check on an empty store with a 262-character source shows no sideways scroll at 1440 or 390.
+- `sky.test.js`: `skySummary` for an empty root with and without filters, and an empty level below it. `skyStatusLine` stays silent while a read runs, after a failed read, and for a graph read under older filters, so clearing the last filter never briefly claims the tree is unbuilt. A browser check on an empty store with a 262-character source shows no sideways scroll at 1440 or 390.
 
 ## 2026-12-07 — Admin gets buttons: POST /api/admin/{verb} behind an admin key scope (Mill Board #1696, D233, D241, D243)
 
