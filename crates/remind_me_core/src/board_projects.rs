@@ -35,7 +35,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Mill Board's base URL, e.g. `http://127.0.0.1:8787`. Unset: no refresh.
+/// Mill Board's base URL on this machine, e.g. `http://127.0.0.1:8787`;
+/// any other host is refused. Unset: no refresh.
 pub const URL_ENV: &str = "REMIND_ME_MILL_BOARD_URL";
 /// A file holding the bearer token for Mill Board's API.
 pub const TOKEN_FILE_ENV: &str = "REMIND_ME_MILL_BOARD_TOKEN_FILE";
@@ -183,18 +184,58 @@ impl HttpBoard {
     ///
     /// # Errors
     ///
-    /// The URL is set but the token file is not.
+    /// The URL is set but the token file is not, or the URL is refused by
+    /// [`HttpBoard::new`].
     pub fn from_env() -> std::result::Result<Option<Self>, String> {
         let Some(url) = std::env::var(URL_ENV).ok().filter(|u| !u.trim().is_empty()) else {
             return Ok(None);
         };
         let token_file = std::env::var(TOKEN_FILE_ENV)
             .map_err(|_| format!("{URL_ENV} is set but {TOKEN_FILE_ENV} is not"))?;
-        Ok(Some(Self {
-            url: url.trim().trim_end_matches('/').to_string(),
-            token_file: PathBuf::from(token_file),
-        }))
+        Self::new(&url, PathBuf::from(token_file)).map(Some)
     }
+
+    /// A board at `url`, which must be `http://` on this machine.
+    ///
+    /// # Errors
+    ///
+    /// Any other URL. The client sends the bearer token in plain HTTP, so
+    /// it is refused before the token is read; a board on another host
+    /// needs a separately reviewed secure transport.
+    pub fn new(url: &str, token_file: PathBuf) -> std::result::Result<Self, String> {
+        let url = url.trim().trim_end_matches('/');
+        if !is_loopback_http(url) {
+            return Err(format!(
+                "{URL_ENV} must be http:// on this machine (localhost or 127.x.x.x), got {url:?}: \
+                 the token is sent unencrypted"
+            ));
+        }
+        Ok(Self {
+            url: url.to_string(),
+            token_file,
+        })
+    }
+}
+
+/// Whether `url` is `http://localhost` or `http://127.x.x.x`, with an
+/// optional port and path, and no user info.
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 impl ProjectSource for HttpBoard {
@@ -498,6 +539,34 @@ mod tests {
 
     fn resolve_in(board: &BoardList, name: &str) -> Resolution {
         resolve(board, name, canonical).unwrap()
+    }
+
+    #[test]
+    fn only_a_board_on_this_machine_is_accepted() {
+        for ok in [
+            "http://127.0.0.1:8787",
+            "http://127.0.0.1:8787/",
+            "http://127.9.9.9",
+            "http://localhost:8787",
+            "http://LOCALHOST",
+        ] {
+            assert!(HttpBoard::new(ok, PathBuf::from("t")).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.10.120:8787",
+            "http://board.example.com:8787",
+            "http://127.0.0.1.evil.com",
+            "http://user@127.0.0.1:8787",
+            "http://localhost:notaport",
+            "https://127.0.0.1:8787",
+            "http://[::1]:8787",
+            "127.0.0.1:8787",
+        ] {
+            let e = HttpBoard::new(bad, PathBuf::from("t"))
+                .err()
+                .unwrap_or_default();
+            assert!(e.contains("on this machine"), "{bad}: {e}");
+        }
     }
 
     #[test]

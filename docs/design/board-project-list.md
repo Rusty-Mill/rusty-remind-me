@@ -16,7 +16,9 @@ is registered through ADR-0027 claims, and only about three are. Mill Board list
 1. **Port.** `remind_me_core` gets a `ProjectSource` port that returns `BoardProject { name,
    status: Active | Experiment | Paused | Archived, repos }`. No I/O in core.
 2. **Adapter.** It calls Mill Board's existing read, `POST /api/board_projects`, with the
-   workspace's own `std` HTTP client (`sync/http.rs`, `http://` only; no new dependency). Config: `REMIND_ME_MILL_BOARD_URL` and
+   workspace's own `std` HTTP client (`sync/http.rs`, `http://` only; no new dependency). Because
+   the token travels unencrypted, the URL must be on this machine (`localhost` or `127.x.x.x`);
+   a remote board needs a separately reviewed secure transport. Config: `REMIND_ME_MILL_BOARD_URL` and
    `REMIND_ME_MILL_BOARD_TOKEN_FILE`. Unset means the feature is off and behaviour is as today.
    No change to Mill Board.
 3. **Last good list (Q71).** Kept in memory and written atomically to `board_projects.json` beside

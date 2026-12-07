@@ -24,7 +24,10 @@ most of them. `rusty-remind-me` itself was not registered (Q68).
    The adapter calls Mill Board's existing `POST /api/board_projects` with the
    workspace's own HTTP client and a bearer token read from a file
    (`REMIND_ME_MILL_BOARD_URL`, `REMIND_ME_MILL_BOARD_TOKEN_FILE`). Mill Board
-   does not change.
+   does not change. That client speaks plain HTTP, so the URL must be on this
+   machine (`localhost` or `127.x.x.x`) and anything else is refused before
+   the token is read. A board on another host needs a separately reviewed
+   secure transport.
 2. **The last good list is a file beside the store.** `board_projects.json`
    is written atomically by each successful refresh: at daemon start, then
    every 10 minutes, and by `rusty-remind-me projects refresh`. A failed
