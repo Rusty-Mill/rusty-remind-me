@@ -108,22 +108,26 @@ mod tests {
         assert_eq!(StoreKind::Sqlite.dir(db), Path::new("/n/memory.sqlite"));
     }
 
-    /// Opening the SQLite store makes `memory.sqlite/` and nothing else
-    /// (no engine directory, no copy of one), and it reopens. Calls the
-    /// private opener, not the setting, so no test writes the process
-    /// environment.
+    /// A missing expected store fails and creates nothing, not even its
+    /// directory; an explicit create makes it; creating over it is refused;
+    /// and opening then works and reopens. Calls the private opener, not
+    /// the setting, so no test writes the process environment.
     #[test]
-    fn the_sqlite_store_opens_beside_the_file_and_reopens() {
+    fn opening_never_creates_but_an_explicit_create_does() {
         let dir = std::env::temp_dir().join(format!("remind_me_store_kind_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("memory.db");
 
-        let db = crate::db::Database::open_sqlite(&path).unwrap();
-        assert_eq!(db.store().path(), Some(path.as_path()));
-        drop(db);
-
-        assert!(sqlite_dir(&path).is_dir());
+        let missing = crate::db::Database::open_sqlite(&path).err().unwrap();
+        assert!(missing.to_string().contains("never creates"), "{missing}");
+        assert!(!sqlite_dir(&path).exists());
         assert!(!engine_dir(&path).exists());
+
+        let created = crate::db::Database::create_sqlite(&path).unwrap();
+        assert_eq!(created.store().path(), Some(path.as_path()));
+        drop(created);
+        assert!(crate::db::Database::create_sqlite(&path).is_err());
+
         crate::db::Database::open_sqlite(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }

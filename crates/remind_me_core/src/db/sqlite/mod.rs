@@ -104,6 +104,43 @@ impl SqliteTables {
         Self::with_schema(conn)
     }
 
+    /// Open the database in `dir` only if it is already there: the way a
+    /// node starts on a store it expects to hold data. A missing file is an
+    /// error and nothing is created, so a wrong or missing copy cannot pass
+    /// for a healthy empty node.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when there is no store in `dir`, otherwise
+    /// as [`SqliteTables::open`].
+    pub fn open_existing(dir: &Path) -> Result<Self> {
+        if !dir.join(FILE).is_file() {
+            return Err(StoreError::Invalid(format!(
+                "no SQLite store at {}: REMIND_ME_STORE=sqlite opens an existing store and \
+                 never creates one. Create a fresh node with an explicit create, or restore \
+                 the migrated copy there",
+                dir.display()
+            )));
+        }
+        Self::open(dir)
+    }
+
+    /// Create a new database in `dir`, refusing one that is already there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when `dir` already holds a store, otherwise
+    /// as [`SqliteTables::open`].
+    pub fn create(dir: &Path) -> Result<Self> {
+        if dir.join(FILE).exists() {
+            return Err(StoreError::Invalid(format!(
+                "a SQLite store already exists at {}; create refuses to reuse it",
+                dir.display()
+            )));
+        }
+        Self::open(dir)
+    }
+
     /// A private in-memory database, gone when dropped.
     ///
     /// # Errors

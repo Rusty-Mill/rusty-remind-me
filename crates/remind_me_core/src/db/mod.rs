@@ -313,11 +313,27 @@ impl Database {
     }
 
     /// The SQLite store beside `path` (R4): `memory.db` has `memory.sqlite/`.
-    /// Never copies the engine or the old file onto it: that is
-    /// `store copy`, which is asked for.
+    /// It must already exist: starting on a missing store is an error, not
+    /// an empty node. Never copies the engine or the old file onto it: that
+    /// is `store copy`, which is asked for.
     fn open_sqlite(path: &Path) -> Result<Self> {
         Self::open_backend(
-            Box::new(sqlite::SqliteTables::open(&store_kind::sqlite_dir(path))?),
+            Box::new(sqlite::SqliteTables::open_existing(
+                &store_kind::sqlite_dir(path),
+            )?),
+            Some(path.to_path_buf()),
+        )
+    }
+
+    /// Create a fresh SQLite store beside `path`, refusing an existing one.
+    /// The only way to start an empty SQLite node: opening never does.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] if a store is already there.
+    pub fn create_sqlite(path: &Path) -> Result<Self> {
+        Self::open_backend(
+            Box::new(sqlite::SqliteTables::create(&store_kind::sqlite_dir(path))?),
             Some(path.to_path_buf()),
         )
     }
