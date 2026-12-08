@@ -10,6 +10,8 @@
 //! Rows are written verbatim: they were judged where they were first
 //! written, and the quarantine rule applied again would re-hold a released
 //! capture and replace its release record.
+//! A row the ports cannot carry unchanged (stored tags or metadata that are
+//! not valid JSON) is refused before the first write, never repaired.
 //!
 //! The ports have no enumerate-all for chunks and relations, so this reads
 //! them through [`crate::testing`]'s raw rows, which both backends
@@ -54,6 +56,7 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
     refuse_unless_fresh(target)?;
     let mut done = Copied::default();
     let ids = testing::memory_ids(source)?;
+    refuse_uncarriable(source, &ids)?;
     // The embedding identity is stamped with the source's newest write.
     let mut newest = String::new();
     for batch in ids.chunks(BATCH) {
@@ -124,6 +127,31 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
         "the copy target is not fresh: it already holds {}; copy only fills an empty store",
         held.join(", ")
     )))
+}
+
+/// Refuse, before the first write, a memory whose stored `tags` or
+/// `metadata` the port cannot carry byte for byte: writing it would repair
+/// it silently, and a copy must preserve a row or refuse it.
+fn refuse_uncarriable(source: &Store<'_>, ids: &[String]) -> Result<()> {
+    for id in ids {
+        for (column, valid) in [
+            (
+                "tags",
+                (|t: &str| serde_json::from_str::<Vec<String>>(t).is_ok()) as fn(&str) -> bool,
+            ),
+            ("metadata", |t: &str| {
+                serde_json::from_str::<Value>(t).is_ok()
+            }),
+        ] {
+            let stored = testing::memory_column(source, id, column)?;
+            if !stored.as_ref().and_then(Value::as_str).is_some_and(valid) {
+                return Err(StoreError::Invalid(format!(
+                    "memory {id} has stored {column} the copy cannot carry unchanged; nothing was written"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn copy_graph(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Result<()> {
@@ -462,9 +490,9 @@ mod tests {
     /// Stored shapes the request-facing `Memory` would repair or drop: a NULL
     /// `accessed_at`, a reference whose memory is gone, and a reference of a
     /// kind this build does not write. The first two must copy exactly; a
-    /// malformed column the port cannot carry must show up in parity.
+    /// malformed column the port cannot carry is refused before any write.
     #[test]
-    fn stored_shapes_the_hydrated_memory_would_hide_are_kept_or_reported() {
+    fn stored_shapes_the_hydrated_memory_would_hide_are_kept_or_refused() {
         for (source, target) in [(engine(), sqlite()), (sqlite(), engine())] {
             let ids = seeded(&source);
             testing::set_memory_column(&source.store(), &ids[0], "accessed_at", Value::Null)
@@ -508,21 +536,25 @@ mod tests {
                 "{err}"
             );
 
-            // Metadata the port cannot carry: reported, not hidden.
-            testing::set_memory_column(
-                &source.store(),
-                &ids[2],
-                "metadata",
-                Value::from("{broken"),
-            )
-            .unwrap();
-            let target2 = sqlite();
-            copy(&source.store(), &target2.store()).unwrap();
-            let differs = parity(&source.store(), &target2.store()).unwrap().0;
-            assert!(
-                differs.iter().any(|d| d.ends_with("memories")),
-                "{differs:?}"
-            );
+            // Stored tags or metadata the port cannot carry: refused before
+            // any write, in both directions, never copied repaired.
+            for (column, bad) in [("metadata", "{broken"), ("tags", "not a list")] {
+                let before = testing::memory_column(&source.store(), &ids[2], column).unwrap();
+                testing::set_memory_column(&source.store(), &ids[2], column, Value::from(bad))
+                    .unwrap();
+                for fresh in [engine(), sqlite()] {
+                    let err = copy(&source.store(), &fresh.store())
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        err.contains("cannot carry") && err.contains(column),
+                        "{err}"
+                    );
+                    assert!(testing::memory_ids(&fresh.store()).unwrap().is_empty());
+                }
+                testing::set_memory_column(&source.store(), &ids[2], column, before.unwrap())
+                    .unwrap();
+            }
         }
     }
 
