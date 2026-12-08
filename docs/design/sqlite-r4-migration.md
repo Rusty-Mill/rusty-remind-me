@@ -85,6 +85,40 @@ curation, promotions, feedback, reminders, saved searches, archives, imports, wi
 stats and snapshots, outbox. The `memories` FTS index is derived: rebuilt after the
 copy and compared, never copied.
 
+## Hive: the SQLite instance runs beside the original (Nano, 2026-12-08)
+
+Hive is a server on Nano's homelab. The SQLite backend is stood up **on hive, running
+alongside the engine instance on remindme**, instead of switching remindme in place.
+This replaces the stop-window cutover above as the recommended shape; the copy,
+parity and check tooling is the same.
+
+| Phase | remindme (engine) | hive (SQLite) |
+|---|---|---|
+| 1 verify | live, takes all writes | `store copy` from the newest backup; parity probe read-only against remindme's backup; no client points here |
+| 2 parallel | live | refreshed from a fresh backup on a schedule (daily), parity rerun each time; a few agents may read from it by choice, none write |
+| 3 switch | write-frozen (stopped or read-only) | final copy and parity at zero findings; clients repointed (connector URL, hooks, `node.env`); hive takes writes |
+| 4 soak | untouched, kept as the rollback | live, daily `store check` |
+| 5 retire | engine code removed (separate go) | unchanged |
+
+- **No dual write.** Two live writers would diverge and need merge rules (multi-node
+  sync was removed on purpose, ADR-0032). Parallel means hive is a verified, refreshed
+  copy until the switch; one place takes writes at a time.
+- **Rollback is a repoint.** During the soak, remindme's engine is intact, so going back
+  is repointing clients, losing only writes made on hive since the switch. To keep
+  those, `store copy --from sqlite --to engine` into a fresh directory, as before.
+- **Downtime** shrinks to the final copy plus the repoint; measured in phase 1.
+- **Memory pressure moves.** The 4 GB remindme host OOMs on builds; hive can build the
+  release binary. Hive's RAM, cores, OS, disk and backup target are not known to me.
+- **Unchanged:** dialog and artifact files move with the copy (their own files), the
+  embedder stays reachable (Ollama on BaileyAi today), D3 gates on every host step.
+
+New open questions: **7.** Hive's specs and OS (RAM, cores, disk, how it runs services).
+**8.** How clients reach it: today the claude.ai connector, hooks and the dashboard
+point at remindme (`192.168.10.120:5199`, the remote connector); do they get a new
+address or does hive take over remindme's name and port at the switch? **9.** Is hive
+reachable by the claude.ai connector the same way (tunnel, OAuth issuer URL)? **10.**
+Does the remindme host remain as the backup target or retire after the soak?
+
 ## Cutover on the host (needs Nano's go for each of steps 2 to 5)
 
 1. Preconditions: build merged and deployed with `REMIND_ME_STORE=engine`; restore
