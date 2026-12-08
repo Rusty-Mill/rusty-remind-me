@@ -2,6 +2,21 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-08 — DECISIONS.md and OPEN_QUESTIONS.md are generated from remind-me (Mill Board #1712 pilot, D248, D249)
+
+### Changed
+- `docs/handoff/DECISIONS.md` and `docs/handoff/OPEN_QUESTIONS.md` are exports of the remind-me log, rendered on the remindme host through the running store; never hand-edit them. OPEN_QUESTIONS.md now lists the 31 open legacy questions folded into the store.
+- The answered questions moved unedited to `docs/handoff/QUESTIONS-legacy.md`, frozen (D248).
+- The expert and CLAUDE.md record a new question as a remind-me `question` row and regenerate the file, instead of appending to it.
+
+### Added
+- `docs/handoff/packs.tsv`: which repo file is generated from which project and template.
+- CI job `generated pack files are unedited` (`scripts/check_export_seals.sh`): recomputes each listed file's seal and fails on a hand edit. Store-free.
+- `.gitattributes` keeps the generated files and every `*.sh` LF, so a `core.autocrlf=true` checkout neither breaks a seal nor the script's shebang.
+
+### Not in this change
+- CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.
+
 ## 2026-12-07 — Dashboard: a Questions screen beside Decisions (Mill Board #1714, D244)
 
 ### Added

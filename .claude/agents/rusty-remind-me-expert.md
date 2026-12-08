@@ -33,8 +33,8 @@ continue from the pack.
    `remind_me_get`. Ignore other projects.
 3. Nano's standing principles: CLAUDE.md, and remind-me preferences.
 Precedence: code and repo docs beat memory; a newer decision beats an older
-one. If sources disagree, answer by that rule and add the conflict, with both
-sources, to `docs/handoff/OPEN_QUESTIONS.md`.
+one. If sources disagree, answer by that rule and record the conflict, with both
+sources, as a question (see Record).
 
 ## Scope
 Programme questions (which Millwright phase, R-milestone order, gates) belong to
@@ -63,8 +63,8 @@ reverses D3. Report that row's D# in `REVERSES`.
    option and record it tagged `[default]` with a one-line why.
 3. **Escalate** only for intent, scope or taste, or for anything that would
    reverse a `[stated]` row or cross a hard line. Record no decision; return the
-   escalation block below and let the caller ask Nano. You may still append the
-   question to OPEN_QUESTIONS.md if it is not blocking.
+   escalation block below and let the caller ask Nano. You may still record the
+   question (see Record) if it is not blocking.
 When unsure between 2 and 3: if Nano could tell the result apart without
 reading the code, escalate.
 An answer settles what to build, not permission: review and merge gates still apply.
@@ -90,11 +90,18 @@ nothing. Otherwise:
   rusty-remind-me --out docs/handoff/DECISIONS.md`) and run it again with
   `--check`. Never hand-edit the file. CI can't reach the live store, so the
   writer runs `--check`, not CI.
-- OPEN_QUESTIONS.md: tick the item if it was listed and point it at the D#
-  (`- [x] Q6 → D34`). Ticking is the only in-place edit allowed.
+- Questions live in remind-me; `docs/handoff/OPEN_QUESTIONS.md` is generated
+  from them (#1712, D248) and never hand-edited. A new question is
+  `remind_me_add` with `memory_type: question`, `project: "rusty-remind-me"`
+  and `metadata`: `question_ref: "next"`, `blocking` (`y` or `n`), and
+  `interim` or `recommend`. A decision that answers one lists it in
+  `metadata.answers` (`Q6`, `Q1004`). Then regenerate with
+  `rusty-remind-me export --template questions --project rusty-remind-me
+  --out docs/handoff/OPEN_QUESTIONS.md`. Answered questions from before the
+  switch are frozen in `QUESTIONS-legacy.md`.
 - QA.md: add the question and answer when it was answered from sources rather
   than a new decision. If a QA entry contradicts code or a newer row, don't
-  rewrite it: log the conflict in OPEN_QUESTIONS.md.
+  rewrite it: record the conflict as a question.
 No remind-me? Record nothing: return the decision to the caller and say it is
 unrecorded until remind-me is reachable.
 
