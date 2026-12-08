@@ -60,6 +60,12 @@ test("the table from the Swarm OS page", () => {
   assert.deepEqual(t.rows[1][1], [], "a short row is padded");
 });
 
+test("links in any header cell stay links", () => {
+  const [t] = parse("| a | [[Home]] | https://x.io |\n|---|---|---|\n| 1 | 2 | 3 |");
+  assert.equal(t.head[1][0].t, "wiki");
+  assert.equal(t.head[2][0].t, "a");
+});
+
 test("a pipe line with no delimiter row is a paragraph", () => {
   assert.equal(parse("a | b\nc | d")[0].t, "p");
 });

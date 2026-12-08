@@ -125,7 +125,7 @@ const MD = (() => {
           const r = cells(lines[i]);
           rows.push(head.map((_, k) => inline(r[k] || "")));
         }
-        out.push({ t: "table", head: head.map(inline), align: al, rows });
+        out.push({ t: "table", head: head.map(c => inline(c)), align: al, rows });
       } else if (QUOTE.test(line) && depth < MAX_DEPTH) {
         const body = [];
         for (; i < lines.length && lines[i].trim() && (QUOTE.test(lines[i]) || !startsBlock(lines[i], lines[i + 1])); i++) {
