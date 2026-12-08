@@ -69,7 +69,14 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
             if never_accessed {
                 new.accessed_at = None;
             }
+            let id = new.id.clone();
             Memories::new(target).insert_verbatim(&new)?;
+            // The row must read back as stored, or the copy has failed.
+            if !same_stored(source, target, &id)? {
+                return Err(StoreError::Invalid(format!(
+                    "memory {id} did not copy unchanged; discard the target"
+                )));
+            }
             done.memories += 1;
         }
     }
@@ -129,19 +136,33 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
     )))
 }
 
+/// Whether `text` is exactly what writing its parsed value back produces,
+/// so the hydrate-and-store path keeps it byte for byte.
+fn canonical<T: serde::de::DeserializeOwned + serde::Serialize>(text: &str) -> bool {
+    serde_json::from_str::<T>(text)
+        .and_then(|v| serde_json::to_string(&v))
+        .is_ok_and(|again| again == text)
+}
+
+/// Whether memory `id` holds the same value in every stored column on both
+/// sides.
+fn same_stored(a: &Store<'_>, b: &Store<'_>, id: &str) -> Result<bool> {
+    for column in MEMORY_COLUMNS {
+        if testing::memory_column(a, id, column)? != testing::memory_column(b, id, column)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Refuse, before the first write, a memory whose stored `tags` or
 /// `metadata` the port cannot carry byte for byte: writing it would repair
 /// it silently, and a copy must preserve a row or refuse it.
 fn refuse_uncarriable(source: &Store<'_>, ids: &[String]) -> Result<()> {
     for id in ids {
         for (column, valid) in [
-            (
-                "tags",
-                (|t: &str| serde_json::from_str::<Vec<String>>(t).is_ok()) as fn(&str) -> bool,
-            ),
-            ("metadata", |t: &str| {
-                serde_json::from_str::<Value>(t).is_ok()
-            }),
+            ("tags", canonical::<Vec<String>> as fn(&str) -> bool),
+            ("metadata", canonical::<Value>),
         ] {
             let stored = testing::memory_column(source, id, column)?;
             if !stored.as_ref().and_then(Value::as_str).is_some_and(valid) {
@@ -212,13 +233,8 @@ pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
     // exactly the loss this check exists to find.
     let mut changed = 0;
     for id in &ids {
-        for column in MEMORY_COLUMNS {
-            if testing::memory_column(source, id, column)?
-                != testing::memory_column(target, id, column)?
-            {
-                changed += 1;
-                break;
-            }
+        if !same_stored(source, target, id)? {
+            changed += 1;
         }
     }
     if changed > 0 {
@@ -538,7 +554,12 @@ mod tests {
 
             // Stored tags or metadata the port cannot carry: refused before
             // any write, in both directions, never copied repaired.
-            for (column, bad) in [("metadata", "{broken"), ("tags", "not a list")] {
+            for (column, bad) in [
+                ("metadata", "{broken"),
+                ("tags", "not a list"),
+                ("tags", "[ \"spaced\" ]"),
+                ("metadata", "{ \"k\" : 1 }"),
+            ] {
                 let before = testing::memory_column(&source.store(), &ids[2], column).unwrap();
                 testing::set_memory_column(&source.store(), &ids[2], column, Value::from(bad))
                     .unwrap();
