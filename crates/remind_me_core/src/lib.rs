@@ -117,6 +117,7 @@ pub mod source_artifact;
 pub mod staleness;
 pub mod stats;
 pub mod status;
+pub mod store_copy;
 pub mod sync;
 pub mod telemetry;
 #[doc(hidden)]

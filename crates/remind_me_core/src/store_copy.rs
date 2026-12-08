@@ -1,0 +1,388 @@
+//! Copy and compare the core of a store between backends (R4, card #1756).
+//!
+//! Cluster (a) of the transfer plan: memories, chunk vectors and the
+//! embedding identity, entities, their links and relations, and references,
+//! moved from one [`Store`] to another through the ports, as the R3 loader
+//! did. It never writes the source, refuses a target that already holds
+//! memories, and [`parity`] compares both sides row by row, so a copy is
+//! trusted only after a check that reads the source and the target alike.
+//!
+//! The ports have no enumerate-all for chunks and relations, so this reads
+//! them through [`crate::testing`]'s raw rows, which both backends
+//! implement. Clusters (b) to (d) get their own transfer port; this one
+//! stays small until then.
+
+use crate::db::derived::Origin;
+use crate::db::entities::{Entities, RelationRow};
+use crate::db::memories::{Memories, NewMemory};
+use crate::db::references::{NewReference, References};
+use crate::db::vectors::Vectors;
+use crate::db::{Result, Store, StoreError};
+use crate::models::Memory;
+use crate::testing::{self, Table};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
+
+/// Memories read from the source per batch.
+const BATCH: usize = 500;
+
+/// What a copy moved, by kind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    pub memories: usize,
+    pub vectors: usize,
+    pub entities: usize,
+    pub links: usize,
+    pub relations: usize,
+    pub references: usize,
+}
+
+/// Copy the core rows of `source` into `target`, which must hold no memory.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] when `target` already holds a memory (nothing is
+/// written), or a row a port refuses; the first error stops the copy and
+/// leaves what was written, which a fresh target makes harmless.
+pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
+    if !testing::memory_ids(target)?.is_empty() {
+        return Err(StoreError::Invalid(
+            "the copy target already holds memories; copy only fills an empty store".into(),
+        ));
+    }
+    let mut done = Copied::default();
+    let ids = testing::memory_ids(source)?;
+    // The embedding identity is stamped with the source's newest write.
+    let mut newest = String::new();
+    for batch in ids.chunks(BATCH) {
+        for memory in Memories::new(source).get_many(batch)? {
+            newest = newest.max(memory.updated_at.clone());
+            Memories::new(target).insert(&row(memory))?;
+            done.memories += 1;
+        }
+    }
+    // One chunk at a time: as JSON each vector is large (#1618).
+    testing::each_stored_row(source, Table::VecChunks, |chunk| {
+        put_chunk(target, &chunk)?;
+        done.vectors += 1;
+        Ok(())
+    })?;
+    for (key, value) in Vectors::new(source).meta()? {
+        Vectors::new(target).set_meta(&key, &value, &newest)?;
+    }
+    copy_graph(source, target, &mut done)?;
+    for batch in ids.chunks(BATCH) {
+        for r in References::new(source).for_memories(batch)? {
+            References::new(target).insert(&NewReference {
+                id: r.id,
+                memory_id: r.memory_id,
+                kind: r.kind,
+                value: r.value,
+                label: r.label,
+                created_at: r.created_at,
+            })?;
+            done.references += 1;
+        }
+    }
+    Ok(done)
+}
+
+fn copy_graph(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Result<()> {
+    let (from, to) = (Entities::new(source), Entities::new(target));
+    let nodes: HashMap<String, Option<String>> = testing::stored_rows(source, Table::Entities)?
+        .into_iter()
+        .map(|r| {
+            (
+                str_of(&r, "id").to_string(),
+                r["node_id"].as_str().map(String::from),
+            )
+        })
+        .collect();
+    for entity in from.all_oldest_first()? {
+        let node = nodes.get(&entity.id).cloned().flatten();
+        to.insert(&entity, node.as_deref())?;
+        done.entities += 1;
+    }
+    for (memory, entity, created_at) in from.links_oldest_first()? {
+        to.link(&memory, &entity, &created_at, Origin::Sync)?;
+        done.links += 1;
+    }
+    for r in testing::stored_rows(source, Table::EntityRelations)? {
+        let row = RelationRow {
+            id: str_of(&r, "id"),
+            subject_entity_id: str_of(&r, "subject_entity_id"),
+            relation: str_of(&r, "relation"),
+            object_entity_id: str_of(&r, "object_entity_id"),
+            created_at: str_of(&r, "created_at"),
+            updated_at: str_of(&r, "updated_at"),
+            node_id: r["node_id"].as_str(),
+        };
+        to.insert_relation_or_ignore(&row, Origin::Sync)?;
+        done.relations += 1;
+    }
+    Ok(())
+}
+
+/// Where two stores differ, by kind; empty when they match.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Differences(pub Vec<String>);
+
+/// Compare the core rows of `source` and `target`: memory ids and every
+/// memory column, each chunk, entity, link and relation row, every
+/// reference, and the embedding identity.
+///
+/// # Errors
+///
+/// A port's error while reading either side.
+pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
+    let mut differ = Vec::new();
+    let ids = testing::memory_ids(source)?;
+    if testing::memory_ids(target)? != ids {
+        differ.push("memory ids".to_string());
+    }
+    let mut changed = 0;
+    for batch in ids.chunks(BATCH) {
+        let want = Memories::new(source).get_many(batch)?;
+        let got = Memories::new(target).get_many(batch)?;
+        changed += want
+            .into_iter()
+            .zip(got)
+            .filter(|(w, g)| row(w.clone()) != row(g.clone()))
+            .count();
+    }
+    if changed > 0 {
+        differ.push(format!("{changed} memories"));
+    }
+    for table in [
+        Table::Entities,
+        Table::MemoryEntities,
+        Table::EntityRelations,
+        Table::VecChunks,
+    ] {
+        if stored_hashes(source, table)? != stored_hashes(target, table)? {
+            differ.push(format!("{table:?} rows"));
+        }
+    }
+    if references(source, &ids)? != references(target, &ids)? {
+        differ.push("references".into());
+    }
+    if Vectors::new(source).meta()? != Vectors::new(target).meta()? {
+        differ.push("embedding identity".into());
+    }
+    Ok(Differences(differ))
+}
+
+fn stored_hashes(store: &Store<'_>, table: Table) -> Result<Vec<String>> {
+    let mut hashes = Vec::new();
+    testing::each_stored_row(store, table, |row| {
+        let sorted: BTreeMap<&String, &Value> = row.iter().collect();
+        hashes.push(sha256::digest(serde_json::json!(sorted).to_string()));
+        Ok(())
+    })?;
+    hashes.sort();
+    Ok(hashes)
+}
+
+fn references(store: &Store<'_>, ids: &[String]) -> Result<Vec<String>> {
+    let mut all = Vec::new();
+    for batch in ids.chunks(BATCH) {
+        for r in References::new(store).for_memories(batch)? {
+            all.push(format!(
+                "{}|{}|{}|{}|{:?}|{}",
+                r.id, r.memory_id, r.kind, r.value, r.label, r.created_at
+            ));
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+fn put_chunk(target: &Store<'_>, chunk: &Map<String, Value>) -> Result<()> {
+    let ix = chunk["chunk_ix"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| StoreError::Invalid("stored chunk has no chunk_ix".into()))?;
+    let bytes = chunk
+        .get("embedding")
+        .and_then(Value::as_array)
+        .ok_or_else(|| StoreError::Invalid("stored chunk has no embedding".into()))?
+        .iter()
+        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| StoreError::Invalid("embedding byte out of range".into()))?;
+    Vectors::new(target).put(str_of(chunk, "memory_id"), ix, &bytes)
+}
+
+fn str_of<'r>(row: &'r Map<String, Value>, column: &str) -> &'r str {
+    row.get(column).and_then(Value::as_str).unwrap_or("")
+}
+
+/// A read memory as the row a writer supplies: every column kept.
+fn row(m: Memory) -> NewMemory {
+    let defaults = NewMemory::new(m.id.clone(), String::new(), &m.created_at);
+    NewMemory {
+        id: m.id,
+        content: m.content,
+        category: m.category,
+        tags: m.tags,
+        source: m.source,
+        metadata: m.metadata,
+        created_at: m.created_at,
+        updated_at: m.updated_at,
+        capture_id: m.capture_id,
+        subject: m.subject,
+        predicate: m.predicate,
+        object: m.object,
+        superseded_by: m.superseded_by,
+        decay_rate: m.decay_rate,
+        vitality: m.vitality,
+        base_weight: m.base_weight,
+        access_count: m.access_count,
+        accessed_at: Some(m.accessed_at),
+        doc_id: m.doc_id,
+        chunk_index: m.chunk_index,
+        remind_at: m.remind_at,
+        sensitive: m.sensitive,
+        memory_type: m.memory_type.unwrap_or(defaults.memory_type),
+        status: m.status.unwrap_or(defaults.status),
+        node_id: m.node_id,
+        client: m.client.unwrap_or(defaults.client),
+        source_capture_id: m.source_capture_id,
+        deleted_at: m.deleted_at,
+        project: m.project,
+        session_id: m.session_id,
+        git_remote: m.git_remote,
+        git_branch: m.git_branch,
+        git_sha: m.git_sha,
+        cwd: m.cwd,
+        valid_from: m.valid_from,
+        valid_until: m.valid_until,
+        confidence: m.confidence,
+        verified_at: m.verified_at,
+        outcome: m.outcome,
+        written_by: m.written_by,
+        capture_method: m.capture_method,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::engine::EngineTables;
+    use crate::db::sqlite::SqliteTables;
+    use crate::db::{queries, Database};
+    use crate::entity::{link_memory_entity, upsert_entity, upsert_entity_relation};
+    use crate::models::{EntityInput, MemoryAddInput};
+
+    fn engine() -> Database {
+        Database::open_backend(Box::new(EngineTables::open_temporary().unwrap()), None).unwrap()
+    }
+
+    fn sqlite() -> Database {
+        Database::open_backend(Box::new(SqliteTables::open_in_memory().unwrap()), None).unwrap()
+    }
+
+    fn entity(store: &Store<'_>, name: &str) -> String {
+        let input = EntityInput {
+            name: name.into(),
+            kind: Some("project".into()),
+            aliases: vec![format!("{name}-alias")],
+        };
+        upsert_entity(store, &input).unwrap().id
+    }
+
+    /// A store with memories, vectors, an embedding identity, entities, a
+    /// link, a relation and a reference.
+    fn seeded(db: &Database) -> Vec<String> {
+        let store = db.store();
+        let mut ids = Vec::new();
+        for text in ["alpha decision", "beta fact", "gamma note"] {
+            let input = MemoryAddInput {
+                content: text.into(),
+                ..Default::default()
+            };
+            let id = queries::add_memory(&store, input).unwrap().id;
+            Vectors::new(&store).put(&id, 0, &[1, 2, 3, 4]).unwrap();
+            ids.push(id);
+        }
+        Vectors::new(&store)
+            .set_meta("model", "test-model", "2026-12-08T00:00:00+00:00")
+            .unwrap();
+        let (a, b) = (entity(&store, "rusty"), entity(&store, "mill"));
+        link_memory_entity(&store, &ids[0], &a).unwrap();
+        upsert_entity_relation(&store, &a, "part of", &b).unwrap();
+        References::new(&store)
+            .insert(&NewReference::new(
+                ids[1].clone(),
+                "url",
+                "https://example.test/x",
+                "2026-12-08T00:00:00+00:00",
+            ))
+            .unwrap();
+        ids
+    }
+
+    #[test]
+    fn a_copy_between_backends_matches_row_for_row_in_both_directions() {
+        let (source, middle, back) = (engine(), sqlite(), engine());
+        let ids = seeded(&source);
+
+        let done = copy(&source.store(), &middle.store()).unwrap();
+        assert_eq!(
+            done.memories,
+            testing::memory_ids(&source.store()).unwrap().len()
+        );
+        assert_eq!(done.vectors, ids.len());
+        assert_eq!(done.references, 1);
+        assert_eq!(
+            parity(&source.store(), &middle.store()).unwrap(),
+            Differences::default()
+        );
+
+        copy(&middle.store(), &back.store()).unwrap();
+        assert_eq!(
+            parity(&source.store(), &back.store()).unwrap(),
+            Differences::default()
+        );
+    }
+
+    #[test]
+    fn a_target_that_holds_memories_is_refused_untouched() {
+        let (source, target) = (engine(), sqlite());
+        seeded(&source);
+        seeded(&target);
+        let before = testing::memory_ids(&target.store()).unwrap();
+        let err = copy(&source.store(), &target.store())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already holds memories"), "{err}");
+        assert_eq!(testing::memory_ids(&target.store()).unwrap(), before);
+    }
+
+    #[test]
+    fn parity_names_what_differs_after_a_change_on_one_side() {
+        let (source, target) = (engine(), sqlite());
+        let ids = seeded(&source);
+        copy(&source.store(), &target.store()).unwrap();
+
+        Vectors::new(&target.store())
+            .put(&ids[2], 0, &[9, 9, 9, 9])
+            .unwrap();
+        References::new(&target.store())
+            .insert(&NewReference::new(
+                ids[0].clone(),
+                "url",
+                "https://example.test/y",
+                "2026-12-08T00:00:00+00:00",
+            ))
+            .unwrap();
+        Vectors::new(&target.store())
+            .set_meta("model", "other", "2026-12-08T00:00:00+00:00")
+            .unwrap();
+
+        let differs = parity(&source.store(), &target.store()).unwrap().0;
+        for want in ["VecChunks rows", "references", "embedding identity"] {
+            assert!(differs.iter().any(|d| d == want), "{want} in {differs:?}");
+        }
+    }
+}

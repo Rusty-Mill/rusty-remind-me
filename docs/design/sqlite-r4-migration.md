@@ -70,8 +70,9 @@ is possible but is the build above plus the mirror wrapper. Open question 1.
    enumerate-all or insert-raw method. So step 2 adds one `TransferStore` port,
    `export(group, visitor)` and `import(group, rows)`, implemented by both backends,
    with a conformance test that `export(import(x)) == x` per group. It lands in
-   clusters, each its own PR: (a) memories, vectors, entities, references (promote the R3
-   loader); (b) history, feedback, promotions, associations; (c) reminders, sessions,
+   clusters, each its own PR: (a) memories, vectors, entities, references (the R3 loader
+   promoted to `store_copy`; the existing ports plus the raw rows both backends already
+   expose cover them, so (a) needs no new port); (b) history, feedback, promotions, associations; (c) reminders, sessions,
    saved searches, imports, archives; (d) wiki, snapshots, outbox, sync state. `store
    parity` (step 3) grows with each cluster, and no group is copied until its parity
    check exists. Rules copied from
