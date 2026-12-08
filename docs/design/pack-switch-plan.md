@@ -150,10 +150,11 @@ dry run shows no `new` and no `changed` rows.
   decision's `answers` can close it. Such a question, when answered, is
   resolved `abandoned` with a pointer to the deciding row, or folded only
   while open and answered with a global decision that names it in content.
-- Before a questions file switches, `scripts/check_question_fold.py OLD NEW`
+- Before a questions file switches, `scripts/check_question_fold.py OLD NEW DECISIONS`
   compares the hand-written file with the export: every open ref must be
-  listed, and a conditional blocking note (`n for X; y before Y`) must survive
-  word for word. The question row carries it at the start of its content
+  listed with the same y/n flag, a conditional blocking note (`n for X; y
+  before Y`) must survive word for word, and a ref the export shows closed
+  must point only at decisions in the decisions export. The question row carries it at the start of its content
   (`Blocking: n for X; y before Y.`), since `metadata.blocking` is only y or n.
   The rusty-remind-me pilot found four lost conditions (Q41, Q46, Q52, Q63)
   and two rows added on `main` after the fold (Q71, Q72).

@@ -9,30 +9,55 @@ OLD = """# Open questions
 - [ ] Q-MB1 (2026-12-07, y): Letter-coded.
 - [x] Q5 → D16. (2026-11-16, n): Answered, not checked.
 """
+DECISIONS = "| D | Date |\n| --- | --- |\n| D16 | 2026-11-16 |\n| D34 | 2026-11-20 |\n"
+KEPT = (
+    "- [ ] Q6 (2026-11-16, n): Plain question.\n"
+    "- [ ] Q41 (2026-11-29, n): Blocking: n for the fix; y before non-Linux. Conditional one.\n"
+    "- [ ] Q-MB1 (2026-12-07, y): Letter-coded.\n"
+)
 
 
 class LossesTest(unittest.TestCase):
     def test_kept_questions_pass(self) -> None:
-        new = (
-            "- [ ] Q6 (2026-11-16, n): Plain question.\n"
-            "- [ ] Q41 (2026-11-29, n): Blocking: n for the fix; y before non-Linux. Conditional one.\n"
-            "- [x] Q-MB1 → D1010\n"
-        )
-        self.assertEqual(losses(OLD, new), [])
+        self.assertEqual(losses(OLD, KEPT, DECISIONS), [])
 
     def test_missing_question_is_reported(self) -> None:
-        new = "- [ ] Q41 (2026-11-29, n): n for the fix; y before non-Linux\n- [ ] Q-MB1 (2026-12-07, y): x\n"
-        self.assertEqual(losses(OLD, new), ["Q6: missing"])
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
+        self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])
 
     def test_lost_condition_is_reported(self) -> None:
-        new = "- [ ] Q6 (2026-11-16, n): a\n- [ ] Q41 (2026-11-29, n): b\n- [ ] Q-MB1 (2026-12-07, y): c\n"
+        new = KEPT.replace("Blocking: n for the fix; y before non-Linux. ", "")
         self.assertEqual(
-            losses(OLD, new),
+            losses(OLD, new, DECISIONS),
             ["Q41: blocking condition lost: 'n for the fix; y before non-Linux'"],
         )
 
+    def test_flipped_bare_flag_is_reported(self) -> None:
+        new = KEPT.replace("Q-MB1 (2026-12-07, y)", "Q-MB1 (2026-12-07, n)")
+        self.assertEqual(losses(OLD, new, DECISIONS), ["Q-MB1: blocking flag y became n"])
+
+    def test_flipped_conditional_flag_is_reported(self) -> None:
+        new = KEPT.replace("Q41 (2026-11-29, n)", "Q41 (2026-11-29, y)")
+        self.assertEqual(losses(OLD, new, DECISIONS), ["Q41: blocking flag n became y"])
+
+    def test_close_by_known_decision_passes(self) -> None:
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D34")
+        self.assertEqual(losses(OLD, new, DECISIONS), [])
+
+    def test_close_by_unknown_decision_is_reported(self) -> None:
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D99")
+        self.assertEqual(
+            losses(OLD, new, DECISIONS), ["Q6: closed without a known decision: D99"]
+        )
+
+    def test_abandoned_is_a_flip(self) -> None:
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → abandoned")
+        self.assertEqual(
+            losses(OLD, new, DECISIONS), ["Q6: closed without a known decision: abandoned"]
+        )
+
     def test_answered_old_questions_are_not_required(self) -> None:
-        self.assertEqual(losses("- [x] Q5 → D16. (2026-11-16, n): a\n", ""), [])
+        self.assertEqual(losses("- [x] Q5 → D16. (2026-11-16, n): a\n", "", DECISIONS), [])
 
 
 if __name__ == "__main__":
