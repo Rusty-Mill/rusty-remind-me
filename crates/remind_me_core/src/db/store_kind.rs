@@ -125,6 +125,12 @@ mod tests {
 
         let created = crate::db::Database::create_sqlite(&path).unwrap();
         assert_eq!(created.store().path(), Some(path.as_path()));
+        // Status names the directory that was opened, not the one the
+        // environment would have picked.
+        let status = crate::status::server_status(&created.store()).unwrap();
+        let reported = status.database_path.unwrap();
+        assert_eq!(reported, sqlite_dir(&path).display().to_string());
+        assert!(status.database_exists);
         drop(created);
         assert!(crate::db::Database::create_sqlite(&path).is_err());
 

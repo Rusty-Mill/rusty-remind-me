@@ -130,6 +130,10 @@ impl StatsStore for SqliteTables {
 
     /// The database file and its WAL as they sit on disk; the page count
     /// for an in-memory database.
+    fn kind(&self) -> crate::db::store_kind::StoreKind {
+        crate::db::store_kind::StoreKind::Sqlite
+    }
+
     fn size_on_disk(&self) -> Result<u64> {
         if let Some(file) = self.conn.path().filter(|p| !p.is_empty()) {
             let size = |p: &str| std::fs::metadata(p).map_or(0, |m| m.len());
