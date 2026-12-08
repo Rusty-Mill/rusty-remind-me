@@ -112,17 +112,28 @@ parity and check tooling is the same.
 - **Unchanged:** dialog and artifact files move with the copy (their own files), the
   embedder stays reachable (Ollama on BaileyAi today), D3 gates on every host step.
 
-**Addresses (Nano, 2026-12-08):** the original is `memory.baileyfam.us`; hive is
-`memory-hive.baileyfam.us`, already running. So the parallel phase needs no new
-plumbing, and the switch is repointing `memory.baileyfam.us` at hive (question 8, answered). Whether hive's
-instance today is a fresh empty store or already a copy is not known to me; phase 1
-starts by reading its `remind_me_server_status` and refusing to overwrite anything
-that holds data.
+**Hive, measured (Nano's output, 2026-12-08):** Fedora Linux 45 Server, kernel 7.3.6;
+AMD Ryzen AI 9 HX 370, 24 threads; 60 GiB RAM (56 GiB free), 8 GiB swap; NVMe, root
+100 GB xfs with 85 GB free, plus a 400 GB volume at `/srv/forgejo-pilot`; `cargo`,
+`rustc` and `podman` present; no `sqlite3` CLI, no `caddy`/`nginx`. That is ample:
+release builds and the whole store fit in RAM with room to spare, so G3/G4's memory
+gates are not a worry here.
 
-New open questions: **7.** Hive's specs and OS (RAM, cores, disk, how it runs services).
+**Hive holds no remind-me yet:** no remind-me services or containers, no `~/.remind-me`,
+and no Ollama on `localhost:11434`. So phase 1 is a fresh install, not an overwrite
+risk, and the embedder (BaileyAi's Ollama today) must be reachable from hive; check
+the embedding identity matches before any copy (`reconcile_embedding_meta`).
+
+**Addresses (Nano, 2026-12-08):** the original is `memory.baileyfam.us`; hive is
+`memory-hive.baileyfam.us`. The switch is repointing `memory.baileyfam.us` at hive
+(question 8, answered). What serves `memory-hive.baileyfam.us` today is unclear: no
+reverse proxy showed on hive for this user, so it may be a container or another host.
+
+New open questions: **7.** Answered above (specs). Still open: run remind-me on hive as
+systemd units as remindme does, or as podman containers?
 **8.** Answered (Nano, 2026-12-08): `memory.baileyfam.us` is repointed at hive when
-ready, so clients keep their address and the switch is a proxy/DNS change. **9.** Is hive
-reachable by the claude.ai connector the same way (tunnel, OAuth issuer URL)? **10.**
+ready, so clients keep their address and the switch is a proxy/DNS change. **9.** What fronts `memory-hive.baileyfam.us` (proxy, tunnel, TLS, OAuth issuer URL for
+the claude.ai connector), and can I read its config? **10.**
 Does the remindme host remain as the backup target or retire after the soak?
 
 ## Cutover on the host (needs Nano's go for each of steps 2 to 5)
