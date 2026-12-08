@@ -7,6 +7,10 @@
 //! memories, and [`parity`] compares both sides row by row, so a copy is
 //! trusted only after a check that reads the source and the target alike.
 //!
+//! Rows are written verbatim: they were judged where they were first
+//! written, and the quarantine rule applied again would re-hold a released
+//! capture and replace its release record.
+//!
 //! The ports have no enumerate-all for chunks and relations, so this reads
 //! them through [`crate::testing`]'s raw rows, which both backends
 //! implement. Clusters (b) to (d) get their own transfer port; this one
@@ -55,7 +59,7 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
     for batch in ids.chunks(BATCH) {
         for memory in Memories::new(source).get_many(batch)? {
             newest = newest.max(memory.updated_at.clone());
-            Memories::new(target).insert(&row(memory))?;
+            Memories::new(target).insert_verbatim(&row(memory))?;
             done.memories += 1;
         }
     }
@@ -499,5 +503,66 @@ mod tests {
 
         let differs = parity(&source.store(), &target.store()).unwrap().0;
         assert!(differs.iter().any(|d| d == "references"), "{differs:?}");
+    }
+
+    /// Held, released-capture and released-ordinary rows keep their exact
+    /// quarantine state and release record through a copy each way: the
+    /// copy must not re-judge them as a live write would.
+    #[test]
+    fn quarantine_state_and_release_records_survive_both_directions() {
+        use crate::clients::CAPTURE_CLIENT;
+        use crate::quarantine::{is_quarantined, KEY, RECORD_KEY};
+        use serde_json::json;
+        const AT: &str = "2026-12-06T09:00:00+00:00";
+        const RELEASED_AT: &str = "2026-12-07T10:00:00+00:00";
+
+        let rows = [
+            (
+                "m_held_capture",
+                CAPTURE_CLIENT,
+                json!({KEY: true, RECORD_KEY: {"at": AT, "by": "capture-token", "reason": "capture-only credential"}}),
+            ),
+            (
+                "m_released_capture",
+                CAPTURE_CLIENT,
+                json!({KEY: false, RECORD_KEY: {"at": AT, "by": "capture-token", "reason": "capture-only credential", "released_at": RELEASED_AT, "released_by": "human"}}),
+            ),
+            (
+                "m_released_ordinary",
+                "claude",
+                json!({KEY: false, RECORD_KEY: {"at": AT, "by": "model", "reason": "manual", "released_at": RELEASED_AT, "released_by": "human"}}),
+            ),
+        ];
+        let source = engine();
+        for (id, client, metadata) in &rows {
+            let mut row = NewMemory::new(id.to_string(), "text".to_string(), AT);
+            row.client = client.to_string();
+            row.category = "note".into();
+            row.metadata = metadata.clone();
+            Memories::new(&source.store())
+                .insert_verbatim(&row)
+                .unwrap();
+        }
+
+        let (middle, back) = (sqlite(), engine());
+        copy(&source.store(), &middle.store()).unwrap();
+        copy(&middle.store(), &back.store()).unwrap();
+        for db in [&middle, &back] {
+            assert_eq!(
+                parity(&source.store(), &db.store()).unwrap(),
+                Differences::default()
+            );
+            for (id, _, metadata) in &rows {
+                let got = Memories::new(&db.store())
+                    .get_many(&[id.to_string()])
+                    .unwrap();
+                assert_eq!(&got[0].metadata, metadata, "{id}");
+                assert_eq!(
+                    is_quarantined(&got[0].metadata),
+                    *id == "m_held_capture",
+                    "{id}"
+                );
+            }
+        }
     }
 }

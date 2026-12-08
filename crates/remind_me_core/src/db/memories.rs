@@ -899,6 +899,16 @@ impl<'c> Memories<'c> {
         Ok(())
     }
 
+    /// Insert `row` exactly as stored elsewhere: no quarantine rule, no
+    /// client write count. Only the offline store copy
+    /// ([`crate::store_copy`]) uses this, because a row it carries was
+    /// already judged where it was written, and re-judging it would
+    /// re-quarantine a released capture and replace its release record.
+    /// Crate-private so no request path can reach it.
+    pub(crate) fn insert_verbatim(&self, row: &NewMemory) -> Result<()> {
+        MemoryStore::insert(&mut *self.backend.lock()?, row)
+    }
+
     /// See [`MemoryStore::insert_or_ignore`]. Counts the row for
     /// [`crate::clients::note_write`] only when it was inserted.
     pub fn insert_or_ignore(&self, row: &NewMemory) -> Result<bool> {
