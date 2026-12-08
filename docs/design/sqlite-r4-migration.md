@@ -119,21 +119,24 @@ AMD Ryzen AI 9 HX 370, 24 threads; 60 GiB RAM (56 GiB free), 8 GiB swap; NVMe, r
 release builds and the whole store fit in RAM with room to spare, so G3/G4's memory
 gates are not a worry here.
 
-**Hive holds no remind-me yet:** no remind-me services or containers, no `~/.remind-me`,
-and no Ollama on `localhost:11434`. So phase 1 is a fresh install, not an overwrite
-risk, and the embedder (BaileyAi's Ollama today) must be reachable from hive; check
-the embedding identity matches before any copy (`reconcile_embedding_meta`).
+**Hive's instance is up and empty (Nano's screenshot of `memory-hive.baileyfam.us`,
+2026-12-08):** remind-me v0.5.0, server healthy, 0 memories, no backups yet. My host
+probe found no remind-me service or `~/.remind-me` under Nano's user, so it runs
+somewhere that probe did not look (a root or other-user service, or a container).
+Either way it is the **engine build** with an empty store: phase 1 loads it as a
+SQLite instance (a new build with `REMIND_ME_STORE=sqlite`), not as an overwrite
+risk. Embedder reachability and a matching embedding identity are still checked before
+any copy (`reconcile_embedding_meta`); no Ollama answered on hive's `localhost`.
 
 **Addresses (Nano, 2026-12-08):** the original is `memory.baileyfam.us`; hive is
 `memory-hive.baileyfam.us`. The switch is repointing `memory.baileyfam.us` at hive
-(question 8, answered). What serves `memory-hive.baileyfam.us` today is unclear: no
-reverse proxy showed on hive for this user, so it may be a container or another host.
+(question 8, answered).
 
 New open questions: **7.** Answered above (specs). Still open: run remind-me on hive as
 systemd units as remindme does, or as podman containers?
 **8.** Answered (Nano, 2026-12-08): `memory.baileyfam.us` is repointed at hive when
-ready, so clients keep their address and the switch is a proxy/DNS change. **9.** What fronts `memory-hive.baileyfam.us` (proxy, tunnel, TLS, OAuth issuer URL for
-the claude.ai connector), and can I read its config? **10.**
+ready, so clients keep their address and the switch is a proxy/DNS change. **9.** How is the hive instance run today (user, unit or container, proxy, OAuth issuer
+URL for the claude.ai connector), so the SQLite build can replace it the same way? **10.**
 Does the remindme host remain as the backup target or retire after the soak?
 
 ## Cutover on the host (needs Nano's go for each of steps 2 to 5)
