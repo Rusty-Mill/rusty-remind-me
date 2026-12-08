@@ -32,7 +32,7 @@ mod wiki;
 
 use super::backend::{Backend, TransactionState};
 use super::{Result, StoreError};
-use rusqlite::{Connection, OptionalExtension, Params, Row};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row};
 use std::path::Path;
 
 #[cfg(all(test, unix))]
@@ -91,6 +91,12 @@ impl SqliteTables {
         std::fs::create_dir_all(dir)
             .map_err(|e| StoreError::Engine(format!("sqlite: {}: {e}", dir.display())))?;
         let conn = Connection::open(dir.join(FILE)).map_err(sqlite_error)?;
+        Self::configured(conn)
+    }
+
+    /// The connection in the mode every opener shares: one exclusive owner,
+    /// WAL, `synchronous = FULL`, then the schema.
+    fn configured(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::ZERO)
             .map_err(sqlite_error)?;
         // One process owns a node's store, as on the engine: the daemon
@@ -114,15 +120,21 @@ impl SqliteTables {
     /// [`StoreError::Invalid`] when there is no store in `dir`, otherwise
     /// as [`SqliteTables::open`].
     pub fn open_existing(dir: &Path) -> Result<Self> {
-        if !dir.join(FILE).is_file() {
-            return Err(StoreError::Invalid(format!(
-                "no SQLite store at {}: REMIND_ME_STORE=sqlite opens an existing store and \
-                 never creates one. Create a fresh node with an explicit create, or restore \
-                 the migrated copy there",
+        // Read/write without the create flag: the file vanishing between a
+        // check and the open still fails, instead of SQLite making an empty
+        // replacement.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+            StoreError::Invalid(format!(
+                "no SQLite store at {} ({e}): REMIND_ME_STORE=sqlite opens an existing \
+                 store and never creates one. Create a fresh node with an explicit \
+                 create, or restore the migrated copy there",
                 dir.display()
-            )));
-        }
-        Self::open(dir)
+            ))
+        })?;
+        Self::configured(conn)
     }
 
     /// Create a new database in `dir`, refusing one that is already there.
