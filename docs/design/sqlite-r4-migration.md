@@ -120,10 +120,11 @@ release builds and the whole store fit in RAM with room to spare, so G3/G4's mem
 gates are not a worry here.
 
 **Hive's instance is up and empty (Nano's screenshot of `memory-hive.baileyfam.us`,
-2026-12-08):** remind-me v0.5.0, server healthy, 0 memories, no backups yet. My host
-probe found no remind-me service or `~/.remind-me` under Nano's user, so it runs
-somewhere that probe did not look (a root or other-user service, or a container).
-Either way it is the **engine build** with an empty store: phase 1 loads it as a
+2026-12-08):** remind-me v0.5.0, server healthy, 0 memories, no backups yet. It runs as **rootless podman under the separate user `remindme`** (uid 1004): one pod
+`remind-me` with three containers, `remind-me-infra`, `systemd-remind-me-daemon`
+(`rusty-remind-me daemon`) and `systemd-remind-me-api` (`rusty-remind-me api 5199
+0.0.0.0`), the `systemd-` names meaning Quadlet-generated user units. No connector
+container showed in that list. It is the **engine build** with an empty store: phase 1 loads it as a
 SQLite instance (a new build with `REMIND_ME_STORE=sqlite`), not as an overwrite
 risk. Embedder reachability and a matching embedding identity are still checked before
 any copy (`reconcile_embedding_meta`); no Ollama answered on hive's `localhost`.
@@ -132,11 +133,13 @@ any copy (`reconcile_embedding_meta`); no Ollama answered on hive's `localhost`.
 `memory-hive.baileyfam.us`. The switch is repointing `memory.baileyfam.us` at hive
 (question 8, answered).
 
-New open questions: **7.** Answered above (specs). Still open: run remind-me on hive as
-systemd units as remindme does, or as podman containers?
+New open questions: **7.** Answered above (specs, rootless Quadlet pod as user `remindme`): keep that
+shape, so the SQLite build is a new image plus `REMIND_ME_STORE=sqlite` in the pod's
+env, and rollback is the previous image tag.
 **8.** Answered (Nano, 2026-12-08): `memory.baileyfam.us` is repointed at hive when
-ready, so clients keep their address and the switch is a proxy/DNS change. **9.** How is the hive instance run today (user, unit or container, proxy, OAuth issuer
-URL for the claude.ai connector), so the SQLite build can replace it the same way? **10.**
+ready, so clients keep their address and the switch is a proxy/DNS change. **9.** What fronts the hive pod (it listens on 5199 on all interfaces) and where does
+the claude.ai connector (`remote`) run for it: a fourth container, or not yet? Needs the
+proxy/TLS setup and the OAuth issuer URL for `memory-hive.baileyfam.us`. **10.**
 Does the remindme host remain as the backup target or retire after the soak?
 
 ## Cutover on the host (needs Nano's go for each of steps 2 to 5)
