@@ -24,8 +24,9 @@ const MD = (() => {
 
   const sticky = (re, s, i) => { re.lastIndex = i; return re.exec(s); };
 
-  /** Inline spans of one run of text. */
-  function inline(s) {
+  /** Inline spans of one run of text. `plain` (a link's label) keeps the
+   * formatting but yields no links, so a label never nests an anchor. */
+  function inline(s, plain = false) {
     const out = [];
     let buf = "";
     const flush = () => { if (buf) out.push({ t: "text", text: buf }); buf = ""; };
@@ -38,7 +39,7 @@ const MD = (() => {
       for (let j = s.indexOf(d, body + 1); j > 0; j = s.indexOf(d, j + 1)) {
         if (/\s/.test(s[j - 1])) continue;
         if (d.length === 1 && s[j + 1] === d) { j++; continue; } // `**` inside `*`
-        push({ t, inl: inline(s.slice(body, j)) });
+        push({ t, inl: inline(s.slice(body, j), plain) });
         return j + d.length - i;
       }
       return 0;
@@ -53,11 +54,11 @@ const MD = (() => {
         if (end > 0) { push({ t: "code", text: s.slice(i + n, end).replace(/^ (.*[^ ].*) $/, "$1") }); used = end + n - i; }
       } else if (c === "[") {
         const w = sticky(WIKI, s, i);
-        if (w) { push({ t: "wiki", slug: slug(w[1]), text: (w[2] || w[1]).trim() }); used = w[0].length; }
-        else {
+        if (w) { push(plain ? { t: "text", text: (w[2] || w[1]).trim() } : { t: "wiki", slug: slug(w[1]), text: (w[2] || w[1]).trim() }); used = w[0].length; }
+        else if (!plain) {
           const l = sticky(LINK, s, i);
           if (l) {
-            push(SAFE_HREF.test(l[2]) ? { t: "a", href: l[2], inl: inline(l[1]) } : { t: "text", text: l[1] });
+            push(SAFE_HREF.test(l[2]) ? { t: "a", href: l[2], inl: inline(l[1], true) } : { t: "text", text: l[1] });
             used = l[0].length;
           }
         }
@@ -66,7 +67,7 @@ const MD = (() => {
         const flanked = c !== "_" || !/[A-Za-z0-9]/.test(s[i - 1] || " ");
         if (flanked && d !== "~") used = span(i, d, c === "~" ? "del" : d.length === 2 ? "strong" : "em");
         if (!used && d.length === 2) { buf += d; i += 2; continue; } // an unmatched pair stays literal
-      } else if (c === "h" && (i === 0 || !/\w/.test(s[i - 1]))) {
+      } else if (c === "h" && !plain && (i === 0 || !/\w/.test(s[i - 1]))) {
         const u = sticky(URL_AT, s, i);
         if (u) {
           const href = u[0].replace(/[.,;:!?'"\])*_]+$/, "");

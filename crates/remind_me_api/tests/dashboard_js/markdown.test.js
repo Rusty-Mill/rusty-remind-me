@@ -37,6 +37,13 @@ test("links: only http(s) and mailto survive; bare URLs lose trailing punctuatio
   assert.deepEqual(inline("[m](mailto:a@b.c)")[0].href, "mailto:a@b.c");
 });
 
+test("a link label is never interactive: a URL label renders one link", () => {
+  const anchors = spans => spans.flatMap(x => (x.t === "a" || x.t === "wiki" ? [x] : x.inl ? anchors(x.inl) : []));
+  assert.deepEqual(inline("[https://x.io](https://x.io)"), [{ t: "a", href: "https://x.io", inl: [text("https://x.io")] }]);
+  assert.equal(anchors(inline("[**https://a.io** see https://b.io](https://x.io)")).length, 1);
+  assert.deepEqual(inline("[**bold** [[Home Lab|lab]]](https://x.io)")[0].inl, [{ t: "strong", inl: [text("bold")] }, text(" lab")]);
+});
+
 test("raw HTML is only ever text", () => {
   assert.deepEqual(inline('<script>alert(1)</script><img src=x onerror=y>'), [text('<script>alert(1)</script><img src=x onerror=y>')]);
   const [code] = parse("```\n<b>x</b>\n```");
