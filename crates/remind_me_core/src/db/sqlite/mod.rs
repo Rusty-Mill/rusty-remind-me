@@ -139,18 +139,40 @@ impl SqliteTables {
 
     /// Create a new database in `dir`, refusing one that is already there.
     ///
+    /// The refusal is atomic: the file is made with `O_EXCL` semantics
+    /// (`create_new`), so a destination that exists, or appears between a
+    /// check and the create, is refused and left untouched. An empty file is
+    /// a valid empty SQLite database, which is then opened without the
+    /// create flag.
+    ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] when `dir` already holds a store, otherwise
-    /// as [`SqliteTables::open`].
+    /// [`StoreError::Invalid`] when the destination file already exists,
+    /// otherwise as [`SqliteTables::open`].
     pub fn create(dir: &Path) -> Result<Self> {
-        if dir.join(FILE).exists() {
-            return Err(StoreError::Invalid(format!(
-                "a SQLite store already exists at {}; create refuses to reuse it",
-                dir.display()
-            )));
+        std::fs::create_dir_all(dir)
+            .map_err(|e| StoreError::Engine(format!("sqlite: {}: {e}", dir.display())))?;
+        let file = dir.join(FILE);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::Invalid(format!(
+                    "a SQLite store already exists at {}; create refuses to reuse it",
+                    dir.display()
+                )));
+            }
+            Err(e) => {
+                return Err(StoreError::Engine(format!(
+                    "sqlite: {}: {e}",
+                    file.display()
+                )))
+            }
         }
-        Self::open(dir)
+        Self::open_existing(dir)
     }
 
     /// A private in-memory database, gone when dropped.

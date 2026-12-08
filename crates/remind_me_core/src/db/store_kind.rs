@@ -128,6 +128,16 @@ mod tests {
         drop(created);
         assert!(crate::db::Database::create_sqlite(&path).is_err());
 
+        // A destination that already holds something is refused and left
+        // byte for byte as it was.
+        let held = sqlite_dir(&path).join("remind_me.sqlite3");
+        std::fs::write(&held, b"not an empty store").unwrap();
+        let refused = crate::db::Database::create_sqlite(&path).err().unwrap();
+        assert!(refused.to_string().contains("already exists"), "{refused}");
+        assert_eq!(std::fs::read(&held).unwrap(), b"not an empty store");
+        std::fs::remove_dir_all(sqlite_dir(&path)).unwrap();
+        crate::db::Database::create_sqlite(&path).unwrap();
+
         crate::db::Database::open_sqlite(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
