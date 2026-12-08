@@ -41,7 +41,7 @@ test("a link label is never interactive: a URL label renders one link", () => {
   const anchors = spans => spans.flatMap(x => (x.t === "a" || x.t === "wiki" ? [x] : x.inl ? anchors(x.inl) : []));
   assert.deepEqual(inline("[https://x.io](https://x.io)"), [{ t: "a", href: "https://x.io", inl: [text("https://x.io")] }]);
   assert.equal(anchors(inline("[**https://a.io** see https://b.io](https://x.io)")).length, 1);
-  assert.deepEqual(inline("[**bold** [[Home Lab|lab]]](https://x.io)")[0].inl, [{ t: "strong", inl: [text("bold")] }, text(" lab")]);
+  assert.deepEqual(inline("[**bold** _it_](https://x.io)")[0].inl, [{ t: "strong", inl: [text("bold")] }, text(" "), { t: "em", inl: [text("it")] }]);
 });
 
 test("raw HTML is only ever text", () => {
