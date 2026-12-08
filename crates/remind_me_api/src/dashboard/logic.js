@@ -46,26 +46,6 @@ function slugifyTitle(title) {
   return (title || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "untitled";
 }
 
-const WIKILINK_RE = /\[\[([^\[\]|]+?)(?:\|([^\[\]]+?))?\]\]/g;
-
-/** One line of a wiki page: a heading (# to ###), a blank, or text whose
- * [[Target]] and [[Target|label]] spans become links by slug. Not a markdown
- * parser; the page renders as text otherwise. */
-function parseWikiLine(line) {
-  const heading = line.match(/^(#{1,3})\s+(.*)$/);
-  if (heading) return { kind: "heading", level: heading[1].length, text: heading[2] };
-  const parts = [];
-  let last = 0;
-  for (const m of line.matchAll(WIKILINK_RE)) {
-    if (m.index > last) parts.push({ text: line.slice(last, m.index) });
-    const target = m[1].trim();
-    parts.push({ link: slugifyTitle(target), text: (m[2] || target).trim() });
-    last = m.index + m[0].length;
-  }
-  if (last < line.length) parts.push({ text: line.slice(last) });
-  return parts.length ? { kind: "text", parts } : { kind: "blank" };
-}
-
 /** A search snippet with [match] markers as parts to bold, never as HTML. */
 function snippetParts(snippet) {
   return String(snippet).split(/(\[[^\[\]]*\])/).filter(Boolean)
@@ -423,7 +403,7 @@ function exportFileName(format, now = new Date()) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, parseWikiLine, snippetParts,
+    isPast, formatWhen, formatDay, toLocalInputValue, localMidnight, slugifyTitle, snippetParts,
     watermarkTime, proposalClaims, elapsed, isRunStatus, plural, addTag, filterEntities, topTags,
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,

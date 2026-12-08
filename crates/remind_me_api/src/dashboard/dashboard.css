@@ -155,7 +155,18 @@ button.pill:hover:not(:disabled){border-color:var(--ink)}
 .facts>div{padding:7px 10px;background:var(--sunk);border-radius:4px}
 .wiki{line-height:1.7}
 .wiki h1{font-size:22px;margin:0 0 10px}.wiki h2{font-size:17px;margin:18px 0 8px}.wiki h3{font-size:14px;margin:14px 0 6px}
-.wiki p{margin:0 0 2px}.wiki .gap{height:8px}
+.wiki p{margin:0 0 10px}
+.wiki h4,.wiki h5,.wiki h6{font-size:13px;margin:12px 0 6px}
+.wiki ul,.wiki ol{margin:0 0 10px;padding-left:24px}.wiki li>p{margin:0 0 4px}.wiki li>ul,.wiki li>ol{margin:4px 0}
+.wiki hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.wiki blockquote{margin:0 0 10px;padding:2px 14px;border-left:3px solid var(--line2);color:var(--mute)}
+.wiki :not(pre)>code{background:var(--sunk);border-radius:3px;padding:1px 5px}
+.wiki pre.md-code{margin:0 0 12px;padding:12px;border-radius:6px;background:var(--sunk);overflow-x:auto;white-space:pre}
+.wiki .md-table{overflow-x:auto;margin:0 0 12px}
+.wiki table{border-collapse:collapse;font-size:14px;line-height:1.5}
+.wiki th,.wiki td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+.wiki th{background:var(--sunk);font-weight:700}
+.wiki a{color:var(--cyan);text-underline-offset:3px;overflow-wrap:anywhere}
 
 /* Search (#1689): filter chips, the add-filter form, result cards, pages.
    A chip the route cannot honour says so in words, not only by style. */
