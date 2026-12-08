@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that a generated question list keeps every open hand-written question.
 
-Usage: check_question_fold.py OLD NEW DECISIONS
+Usage: check_question_fold.py OLD NEW DECISIONS [--allow-closed REF ...]
 
 OLD is the hand-written OPEN_QUESTIONS.md before a pack switch (Mill Board
 #1712); NEW is the generated questions export; DECISIONS is the generated
@@ -12,8 +12,11 @@ decisions export of the same project. For every open question in OLD
 - if NEW still lists it open, its blocking flag equals OLD's (the leading y or
   n of OLD's note), and a conditional note ("n for the fix; y before X") appears
   word for word on the line;
-- if NEW lists it closed (`- [x] Q6 → D34`), every target is a decision ref in
-  DECISIONS; `→ abandoned` and dangling targets are status flips.
+- if NEW lists it closed (`- [x] Q6 → D34`), that is a status change a person
+  must confirm: it is reported unless REF is passed with `--allow-closed`
+  after checking that the decision really answers it, and even then every
+  target must be a decision ref in DECISIONS. A known decision id is not
+  proof of closure (a decision can cite a question it leaves open).
 
 Offline: reads only the three files. Prints each loss and exits 1.
 """
@@ -80,7 +83,7 @@ def decision_refs(text: str) -> set[str]:
     return refs - {"D", "—", "---"}
 
 
-def losses(old: str, new: str, decisions: str) -> list[str]:
+def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = frozenset()) -> list[str]:
     """Every open question of `old` that `new` drops, changes or closes wrongly."""
     known = decision_refs(decisions)
     exported = listed(new)
@@ -91,6 +94,12 @@ def losses(old: str, new: str, decisions: str) -> list[str]:
             problems.append(f"{ref}: missing")
             continue
         if entry.flag is None:
+            if ref not in allow_closed:
+                problems.append(
+                    f"{ref}: closed in the export (→ {', '.join(entry.targets)}); "
+                    "confirm the decision answers it, then pass --allow-closed"
+                )
+                continue
             bad = [t for t in entry.targets if t not in known]
             if bad:
                 problems.append(f"{ref}: closed without a known decision: {', '.join(bad)}")
@@ -103,11 +112,12 @@ def losses(old: str, new: str, decisions: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
-        print("Usage: check_question_fold.py OLD NEW DECISIONS", file=sys.stderr)
+    paths, allowed = argv[1:4], argv[4:]
+    if len(paths) != 3 or len(allowed) % 2 or any(f != "--allow-closed" for f in allowed[::2]):
+        print("Usage: check_question_fold.py OLD NEW DECISIONS [--allow-closed REF ...]", file=sys.stderr)
         return 2
-    old, new, decisions = (Path(p).read_text(encoding="utf-8") for p in argv[1:])
-    problems = losses(old, new, decisions)
+    old, new, decisions = (Path(p).read_text(encoding="utf-8") for p in paths)
+    problems = losses(old, new, decisions, frozenset(allowed[1::2]))
     for problem in problems:
         print(problem)
     return 1 if problems else 0

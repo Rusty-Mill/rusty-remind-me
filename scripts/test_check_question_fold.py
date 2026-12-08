@@ -40,20 +40,39 @@ class LossesTest(unittest.TestCase):
         new = KEPT.replace("Q41 (2026-11-29, n)", "Q41 (2026-11-29, y)")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q41: blocking flag n became y"])
 
-    def test_close_by_known_decision_passes(self) -> None:
+    def test_close_by_known_decision_is_still_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D34")
-        self.assertEqual(losses(OLD, new, DECISIONS), [])
-
-    def test_close_by_unknown_decision_is_reported(self) -> None:
-        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D99")
         self.assertEqual(
-            losses(OLD, new, DECISIONS), ["Q6: closed without a known decision: D99"]
+            losses(OLD, new, DECISIONS),
+            ["Q6: closed in the export (→ D34); confirm the decision answers it, then pass --allow-closed"],
         )
 
-    def test_abandoned_is_a_flip(self) -> None:
+    def test_confirmed_close_by_known_decision_passes(self) -> None:
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D34")
+        self.assertEqual(losses(OLD, new, DECISIONS, frozenset({"Q6"})), [])
+
+    def test_confirmed_close_by_unknown_decision_is_reported(self) -> None:
+        new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → D99")
+        self.assertEqual(
+            losses(OLD, new, DECISIONS, frozenset({"Q6"})),
+            ["Q6: closed without a known decision: D99"],
+        )
+
+    def test_confirmed_abandoned_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.", "- [x] Q6 → abandoned")
         self.assertEqual(
-            losses(OLD, new, DECISIONS), ["Q6: closed without a known decision: abandoned"]
+            losses(OLD, new, DECISIONS, frozenset({"Q6"})),
+            ["Q6: closed without a known decision: abandoned"],
+        )
+
+    def test_closing_a_gated_question_is_reported(self) -> None:
+        new = KEPT.replace(
+            "- [ ] Q41 (2026-11-29, n): Blocking: n for the fix; y before non-Linux. Conditional one.",
+            "- [x] Q41 → D16",
+        )
+        self.assertEqual(
+            losses(OLD, new, DECISIONS),
+            ["Q41: closed in the export (→ D16); confirm the decision answers it, then pass --allow-closed"],
         )
 
     def test_answered_old_questions_are_not_required(self) -> None:
