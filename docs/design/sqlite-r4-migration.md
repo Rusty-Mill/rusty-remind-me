@@ -114,15 +114,14 @@ parity and check tooling is the same.
 
 **Addresses (Nano, 2026-12-08):** the original is `memory.baileyfam.us`; hive is
 `memory-hive.baileyfam.us`, already running. So the parallel phase needs no new
-plumbing, and the switch is clients moving from the first name to the second (or the
-names swapping at the proxy, whichever Nano prefers; question 8). Whether hive's
+plumbing, and the switch is repointing `memory.baileyfam.us` at hive (question 8, answered). Whether hive's
 instance today is a fresh empty store or already a copy is not known to me; phase 1
 starts by reading its `remind_me_server_status` and refusing to overwrite anything
 that holds data.
 
 New open questions: **7.** Hive's specs and OS (RAM, cores, disk, how it runs services).
-**8.** At the switch, do clients (claude.ai connector, hooks, dashboard) change to
-`memory-hive.baileyfam.us`, or does `memory.baileyfam.us` get repointed at hive? **9.** Is hive
+**8.** Answered (Nano, 2026-12-08): `memory.baileyfam.us` is repointed at hive when
+ready, so clients keep their address and the switch is a proxy/DNS change. **9.** Is hive
 reachable by the claude.ai connector the same way (tunnel, OAuth issuer URL)? **10.**
 Does the remindme host remain as the backup target or retire after the soak?
 
