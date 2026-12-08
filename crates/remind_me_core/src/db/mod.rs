@@ -31,6 +31,7 @@ pub mod sessions;
 pub mod sqlite;
 pub mod stats;
 pub mod store;
+pub mod store_kind;
 pub mod sync_state;
 pub mod vectors;
 pub mod wiki;
@@ -291,6 +292,9 @@ impl Database {
         }
         // After a strip, shadow and off would read stub text (D229).
         crate::dialog_strip::refuse_unless_primary(path)?;
+        if store_kind::StoreKind::from_env()? == store_kind::StoreKind::Sqlite {
+            return Self::open_sqlite(path);
+        }
         let dir = engine_dir(path);
         let copied = !dir.exists() && path.is_file();
         if copied {
@@ -306,6 +310,16 @@ impl Database {
             crate::entity::renormalize_entity_ids(&db.store())?;
         }
         Ok(db)
+    }
+
+    /// The SQLite store beside `path` (R4): `memory.db` has `memory.sqlite/`.
+    /// Never copies the engine or the old file onto it: that is
+    /// `store copy`, which is asked for.
+    fn open_sqlite(path: &Path) -> Result<Self> {
+        Self::open_backend(
+            Box::new(sqlite::SqliteTables::open(&store_kind::sqlite_dir(path))?),
+            Some(path.to_path_buf()),
+        )
     }
 
     /// A database over `backend`, any store that implements every port
