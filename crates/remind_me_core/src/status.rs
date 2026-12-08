@@ -138,11 +138,7 @@ pub fn server_status(store: &Store<'_>) -> Result<ServerStatus> {
     // `database_exists` describe the same thing. In memory: it exists, it
     // just has no directory.
     let configured: Option<PathBuf> = info.path;
-    let database_path: Option<PathBuf> = configured.as_deref().map(|p| {
-        crate::db::store_kind::StoreKind::from_env()
-            .unwrap_or_default()
-            .dir(p)
-    });
+    let database_path: Option<PathBuf> = configured.as_deref().map(|p| info.kind.dir(p));
     let database_exists = database_path.as_ref().map(|p| p.is_dir()).unwrap_or(true);
     let legacy_db_present = database_exists && configured.as_ref().is_some_and(|p| p.is_file());
     let database_bytes = database_path
