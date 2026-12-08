@@ -58,9 +58,23 @@ is possible but is the build above plus the mirror wrapper. Open question 1.
    unparseable value is `Unusable`, never a default (pack trap on identity-feeding
    settings). SQLite file `memory.sqlite3` beside `memory.engine`; `PRAGMA user_version`
    carries the schema version the engine's `expected_schema_version` carries today;
-   `remind_me_server_status` shows the store, as it shows `schema_version`.
-2. **`store copy --from <store> --to <store> [--apply]`**, both directions, through the
-   ports (the R3 loader already loads D1 this way). Rules copied from
+   `remind_me_server_status` reports the chosen store's directory as `database_path`
+   (no new output field: that would be a D17 ask).
+2. **`store copy --from <store> --to <store> [--apply]`**, both directions, through a
+   new transfer port. *Finding from the build (2026-12-08):* the existing ports are
+   shaped for use cases (search, resolve, remind), not for export and import, and the R3
+   loader (`examples/store_bench/d1.rs`) carries only memories, chunk vectors,
+   entities, links, relations, references and the embedding identity. History
+   revisions, feedback, promotions, associations, reminder deliveries, sessions, imports
+   and archives, saved searches, wiki, snapshots, outbox and sync state have no
+   enumerate-all or insert-raw method. So step 2 adds one `TransferStore` port,
+   `export(group, visitor)` and `import(group, rows)`, implemented by both backends,
+   with a conformance test that `export(import(x)) == x` per group. It lands in
+   clusters, each its own PR: (a) memories, vectors, entities, references (promote the R3
+   loader); (b) history, feedback, promotions, associations; (c) reminders, sessions,
+   saved searches, imports, archives; (d) wiki, snapshots, outbox, sync state. `store
+   parity` (step 3) grows with each cluster, and no group is copied until its parity
+   check exists. Rules copied from
    `db/engine/copy.rs`: never writes the source, refuses rows that do not fit rather
    than dropping them, reads every row back after writing. Dry run by default.
 3. **`store parity`**, the dialog probe's idea (`dialog_parity.rs`) widened:
