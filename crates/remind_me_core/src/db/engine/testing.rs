@@ -101,6 +101,7 @@ impl TestRows for EngineTables {
             Table::MemoryAssociations => core.associations.all_ids().len(),
             Table::Promotions => core.promotions.all_ids().len(),
             Table::VecChunks => core.chunks.all_ids().len(),
+            Table::MemoryReferences => core.references.all_ids().len(),
             Table::ChatImports => core.chat_imports.all_ids().len(),
             Table::DbsImports => core.dbs_imports.all_ids().len(),
             Table::MempalaceImports => core.mempalace_imports.all_ids().len(),
@@ -184,6 +185,7 @@ impl TestRows for EngineTables {
             Table::MemoryEntities => each(&core.links, &mut keep),
             Table::EntityRelations => each(&core.relations, &mut keep),
             Table::VecChunks => each(&core.chunks, &mut keep),
+            Table::MemoryReferences => each(&core.references, &mut keep),
             other => Err(StoreError::Invalid(format!(
                 "{other:?} rows are not read here"
             ))),

@@ -24,6 +24,7 @@ fn table_name(table: Table) -> &'static str {
         Table::MemoryAssociations => "memory_associations",
         Table::Promotions => "promotions",
         Table::VecChunks => "vec_chunks",
+        Table::MemoryReferences => "memory_references",
         Table::ChatImports => "chat_imports",
         Table::DbsImports => "dbs_imports",
         Table::MempalaceImports => "mempalace_imports",

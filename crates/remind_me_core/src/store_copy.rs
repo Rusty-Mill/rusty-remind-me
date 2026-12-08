@@ -19,11 +19,11 @@
 use crate::db::derived::Origin;
 use crate::db::entities::{Entities, RelationRow};
 use crate::db::memories::{Memories, NewMemory};
-use crate::db::references::{MemoryReference, NewReference, References};
+use crate::db::references::{NewReference, References};
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store, StoreError};
 use crate::models::Memory;
-use crate::testing::{self, Table};
+use crate::testing::{self, Table, MEMORY_COLUMNS};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -59,7 +59,14 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
     for batch in ids.chunks(BATCH) {
         for memory in Memories::new(source).get_many(batch)? {
             newest = newest.max(memory.updated_at.clone());
-            Memories::new(target).insert_verbatim(&row(memory))?;
+            // A NULL `accessed_at` reads back as `created_at`; keep it NULL.
+            let never_accessed = testing::memory_column(source, &memory.id, "accessed_at")?
+                .is_none_or(|v| v.is_null());
+            let mut new = row(memory);
+            if never_accessed {
+                new.accessed_at = None;
+            }
+            Memories::new(target).insert_verbatim(&new)?;
             done.memories += 1;
         }
     }
@@ -73,32 +80,22 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
         Vectors::new(target).set_meta(&key, &value, &newest)?;
     }
     copy_graph(source, target, &mut done)?;
-    for batch in ids.chunks(BATCH) {
-        for r in References::new(source).for_memories(batch)? {
-            References::new(target).insert(&NewReference {
-                id: r.id,
-                memory_id: r.memory_id,
-                kind: r.kind,
-                value: r.value,
-                label: r.label,
-                created_at: r.created_at,
-            })?;
-            done.references += 1;
-        }
-    }
+    // Every stored reference, whether or not its memory still exists or its
+    // kind is one this build writes: neither backend enforces either.
+    testing::each_stored_row(source, Table::MemoryReferences, |r| {
+        References::new(target).insert(&NewReference {
+            id: str_of(&r, "id").to_string(),
+            memory_id: str_of(&r, "memory_id").to_string(),
+            kind: str_of(&r, "kind").to_string(),
+            value: str_of(&r, "value").to_string(),
+            label: r["label"].as_str().map(String::from),
+            created_at: str_of(&r, "created_at").to_string(),
+        })?;
+        done.references += 1;
+        Ok(())
+    })?;
     Ok(done)
 }
-
-/// The reference kinds a store may hold (`db::references`).
-const REFERENCE_KINDS: [&str; 7] = [
-    "url",
-    "issue",
-    "pull",
-    "commit",
-    "path",
-    "handle",
-    "attachment",
-];
 
 /// Refuse a target that holds anything the copy writes, before it writes.
 fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
@@ -111,6 +108,7 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
         Table::Entities,
         Table::MemoryEntities,
         Table::EntityRelations,
+        Table::MemoryReferences,
     ] {
         if testing::count(target, table)? > 0 {
             held.push(format!("{table:?}"));
@@ -118,12 +116,6 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
     }
     if !Vectors::new(target).meta()?.is_empty() {
         held.push("embedding identity".to_string());
-    }
-    for kind in REFERENCE_KINDS {
-        if !References::new(target).of_kind(kind)?.is_empty() {
-            held.push("references".to_string());
-            break;
-        }
     }
     if held.is_empty() {
         return Ok(());
@@ -187,15 +179,19 @@ pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
     if testing::memory_ids(target)? != ids {
         differ.push("memory ids".to_string());
     }
+    // Stored columns, not the hydrated `Memory`: reading fills a NULL
+    // `accessed_at` and repairs malformed metadata or tags, which would hide
+    // exactly the loss this check exists to find.
     let mut changed = 0;
-    for batch in ids.chunks(BATCH) {
-        let want = Memories::new(source).get_many(batch)?;
-        let got = Memories::new(target).get_many(batch)?;
-        changed += want
-            .into_iter()
-            .zip(got)
-            .filter(|(w, g)| row(w.clone()) != row(g.clone()))
-            .count();
+    for id in &ids {
+        for column in MEMORY_COLUMNS {
+            if testing::memory_column(source, id, column)?
+                != testing::memory_column(target, id, column)?
+            {
+                changed += 1;
+                break;
+            }
+        }
     }
     if changed > 0 {
         differ.push(format!("{changed} memories"));
@@ -205,13 +201,11 @@ pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
         Table::MemoryEntities,
         Table::EntityRelations,
         Table::VecChunks,
+        Table::MemoryReferences,
     ] {
         if stored_hashes(source, table)? != stored_hashes(target, table)? {
             differ.push(format!("{table:?} rows"));
         }
-    }
-    if references(source, &ids)? != references(target, &ids)? {
-        differ.push("references".into());
     }
     if Vectors::new(source).meta()? != Vectors::new(target).meta()? {
         differ.push("embedding identity".into());
@@ -228,15 +222,6 @@ fn stored_hashes(store: &Store<'_>, table: Table) -> Result<Vec<String>> {
     })?;
     hashes.sort();
     Ok(hashes)
-}
-
-fn references(store: &Store<'_>, ids: &[String]) -> Result<Vec<MemoryReference>> {
-    let mut all = Vec::new();
-    for batch in ids.chunks(BATCH) {
-        all.extend(References::new(store).for_memories(batch)?);
-    }
-    all.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(all)
 }
 
 fn put_chunk(target: &Store<'_>, chunk: &Map<String, Value>) -> Result<()> {
@@ -426,7 +411,11 @@ mod tests {
             .unwrap();
 
         let differs = parity(&source.store(), &target.store()).unwrap().0;
-        for want in ["VecChunks rows", "references", "embedding identity"] {
+        for want in [
+            "VecChunks rows",
+            "MemoryReferences rows",
+            "embedding identity",
+        ] {
             assert!(differs.iter().any(|d| d == want), "{want} in {differs:?}");
         }
     }
@@ -470,6 +459,73 @@ mod tests {
         );
     }
 
+    /// Stored shapes the request-facing `Memory` would repair or drop: a NULL
+    /// `accessed_at`, a reference whose memory is gone, and a reference of a
+    /// kind this build does not write. The first two must copy exactly; a
+    /// malformed column the port cannot carry must show up in parity.
+    #[test]
+    fn stored_shapes_the_hydrated_memory_would_hide_are_kept_or_reported() {
+        for (source, target) in [(engine(), sqlite()), (sqlite(), engine())] {
+            let ids = seeded(&source);
+            testing::set_memory_column(&source.store(), &ids[0], "accessed_at", Value::Null)
+                .unwrap();
+            let stray = |id: &str, memory: &str, kind: &str| NewReference {
+                id: id.into(),
+                memory_id: memory.into(),
+                kind: kind.into(),
+                value: "v".into(),
+                label: None,
+                created_at: "2026-12-08T00:00:00+00:00".into(),
+            };
+            References::new(&source.store())
+                .insert(&stray("ref_orphan", "mem_gone", "url"))
+                .unwrap();
+            References::new(&source.store())
+                .insert(&stray("ref_odd", &ids[1], "bookmark"))
+                .unwrap();
+
+            let done = copy(&source.store(), &target.store()).unwrap();
+            assert_eq!(done.references, 3);
+            assert_eq!(
+                testing::memory_column(&target.store(), &ids[0], "accessed_at").unwrap(),
+                Some(Value::Null)
+            );
+            assert_eq!(
+                parity(&source.store(), &target.store()).unwrap(),
+                Differences::default()
+            );
+
+            // A target holding only an unusual reference is not fresh.
+            let lone = engine();
+            References::new(&lone.store())
+                .insert(&stray("ref_lone", "mem_gone", "bookmark"))
+                .unwrap();
+            let err = copy(&source.store(), &lone.store())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("not fresh") && err.contains("MemoryReferences"),
+                "{err}"
+            );
+
+            // Metadata the port cannot carry: reported, not hidden.
+            testing::set_memory_column(
+                &source.store(),
+                &ids[2],
+                "metadata",
+                Value::from("{broken"),
+            )
+            .unwrap();
+            let target2 = sqlite();
+            copy(&source.store(), &target2.store()).unwrap();
+            let differs = parity(&source.store(), &target2.store()).unwrap().0;
+            assert!(
+                differs.iter().any(|d| d.ends_with("memories")),
+                "{differs:?}"
+            );
+        }
+    }
+
     /// A reference whose fields move across a `|` boundary is a different
     /// record: a joined string would have called it equal.
     #[test]
@@ -502,7 +558,10 @@ mod tests {
             .unwrap();
 
         let differs = parity(&source.store(), &target.store()).unwrap().0;
-        assert!(differs.iter().any(|d| d == "references"), "{differs:?}");
+        assert!(
+            differs.iter().any(|d| d == "MemoryReferences rows"),
+            "{differs:?}"
+        );
     }
 
     /// Held, released-capture and released-ordinary rows keep their exact
