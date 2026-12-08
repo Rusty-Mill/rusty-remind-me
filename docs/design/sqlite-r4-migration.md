@@ -1,0 +1,155 @@
+# R4: move all of remind-me to SQLite and retire the engine (card #1756)
+
+2026-12-08 · main @ `851777e` · design only. Nothing here is built or run until Nano's go
+(D3). Read with [kind-tables.md](kind-tables.md) (#1753), which builds on this.
+
+## Where we are
+
+- **Decision (D1007, Nano, 2026-12-08):** the whole backend moves to SQLite and the
+  multimodal engine is retired. It supersedes D79 (only dialogs and artifacts on SQLite).
+  It settles intent only; the live migration needs its own D3 go.
+- **R3 (D1007's rationale):** SQLite beat the engine on idle memory (42 MB against
+  526 MB), cold open, crash reopen and every search p95; it missed only the G4 peak
+  gate, as the engine does.
+- **The code is further along than the decision.** `db/sqlite/` already holds a port
+  adapter for every table group (built for the R3 run), each behind the
+  ADR-0035 trait and its conformance suite. Production still opens only the engine:
+  `Database::open` builds `EngineTables` (db/mod.rs:287). So R4 is mostly a
+  *copy, verify and switch*, not a rewrite.
+- **Live store:** `memory.engine`, 540 MB, 29,610 memories, schema 32, ten backups,
+  latest `manual-20261208T014326Z.engine` (server status, 2026-12-08). Dialogs already
+  live in `memory.engine.dialogs/dialogs.sqlite3` (primary since 2026-12-06) and
+  artifacts in their own SQLite file (ADR-0037, ADR-0039).
+
+## What this plan does not do
+
+- Touch the dialog and artifact files. They stay separate SQLite files (own backup,
+  append-only port, D13). Merging them into the main file is a later, separate decision.
+- Change any MCP tool, parameter or output field (D17).
+- Run anything on the host. Every host step below is its own go.
+
+## Shape of the switch
+
+**Per-group cutover is not possible.** `Backend` is one handle with one transaction
+gate (db/backend.rs), and writes such as add touch memories, FTS, vectors, entities and
+the outbox together. Half the groups on each store would lose that atomicity. So the
+order of groups is the order of *verification*; the switch itself is one step.
+
+**Recommended: copy, verify, stop-window cutover, with a symmetric copy back.**
+Not a live dual write. The dialog store could shadow because dialogs are append-only.
+Memories are rewritten constantly (access counts, vitality, supersession, vectors), so a
+mirror wrapper over 21 ports would be the largest and riskiest code in the plan, to
+protect a single-user host that can afford a short stop.
+
+| Phase | Setting `REMIND_ME_STORE` | What happens | Writes go to |
+|---|---|---|---|
+| 0 today | `engine` | unchanged | engine |
+| 1 verify | `engine` | `store copy` builds a SQLite file from a *read-only* engine backup copy; `store parity` compares. Repeatable, touches nothing live | engine |
+| 2 cutover | `sqlite` | daemon stopped; fresh backup; final copy; parity passes; setting flipped; daemon started | SQLite |
+| 3 soak | `sqlite` | engine directory kept untouched; daily `store check` | SQLite |
+| 4 retire | n/a | engine code and dependency removed (separate go) | SQLite |
+
+Alternative B, a true shadow mode like the dialogs' (`engine` → `shadow` → `sqlite`),
+is possible but is the build above plus the mirror wrapper. Open question 1.
+
+## Build steps (each a PR, none starts before Nano's build go)
+
+1. **`REMIND_ME_STORE=engine|sqlite` in `Database::open`**, default `engine`. An
+   unparseable value is `Unusable`, never a default (pack trap on identity-feeding
+   settings). SQLite file `memory.sqlite3` beside `memory.engine`; `PRAGMA user_version`
+   carries the schema version the engine's `expected_schema_version` carries today;
+   `remind_me_server_status` shows the store, as it shows `schema_version`.
+2. **`store copy --from <store> --to <store> [--apply]`**, both directions, through the
+   ports (the R3 loader already loads D1 this way). Rules copied from
+   `db/engine/copy.rs`: never writes the source, refuses rows that do not fit rather
+   than dropping them, reads every row back after writing. Dry run by default.
+3. **`store parity`**, the dialog probe's idea (`dialog_parity.rs`) widened:
+   per group, row counts and a content hash of every row, with vectors compared
+   bit for bit; the same keyword, semantic and hybrid queries on both stores (top N,
+   `ranked_apart` allowed as the dialog probe allows it, anything else a finding);
+   vitality of every memory within 1e-9; entity one-hop sets; decision and question
+   refs, `ever_holding` and every `answers` link. Output keeps ids out of the shared
+   part, as dialogs do (sensitive rows).
+4. **SQLite backup, restore and `store check`.** `backup.rs` and `cloud_backup.rs` are
+   engine-shaped. SQLite needs an online backup (`VACUUM INTO` or the backup API),
+   `PRAGMA integrity_check`, and a restore drill (D73, D78, `docs/backup-restore.md`)
+   that passes on the SQLite file before cutover.
+5. **Host runbook and prompt** (`/mnt/project-files/remind-me/` style, paste-ready).
+6. **Retirement PR** (phase 4), after the soak.
+
+## Order of groups (verification, and the copy report)
+
+Dependencies first, so a failure names its cause: memories and tags, then vectors, then
+entities and memory-entity links, references, related, history (revisions), sessions,
+curation, promotions, feedback, reminders, saved searches, archives, imports, wiki,
+stats and snapshots, outbox. The `memories` FTS index is derived: rebuilt after the
+copy and compared, never copied.
+
+## Cutover on the host (needs Nano's go for each of steps 2 to 5)
+
+1. Preconditions: build merged and deployed with `REMIND_ME_STORE=engine`; restore
+   drill passed on a SQLite backup; engine backup within the last day.
+2. Dry run: `store copy` into a scratch directory from the newest backup, then
+   `store parity`. Read-only against the live store. Report counts to Nano.
+3. Stop window: stop the daemon; `admin backup`; `store copy --apply` from the live
+   engine; `store parity` must pass with zero findings; `store check` clean.
+4. Set `REMIND_ME_STORE=sqlite` in `~/.config/remind-me/node.env`, start, run one add,
+   one search of each kind, one `include_raw` dialog search, `dialogs check`.
+5. Soak a week: daily `store check`; the engine directory and the pre-cutover backup
+   stay on disk, unmodified.
+
+The stop-window length is unmeasured; the dry run reports it before Nano decides.
+
+## Rollback
+
+- **Soak, first choice:** `store copy --from sqlite --to engine` into a *new* engine
+  directory (same tool, same checks), then set `engine`. Keeps every write made since
+  cutover. The old engine directory is never reused as a target.
+- **Last resort:** restore the pre-cutover engine backup. Loses everything written
+  after it.
+- Neither needs the engine retired, which is why retirement waits.
+
+## Retirement (separate step, a clean week, Nano's go)
+
+Removes `db/engine/`, `EngineTables`, the `rusty_multimodal_db` dependency and its
+vendored patches, the engine `legacy_upgrade` and the old-SQLite `copy` path
+(`legacy_sqlite.rs`, ADR-0025's "rusqlite only here" rule becomes "rusqlite is the
+store"). **Before it:** convert or keep one readable copy of every old `.engine`
+backup, because after retirement nothing can open them. Recommended: keep `store copy`
+as a one-way `engine-import` for six months in a small feature-gated module, then
+delete. Open question 3.
+
+## Risks
+
+- **Vectors.** 29k 1024-dim vectors scored in process from BLOBs. R3 measured p95 on D1
+  and D2; re-measure on the real copy in phase 1, with the embedder identity check
+  (`reconcile_embedding_meta`) run on the copied file.
+- **Single writer.** SQLite WAL permits one writer; the engine's `Database::lock`
+  already serialises callers, so behaviour matches (R3 workload 8).
+- **Build host.** The 4 GB host OOM'd building before (2026-11-06). Build elsewhere and
+  deploy the binary as the earlier deploy prompts do.
+- **Silent loss in copy.** Covered by step 2's refuse-not-drop rule and step 3's counts
+  against the *source*, not against the copy's own report.
+
+## Open questions
+
+1. **Cutover style.** Recommend A, copy plus stop window with copy-back rollback.
+   Alternative B, live shadow like the dialogs, costs a mirror wrapper over every port.
+2. **Order against #1753.** Recommend R4 first: on the engine a new table shape is a
+   one-way bincode upgrade (D3); on SQLite it is a transactional migration. Doing
+   kind tables first would build them twice.
+3. **Old backups after retirement.** Keep a feature-gated `engine-import` for six
+   months, or convert the retained backups once and drop it at retirement?
+4. **Stop window.** Is a stop of minutes acceptable at cutover (agents and hooks get
+   errors for that time), or must it be near zero? The dry run gives the number.
+5. **Soak length.** Card says a clean week; confirm.
+6. **Dialog and artifact files.** Leave as separate files (recommended) or fold into
+   `memory.sqlite3` later?
+
+## Acceptance map (card #1756)
+
+1. Order, shadow/parity checks, cutover, rollback: above.
+2. Backup and a proven restore before data moves: build step 4, cutover precondition.
+3. Open questions listed, no code before approval: above.
+4. Engine retirement separate, after a clean week, with his go: phase 4.
+5. No migration or deletion without his go (D3): every host step is gated.
