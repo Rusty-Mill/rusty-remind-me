@@ -15,6 +15,7 @@ pub mod audio_import;
 pub mod backup;
 #[doc(hidden)]
 pub mod blobs;
+pub mod board_projects;
 pub mod boundary;
 pub mod capture;
 pub mod claude_export;
@@ -87,6 +88,7 @@ pub mod pid;
 pub mod project;
 pub mod project_backfill;
 pub mod project_proposals;
+pub mod project_reconcile;
 pub mod project_tool;
 pub mod promotion;
 pub mod provenance;

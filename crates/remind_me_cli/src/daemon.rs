@@ -99,6 +99,8 @@ fn run(db_path: &Path, endpoint: Endpoint) -> Result<()> {
     let watcher = remind_me_core::watcher::start_watcher_for(&db.store());
     let nudge = remind_me_core::promotion::start_nudge_for(&db.store());
     let pruner = remind_me_core::sync::retention::start_pruner_for(&db.store());
+    // `None` unless REMIND_ME_MILL_BOARD_URL is set (ADR-0043).
+    let board = remind_me_core::board_projects::start_refresher_for(&db.store());
     // One read-only pass over the dialog store, if there is one (D132);
     // detached, since it never writes and must not hold up the daemon.
     let _dialog_check = remind_me_core::dialog_reconcile::start_for(&db.store());
@@ -136,6 +138,9 @@ fn run(db_path: &Path, endpoint: Endpoint) -> Result<()> {
         }
         if let Some(compactor) = compactor {
             compactor.stop();
+        }
+        if let Some(board) = board {
+            board.stop();
         }
     });
     Ok(served?)

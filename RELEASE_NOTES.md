@@ -17,6 +17,15 @@ Dated entries, newest first. One entry per merged pull request.
 ### Not in this change
 - CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.
 
+## 2026-12-07 — Monorepo crates move to libs-2026.12.0 (MCP 2026-07-28 and Skills)
+
+### Changed
+- Every `Rusty-Mill/rusty_mill` dependency moves from `libs-2026.10.0` to `libs-2026.12.0`. It brings `rusty_mcp_server` up to the MCP 2026-07-28 conformance fixes (rusty_mill #2081: resource-not-found is `-32602` on 2026-07-28, `x-mcp-header` checks) and the Skills extension (#2082). rusty_mill Mill Board #1676.
+- `rusty_oauth_server`'s `ClientSummary` and `RevokeSummary` no longer derive serde, so `remind_me_core::remote::{oauth_client_json, oauth_revoke_json}` build the same JSON field for field. `remind_me_revoke_clients` and the `revoke-clients` admin verb answer exactly as before.
+
+### Tests
+- `cargo test --workspace` passes on the new tag.
+
 ## 2026-12-07 — Dashboard: a Questions screen beside Decisions (Mill Board #1714, D244)
 
 ### Added

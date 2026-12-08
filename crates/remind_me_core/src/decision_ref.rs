@@ -279,8 +279,9 @@ pub(crate) fn keep_on_update(
 }
 
 /// The checks a numbered row passes (D205 (5), D208 (6)), after
-/// [`normalise`]: `project` resolved through the registry to its canonical
-/// name, or refused when unregistered; for a decision, `tag` stated,
+/// [`normalise`]: `project` resolved to its canonical name through Mill
+/// Board's list when one is in force (ADR-0043), else through the ADR-0027
+/// registry, or refused when neither knows it; for a decision, `tag` stated,
 /// default or agreed and `source` a non-empty string. Returns the
 /// canonical project. A decision's rationale is checked with its type.
 pub(crate) fn check_numbered(
@@ -296,15 +297,25 @@ pub(crate) fn check_numbered(
             log.kind()
         )));
     }
-    let Some(registered) = crate::project::get(store, named)? else {
-        return Err(StoreError::Invalid(format!(
-            "register {named} first: `remind_me_project` needs a claim with cited evidence, confirmed by a person"
-        )));
+    let canonical = match crate::board_projects::in_force(store) {
+        Some(board) => crate::board_projects::require(store, &board, named)?,
+        None => registered(store, named)?,
     };
     if log == Log::Decision {
         check_tag_and_source(metadata)?;
     }
-    Ok(registered.entity.name)
+    Ok(canonical)
+}
+
+/// `named`'s canonical name in the ADR-0027 registry, used while no Mill
+/// Board list is in force (Q71).
+fn registered(store: &Store<'_>, named: &str) -> Result<String> {
+    match crate::project::get(store, named)? {
+        Some(project) => Ok(project.entity.name),
+        None => Err(StoreError::Invalid(format!(
+            "register {named} first: `remind_me_project` needs a claim with cited evidence, confirmed by a person"
+        ))),
+    }
 }
 
 fn check_tag_and_source(metadata: &Value) -> Result<()> {
