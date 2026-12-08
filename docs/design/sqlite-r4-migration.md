@@ -156,6 +156,33 @@ the claude.ai connector (`remote`) run for it: a fourth container, or not yet? N
 proxy/TLS setup and the OAuth issuer URL for `memory-hive.baileyfam.us`. **10.**
 Does the remindme host remain as the backup target or retire after the soak?
 
+## Pre-open checks, fresh nodes and rollback variants (review on #510, 2026-12-08)
+
+- **Fresh node and expected store are different acts.** `REMIND_ME_STORE=sqlite` opens
+  an existing store and fails on a missing one without creating anything (built in
+  #511). An empty node is made only by an explicit create. A missing or wrong migrated
+  copy therefore cannot look healthy and empty.
+- **The pre-open check is read-only and runs before normal startup.** Normal open runs
+  reconciliation, including `reconcile_embedding_meta`, which on a mismatch *clears every
+  vector*; it is not a preflight. The preflight is a separate read-only command
+  (`store preflight`, part of `store parity`) that opens nothing for write and checks
+  raw row parity, and the recorded embedding identity against the target's configured
+  one. Only a clean preflight lets the target start. Then a second parity run on a
+  **separate disposable copy** opened in service mode shows that startup itself changes
+  nothing it should not.
+- **Preserve the verified backup** before any step that opens a target; the preflight
+  and parity read the copy, never the live store.
+- **Older in-place sequence is the fallback, not the plan.** The "Cutover on the host"
+  list below (in-place switch on remindme) applies only if the hive route is dropped.
+- **OAuth continuity is not given by keeping the client URL.** The issuer and OAuth
+  state (`oauth.json`, `connector_token`) live beside the node, not in the memory
+  database. Before the switch, either carry that state to the new node and validate a
+  refresh with a test client, or plan reauthorization of every client and say so to
+  Nano first. Unknown which holds for the 32 registered OAuth clients today.
+- **Two rollbacks.** *Before hive's first write:* repoint, nothing is lost. *After:*
+  repointing loses hive's writes unless they are first copied back
+  (`store copy --from sqlite --to engine` into a fresh directory, parity-checked).
+
 ## Cutover on the host (needs Nano's go for each of steps 2 to 5)
 
 1. Preconditions: build merged and deployed with `REMIND_ME_STORE=engine`; restore

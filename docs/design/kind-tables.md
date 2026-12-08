@@ -152,7 +152,13 @@ surface**. Please point me at D1006 if it says more.
 |---|---|---|
 | `off` | `memories` only | `memories` |
 | `shadow` | `memories` **and** kind table plus `records`, **one SQLite transaction** | `memories` |
-| `primary` | kind table plus `records`; `memories` gets nothing for the six kinds | kind tables via `records` |
+| `primary` | kind table plus `records` **and still `memories`** (legacy write kept) | kind tables via `records` |
+| after strip | kind table plus `records` only; `memories` gets nothing for the six kinds | kind tables via `records` |
+
+The legacy `memories` write stays on in `primary` until the strip, so a rollback to
+`shadow` or `off` never reads stale rows: the old path has every write made in
+`primary`. The strip is the one-way step; going back after it needs `kinds restore`
+(kind tables to `memories`, verified by parity) first.
 
 Because both land in one SQLite file this is atomic, unlike the dialogs' two files
 (no store-only orphans, no reconcile).
@@ -165,9 +171,13 @@ Because both land in one SQLite file this is atomic, unlike the dialogs' two fil
   `decision_answers` equals the derived scan for every question; search top-N equal on
   both reads (`ranked_apart` as in dialogs); contradiction results equal on the
   decisions' own history.
-- **Primary then strip:** rows of the six kinds stay in `memories` during the soak.
-  Removing them is a separate go, like S2, with a `kinds restore` rollback built first.
-- **Rollback:** set the mode back; `shadow` kept `memories` whole.
+- **Primary then strip:** rows of the six kinds stay in `memories` and keep getting
+  every write during the soak. Removing them is a separate go, like S2, with a
+  `kinds restore` rollback built first.
+- **Rollback:** before the strip, set the mode back; `memories` was kept whole.
+  After it, `kinds restore --apply` first. **Acceptance test:** in `primary`, save a
+  question and a decision that answers it, roll back to `off`, and read both on the
+  old path: references, the `answers` link and the answered state are all intact.
 
 ## Do dialogs join the layer later?
 
