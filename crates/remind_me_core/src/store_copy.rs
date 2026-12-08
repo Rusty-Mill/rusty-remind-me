@@ -15,7 +15,7 @@
 use crate::db::derived::Origin;
 use crate::db::entities::{Entities, RelationRow};
 use crate::db::memories::{Memories, NewMemory};
-use crate::db::references::{NewReference, References};
+use crate::db::references::{MemoryReference, NewReference, References};
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store, StoreError};
 use crate::models::Memory;
@@ -37,19 +37,17 @@ pub struct Copied {
     pub references: usize,
 }
 
-/// Copy the core rows of `source` into `target`, which must hold no memory.
+/// Copy the core rows of `source` into `target`, which must be a fresh store:
+/// no memory, chunk, entity, link, relation, reference or embedding identity.
+/// Checked before the first write.
 ///
 /// # Errors
 ///
-/// [`StoreError::Invalid`] when `target` already holds a memory (nothing is
-/// written), or a row a port refuses; the first error stops the copy and
+/// [`StoreError::Invalid`] when `target` already holds any copy-owned row
+/// (nothing is written), or a row a port refuses; the first error stops the copy and
 /// leaves what was written, which a fresh target makes harmless.
 pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
-    if !testing::memory_ids(target)?.is_empty() {
-        return Err(StoreError::Invalid(
-            "the copy target already holds memories; copy only fills an empty store".into(),
-        ));
-    }
+    refuse_unless_fresh(target)?;
     let mut done = Copied::default();
     let ids = testing::memory_ids(source)?;
     // The embedding identity is stamped with the source's newest write.
@@ -85,6 +83,51 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
         }
     }
     Ok(done)
+}
+
+/// The reference kinds a store may hold (`db::references`).
+const REFERENCE_KINDS: [&str; 7] = [
+    "url",
+    "issue",
+    "pull",
+    "commit",
+    "path",
+    "handle",
+    "attachment",
+];
+
+/// Refuse a target that holds anything the copy writes, before it writes.
+fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
+    let mut held = Vec::new();
+    if !testing::memory_ids(target)?.is_empty() {
+        held.push("memories".to_string());
+    }
+    for table in [
+        Table::VecChunks,
+        Table::Entities,
+        Table::MemoryEntities,
+        Table::EntityRelations,
+    ] {
+        if testing::count(target, table)? > 0 {
+            held.push(format!("{table:?}"));
+        }
+    }
+    if !Vectors::new(target).meta()?.is_empty() {
+        held.push("embedding identity".to_string());
+    }
+    for kind in REFERENCE_KINDS {
+        if !References::new(target).of_kind(kind)?.is_empty() {
+            held.push("references".to_string());
+            break;
+        }
+    }
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "the copy target is not fresh: it already holds {}; copy only fills an empty store",
+        held.join(", ")
+    )))
 }
 
 fn copy_graph(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Result<()> {
@@ -183,17 +226,12 @@ fn stored_hashes(store: &Store<'_>, table: Table) -> Result<Vec<String>> {
     Ok(hashes)
 }
 
-fn references(store: &Store<'_>, ids: &[String]) -> Result<Vec<String>> {
+fn references(store: &Store<'_>, ids: &[String]) -> Result<Vec<MemoryReference>> {
     let mut all = Vec::new();
     for batch in ids.chunks(BATCH) {
-        for r in References::new(store).for_memories(batch)? {
-            all.push(format!(
-                "{}|{}|{}|{}|{:?}|{}",
-                r.id, r.memory_id, r.kind, r.value, r.label, r.created_at
-            ));
-        }
+        all.extend(References::new(store).for_memories(batch)?);
     }
-    all.sort();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(all)
 }
 
@@ -355,7 +393,10 @@ mod tests {
         let err = copy(&source.store(), &target.store())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("already holds memories"), "{err}");
+        assert!(
+            err.contains("not fresh") && err.contains("memories"),
+            "{err}"
+        );
         assert_eq!(testing::memory_ids(&target.store()).unwrap(), before);
     }
 
@@ -384,5 +425,79 @@ mod tests {
         for want in ["VecChunks rows", "references", "embedding identity"] {
             assert!(differs.iter().any(|d| d == want), "{want} in {differs:?}");
         }
+    }
+
+    /// A target with no memories but copy-owned rows is refused before the
+    /// first write, and every one of its rows is left as it was.
+    #[test]
+    fn graph_rows_or_an_embedding_identity_alone_make_a_target_not_fresh() {
+        let source = engine();
+        seeded(&source);
+
+        let with_graph = sqlite();
+        let id = entity(&with_graph.store(), "stray");
+        let with_meta = sqlite();
+        Vectors::new(&with_meta.store())
+            .set_meta("model", "stray", "2026-12-08T00:00:00+00:00")
+            .unwrap();
+
+        for (target, held) in [
+            (&with_graph, "Entities"),
+            (&with_meta, "embedding identity"),
+        ] {
+            let err = copy(&source.store(), &target.store())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not fresh") && err.contains(held), "{err}");
+            assert!(testing::memory_ids(&target.store()).unwrap().is_empty());
+            assert_eq!(
+                testing::count(&target.store(), Table::VecChunks).unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            testing::count(&with_graph.store(), Table::Entities).unwrap(),
+            1
+        );
+        assert!(Entities::new(&with_graph.store()).exists(&id).unwrap());
+        assert_eq!(
+            Vectors::new(&with_meta.store()).meta().unwrap(),
+            [("model".to_string(), "stray".to_string())]
+        );
+    }
+
+    /// A reference whose fields move across a `|` boundary is a different
+    /// record: a joined string would have called it equal.
+    #[test]
+    fn parity_checks_reference_field_boundaries() {
+        let (source, target) = (engine(), sqlite());
+        let ids = seeded(&source);
+        copy(&source.store(), &target.store()).unwrap();
+
+        let held = References::new(&target.store())
+            .for_memory(&ids[1])
+            .unwrap();
+        assert_eq!(held.len(), 1);
+        let r = &held[0];
+        assert_eq!(
+            (r.kind.as_str(), r.value.as_str()),
+            ("url", "https://example.test/x")
+        );
+        References::new(&target.store())
+            .delete_for_memory(&ids[1])
+            .unwrap();
+        References::new(&target.store())
+            .insert(&NewReference {
+                id: r.id.clone(),
+                memory_id: r.memory_id.clone(),
+                kind: "url|https://example.test".into(),
+                value: "x".into(),
+                label: r.label.clone(),
+                created_at: r.created_at.clone(),
+            })
+            .unwrap();
+
+        let differs = parity(&source.store(), &target.store()).unwrap().0;
+        assert!(differs.iter().any(|d| d == "references"), "{differs:?}");
     }
 }
