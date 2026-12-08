@@ -33,14 +33,39 @@ function compileStrip() {
     line.last && note(line.last.tone, line.last.text));
 }
 
-function wikiBody(content) {
-  return h("div", { class: "wiki" }, content.split("\n").map(line => {
-    const p = parseWikiLine(line);
-    if (p.kind === "heading") return h("h" + p.level, null, p.text);
-    if (p.kind === "blank") return h("div", { class: "gap" });
-    return h("p", null, p.parts.map(x => (x.link ? h("button", { class: "link", type: "button", onclick: () => wikiNavigate(x.link) }, x.text) : x.text)));
-  }));
+/** Inline spans as nodes: text nodes and elements only, so a page's content
+ * can never become markup. [[links]] navigate; external links open apart. */
+function mdInline(spans) {
+  return spans.map(x => {
+    switch (x.t) {
+      case "code": return h("code", null, x.text);
+      case "strong": return h("strong", null, mdInline(x.inl));
+      case "em": return h("em", null, mdInline(x.inl));
+      case "del": return h("del", null, mdInline(x.inl));
+      case "a": return h("a", { href: x.href, target: "_blank", rel: "noopener noreferrer nofollow" }, mdInline(x.inl));
+      case "wiki": return h("button", { class: "link", type: "button", onclick: () => wikiNavigate(x.slug) }, x.text);
+      default: return x.text;
+    }
+  });
 }
+
+function mdBlocks(blocks) {
+  return blocks.map(b => {
+    switch (b.t) {
+      case "h": return h("h" + b.level, null, mdInline(b.inl));
+      case "hr": return h("hr");
+      case "code": return h("pre", { class: "md-code" }, h("code", null, b.text));
+      case "quote": return h("blockquote", null, mdBlocks(b.blocks));
+      case "list": return h(b.ordered ? "ol" : "ul", null, b.items.map(it => h("li", null, mdBlocks(it))));
+      case "table": return h("div", { class: "md-table" }, h("table", null,
+        h("thead", null, h("tr", null, b.head.map((c, k) => h("th", { style: b.align[k] && "text-align:" + b.align[k] }, mdInline(c))))),
+        h("tbody", null, b.rows.map(r => h("tr", null, r.map((c, k) => h("td", { style: b.align[k] && "text-align:" + b.align[k] }, mdInline(c))))))));
+      default: return h("p", null, mdInline(b.inl));
+    }
+  });
+}
+
+const wikiBody = content => h("div", { class: "wiki" }, mdBlocks(MD.parseMarkdown(content)));
 
 const linkList = (label, items, go) => items && items.length > 0 && h("div", { style: "margin-top:16px" },
   h("span", { class: "lbl" }, label), h("div", { class: "row", style: "gap:6px" }, items.map(it => linkPill(it.title || it.name, () => go(it)))));

@@ -181,6 +181,10 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
     (
+        "markdown_logic.js",
+        include_str!("dashboard/markdown_logic.js"),
+    ),
+    (
         "timeline_logic.js",
         include_str!("dashboard/timeline_logic.js"),
     ),
