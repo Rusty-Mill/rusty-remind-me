@@ -8,7 +8,7 @@ Q1001 and up are global; lower numbers are this project's legacy numbers.
 - [x] Q8 → D1025
 - [x] Q15 → D1049
 - [x] Q16 → D1051
-- [x] Q20 → D1027
+- [x] Q20 → D1065
 - [x] Q24 → D1052
 - [x] Q29 → D1028
 - [x] Q30 → D1029
@@ -39,4 +39,4 @@ Q1001 and up are global; lower numbers are this project's legacy numbers.
 - [x] Q1001 → D1002
 - [x] Q1002 → D1003
 - [x] Q1003 → D1004
-<!-- remind-me sha256:ff403088549cce2c5ac4250035868a92b58b244e4a32d799e9e8c6fdba2197fa; verify: sed '$d' FILE | sha256sum -->
+<!-- remind-me sha256:094d36c916bfdf6d8dbc853f3efe40f9d7d4fa10ab1b6e7389f1e60ab05bee0e; verify: sed '$d' FILE | sha256sum -->
