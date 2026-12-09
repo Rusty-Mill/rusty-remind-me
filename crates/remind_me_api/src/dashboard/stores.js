@@ -148,10 +148,21 @@ async function removeMemory(id) { const o = await api("/memories/" + id, { metho
 
 // --- Wiki -------------------------------------------------------------------
 
+let wikiStatusGen = 0;
+/** Read the compile backlog. Only the newest read may land, so a slow
+ * startup read cannot replace what the Wiki screen loaded after it. */
+async function readWikiStatus() {
+  const gen = ++wikiStatusGen;
+  try {
+    const status = await api("/wiki/status");
+    if (gen === wikiStatusGen) S.wiki.status = status;
+  } catch (e) { console.error("wiki status:", e); }
+}
+
 async function loadWiki() {
   S.wiki.loading = true; render();
   try { S.wiki.pages = (await api("/wiki")).pages || []; } catch (e) { console.error("wiki pages:", e); }
-  try { S.wiki.status = await api("/wiki/status"); } catch (e) { console.error("wiki status:", e); }
+  await readWikiStatus();
   S.wiki.loading = false; render();
   loadCompileRun();
 }
@@ -489,9 +500,7 @@ async function loadProjects(withProposals = true) {
 /** The rail's badges, which show on every screen: the compile backlog and
  * the overdue count. Two light reads. Today sets the overdue count itself. */
 async function loadBadges() {
-  if (S.view !== "wiki") { // the Wiki screen reads its own status
-    try { S.wiki.status = await api("/wiki/status"); } catch (e) { console.error("wiki status:", e); }
-  }
+  if (S.view !== "wiki") await readWikiStatus(); // the Wiki screen reads its own
   if (S.view !== "today") {
     try { S.rem.overdue = ((await api("/reminders?when=overdue&limit=100")).memories || []).length; } catch (_) { /* a badge is not worth a banner */ }
   }
