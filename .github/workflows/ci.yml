@@ -78,7 +78,7 @@ jobs:
   # CI, runner disk) -- see the original workflow's comment before changing it.
   features:
     name: feature ${{ matrix.feature }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     env:
       RUSTFLAGS: -D warnings
       # This workflow strips debug info (CARGO_PROFILE_DEV_DEBUG: 0 above),
@@ -100,7 +100,9 @@ jobs:
           - { feature: local-embed, test: false, clippy: true }
           # rstack-self links libunwind's ptrace API; liblzma-dev is required
           # too (remind_me_core's build.rs asks for -llzma -- its docs/adr/0014).
-          - { feature: stack-dumps, test: true, clippy: true, apt: libunwind-dev liblzma-dev }
+          # Pinned to 24.04: ubuntu-latest became 26.04 (image 20261207), whose
+          # amd64 archive has no GNU libunwind-dev ("Unable to locate package").
+          - { feature: stack-dumps, test: true, clippy: true, apt: libunwind-dev liblzma-dev, os: ubuntu-24.04 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
