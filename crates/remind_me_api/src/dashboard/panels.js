@@ -11,13 +11,21 @@ const PANEL_KEYS = Object.keys(PANEL_PATHS);
 
 /** The panel state S.mem carries: what has loaded, what last failed, and the
  * request in flight per panel. */
-const newPanelState = () => ({ have: new Set(), failed: new Set(), inflight: new Map() });
+const newPanelState = () => ({ have: new Set(), failed: new Set(), inflight: new Map(), again: new Map() });
 
-/** Read one panel, sharing the request already in flight for it. A reply that
- * is an error counts as a failure; the previous data stays. */
-function readPanel(key) {
-  const m = S.mem;
-  if (m.inflight.has(key)) return m.inflight.get(key);
+/** Read one panel, sharing the request already in flight for it. `fresh`
+ * (after a write) never takes an older read's answer: with one in flight it
+ * queues a single read for when that ends. A reply that is an error counts as
+ * a failure; the previous data stays. */
+function readPanel(key, fresh = false) {
+  const m = S.mem, running = m.inflight.get(key);
+  if (running && !fresh) return running;
+  if (running) {
+    if (!m.again.has(key)) {
+      m.again.set(key, running.then(() => { m.again.delete(key); return readPanel(key, true); }));
+    }
+    return m.again.get(key);
+  }
   const read = (async () => {
     try {
       const data = await api(PANEL_PATHS[key]);
@@ -35,13 +43,13 @@ function readPanel(key) {
 
 /** Re-read the panels named in `keys` (after a write). */
 function loadMemoryPanels(keys = PANEL_KEYS) {
-  return Promise.all(keys.map(readPanel));
+  return Promise.all(keys.map(k => readPanel(k, true)));
 }
 
 /** Read only the panels in `keys` that are not loaded: a view calls it on
  * every visit, so a failed read is retried and a loaded one is left alone. */
 function ensurePanels(keys = PANEL_KEYS) {
-  return Promise.all(keys.filter(k => !S.mem.have.has(k)).map(readPanel));
+  return Promise.all(keys.filter(k => !S.mem.have.has(k)).map(k => readPanel(k)));
 }
 
 /** "loaded", "failed" or "loading" for the panel `key`. */

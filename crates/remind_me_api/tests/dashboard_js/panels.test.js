@@ -55,3 +55,21 @@ test("one panel's failure leaves the others loaded; requests in flight are share
     assert.deepEqual(P.PANEL_KEYS.map(P.panelState), ["loaded", "failed", "loaded"]);
   } finally { done(); }
 });
+
+test("a refresh after a write waits for the read in flight, then reads again once", async () => {
+  const gates = [];
+  const { P, calls, done } = setup(path => new Promise(resolve => gates.push(() => resolve({ total: gates.length }))));
+  try {
+    const initial = P.ensurePanels(["stats"]);          // starts before the write
+    const a = P.loadMemoryPanels(["stats"]), b = P.loadMemoryPanels(["stats"]); // two writes meanwhile
+    assert.equal(calls.length, 1, "no second request while the first is in flight");
+    gates[0]();                                          // the pre-write answer lands
+    await initial;
+    await new Promise(r => setImmediate(r));
+    assert.equal(calls.length, 2, "one queued refresh starts after it, not two");
+    gates[1]();
+    await Promise.all([a, b]);
+    assert.equal(S.mem.stats.total, 2, "the post-write answer is the one kept");
+    assert.equal(P.panelState("stats"), "loaded");
+  } finally { done(); }
+});
