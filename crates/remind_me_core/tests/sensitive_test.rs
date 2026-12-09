@@ -58,6 +58,8 @@ fn search(store: &Store<'_>, query: &str, include_sensitive: bool) -> Vec<String
             include_expired: true,
             min_confidence: 0.0,
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
             include_sensitive,
             include_quarantined: false,
             include_raw: false,

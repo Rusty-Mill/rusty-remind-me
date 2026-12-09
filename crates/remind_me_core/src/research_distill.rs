@@ -509,6 +509,8 @@ mod tests {
             include_raw: false,
             filters: Default::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         };
         let found = crate::db::queries::search_with_expansions(&store, &input).unwrap();
         let hit = found

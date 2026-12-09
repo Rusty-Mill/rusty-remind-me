@@ -81,6 +81,8 @@ fn search(store: &Store<'_>, query: &str, include_dormant: bool, min_vitality: f
         include_raw: false,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     };
     queries::search_memories(store, &input)
         .unwrap()

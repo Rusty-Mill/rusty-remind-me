@@ -133,6 +133,10 @@ pub struct MemorySearchResponse {
     /// caller gave none (card #63). The phrase was taken out of the query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inferred_window: Option<crate::date_inference::InferredWindow>,
+    /// How `as_of` / `valid_at` placed each hit (card #1724). Set only on a
+    /// temporal search, which scans rather than ranks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<crate::temporal::TemporalReport>,
     /// Dead ends the query repeats, outside the ranking and `limit` (card
     /// #1484): at most three, within a quarter of the token budget.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

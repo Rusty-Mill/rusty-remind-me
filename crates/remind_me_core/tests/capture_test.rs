@@ -215,6 +215,8 @@ fn a_capture_is_searchable() {
             include_raw: true,
             filters: Default::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         },
     )
     .unwrap()

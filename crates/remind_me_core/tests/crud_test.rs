@@ -51,6 +51,8 @@ fn search(store: &Store<'_>, query: &str) -> Vec<String> {
         include_raw: false,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     };
     queries::search_memories(store, &input)
         .expect("search failed")

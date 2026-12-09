@@ -1674,6 +1674,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     include_raw: false,
                     filters: Default::default(),
                     window: Default::default(),
+                    as_of: None,
+                    valid_at: None,
                 };
                 let response_format = search_input.response_format;
                 let results: Vec<MemorySearchResult> = Store::open(&db_path)?.call(Op::Search {
