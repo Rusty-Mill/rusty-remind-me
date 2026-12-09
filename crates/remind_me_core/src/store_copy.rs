@@ -22,6 +22,7 @@ use crate::db::derived::Origin;
 use crate::db::entities::{Entities, RelationRow};
 use crate::db::memories::{Memories, NewMemory};
 use crate::db::references::{NewReference, References};
+use crate::db::transfer::{Group, Transfer};
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store, StoreError};
 use crate::models::Memory;
@@ -41,6 +42,8 @@ pub struct Copied {
     pub links: usize,
     pub relations: usize,
     pub references: usize,
+    /// Rows of the groups moved through the transfer port.
+    pub groups: usize,
 }
 
 /// Copy the core rows of `source` into `target`, which must be a fresh store:
@@ -92,6 +95,7 @@ pub fn copy(source: &Store<'_>, target: &Store<'_>) -> Result<Copied> {
     copy_graph(source, target, &mut done)?;
     // Every stored reference, whether or not its memory still exists or its
     // kind is one this build writes: neither backend enforces either.
+    copy_groups(source, target, &mut done)?;
     testing::each_stored_row(source, Table::MemoryReferences, |r| {
         References::new(target).insert(&NewReference {
             id: str_of(&r, "id").to_string(),
@@ -126,6 +130,16 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
     }
     if !Vectors::new(target).meta()?.is_empty() {
         held.push("embedding identity".to_string());
+    }
+    for group in Group::ALL {
+        let mut any = false;
+        Transfer::new(target).export_rows(group, &mut |_| {
+            any = true;
+            Ok(())
+        })?;
+        if any {
+            held.push(format!("{group:?}"));
+        }
     }
     if held.is_empty() {
         return Ok(());
@@ -173,6 +187,31 @@ fn refuse_uncarriable(source: &Store<'_>, ids: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Move every transfer-port group, verbatim.
+fn copy_groups(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Result<()> {
+    let to = Transfer::new(target);
+    for group in Group::ALL {
+        Transfer::new(source).export_rows(group, &mut |row| {
+            to.import_row(group, &row)?;
+            done.groups += 1;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Rows of `group` as sorted hashes of their stored columns.
+fn group_hashes(store: &Store<'_>, group: Group) -> Result<Vec<String>> {
+    let mut hashes = Vec::new();
+    Transfer::new(store).export_rows(group, &mut |row| {
+        let sorted: BTreeMap<&String, &Value> = row.iter().collect();
+        hashes.push(sha256::digest(serde_json::json!(sorted).to_string()));
+        Ok(())
+    })?;
+    hashes.sort();
+    Ok(hashes)
 }
 
 fn copy_graph(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Result<()> {
@@ -249,6 +288,11 @@ pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
     ] {
         if stored_hashes(source, table)? != stored_hashes(target, table)? {
             differ.push(format!("{table:?} rows"));
+        }
+    }
+    for group in Group::ALL {
+        if group_hashes(source, group)? != group_hashes(target, group)? {
+            differ.push(format!("{group:?} rows"));
         }
     }
     if Vectors::new(source).meta()? != Vectors::new(target).meta()? {
@@ -390,6 +434,24 @@ mod tests {
                 "2026-12-08T00:00:00+00:00",
             ))
             .unwrap();
+        let rows = serde_json::json!([
+            ["Feedback", {"id": "f1", "memory_id": ids[0], "query": "q", "query_tokens": "q",
+                "signal": "helpful", "magnitude": 1.0, "created_at": "2026-12-08T00:00:00+00:00"}],
+            ["Promotions", {"promoted_id": ids[1], "source_id": ids[0], "rung": "fact",
+                "promoted_at": "2026-12-08T00:00:00+00:00"}],
+            ["Associations", {"memory_id_a": ids[0], "memory_id_b": ids[1], "weight": 3,
+                "updated_at": "2026-12-08T00:00:00+00:00"}],
+        ]);
+        for (group, row) in rows.as_array().unwrap().iter().map(|p| (&p[0], &p[1])) {
+            let group = match group.as_str().unwrap() {
+                "Feedback" => Group::Feedback,
+                "Promotions" => Group::Promotions,
+                _ => Group::Associations,
+            };
+            Transfer::new(&store)
+                .import_row(group, row.as_object().unwrap())
+                .unwrap();
+        }
         ids
     }
 
@@ -405,6 +467,7 @@ mod tests {
         );
         assert_eq!(done.vectors, ids.len());
         assert_eq!(done.references, 1);
+        assert_eq!(done.groups, 3);
         assert_eq!(
             parity(&source.store(), &middle.store()).unwrap(),
             Differences::default()
@@ -473,6 +536,16 @@ mod tests {
 
         let with_graph = sqlite();
         let id = entity(&with_graph.store(), "stray");
+        let with_group = sqlite();
+        Transfer::new(&with_group.store())
+            .import_row(
+                Group::Promotions,
+                serde_json::json!({"promoted_id": "p", "source_id": "s", "rung": "fact",
+                    "promoted_at": "2026-12-08T00:00:00+00:00"})
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
         let with_meta = sqlite();
         Vectors::new(&with_meta.store())
             .set_meta("model", "stray", "2026-12-08T00:00:00+00:00")
@@ -480,6 +553,7 @@ mod tests {
 
         for (target, held) in [
             (&with_graph, "Entities"),
+            (&with_group, "Promotions"),
             (&with_meta, "embedding identity"),
         ] {
             let err = copy(&source.store(), &target.store())
