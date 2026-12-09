@@ -806,9 +806,10 @@ pub(crate) fn apply_edit_to(row: &mut MemoryRow, edit: &MemoryEdit) {
             .metadata_value()
             .and_then(|m| m.get("superseded_at").cloned());
         row.metadata = metadata.to_string();
-        // An edit rewrites metadata whole; it must not lose when the row
-        // stopped being believed.
+        // An edit rewrites metadata whole; it must not lose or move when the
+        // row stopped being believed, whatever the replacement carries.
         if let Some(stamp) = stamp.filter(|_| row.superseded_by.is_some()) {
+            row.metadata = crate::db::memories::without_superseded_at(&row.metadata);
             row.metadata = crate::db::memories::with_superseded_at(
                 &row.metadata,
                 stamp.as_str().unwrap_or_default(),

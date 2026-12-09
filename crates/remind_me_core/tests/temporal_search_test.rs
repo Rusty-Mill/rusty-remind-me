@@ -176,3 +176,44 @@ fn a_bad_instant_is_refused_naming_the_argument() {
     .unwrap_err();
     assert!(err.to_string().contains("as_of"), "{err}");
 }
+
+#[test]
+fn the_ordinary_filters_still_narrow_a_temporal_search() {
+    let db = fixture();
+    // Everything in the fixture is older than a day, so a window of the last
+    // hour leaves nothing even though as_of would admit it.
+    let mut input = asking("trips storage", Some(days_ago(0)), None);
+    input.window = serde_json::from_value(serde_json::json!({ "since": "1h" })).unwrap();
+    assert!(ids(&input, &db).is_empty());
+    let mut input = asking("trips storage", Some(days_ago(0)), None);
+    input.min_confidence = 1.5;
+    assert!(ids(&input, &db).is_empty());
+}
+
+#[test]
+fn an_edit_cannot_move_the_stored_stamp_with_its_own() {
+    let db = fixture();
+    let store = db.store();
+    let first = days_ago(60);
+    let memories = Memories::new(&store);
+    memories
+        .set_superseded_by("m-trips-postgres", "m-trips-sqlite", Some(&first))
+        .unwrap();
+    queries::update_memory(
+        &store,
+        &MemoryUpdateInput {
+            project: None,
+            memory_id: "m-trips-postgres".into(),
+            if_version: None,
+            content: None,
+            category: None,
+            tags: None,
+            metadata: Some(serde_json::json!({ "superseded_at": null })),
+            sensitive: None,
+            clear_superseded: false,
+        },
+    )
+    .unwrap();
+    let m = memories.get_live("m-trips-postgres").unwrap().unwrap();
+    assert_eq!(m.metadata["superseded_at"].as_str(), Some(first.as_str()));
+}

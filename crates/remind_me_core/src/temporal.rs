@@ -172,6 +172,7 @@ pub fn search(
     let scope = input.scope.resolve(store)?;
     let narrowing = crate::db::queries::resolve_narrowing(store, input)?;
     let words = terms(&input.query);
+    let now = Utc::now();
     let mut report = TemporalReport {
         as_of: query.as_of.map(|t| t.to_rfc3339()),
         valid_at: query.valid_at.map(|t| t.to_rfc3339()),
@@ -187,7 +188,11 @@ pub fn search(
             && input.category.as_ref().is_none_or(|c| &m.category == c)
             && (input.ranks_raw() || !crate::db::memories::is_raw_category(&m.category))
             && scope.matches_memory(m)
-            && narrowing.admits(m);
+            && narrowing.admits(m)
+            && input.window.contains_memory(m)
+            && m.confidence >= input.min_confidence
+            && (input.min_vitality <= 0.0
+                || crate::vitality::effective_vitality(m, now) >= input.min_vitality);
         if !admitted {
             continue;
         }
