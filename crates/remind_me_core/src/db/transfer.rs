@@ -23,6 +23,24 @@ pub enum Group {
     Associations,
     /// `memory_revisions`: edit history, with the id each revision keeps.
     History,
+    /// `reminder_deliveries`.
+    Deliveries,
+    /// `saved_searches`.
+    SavedSearches,
+    /// `saved_search_seen`.
+    SavedSearchSeen,
+    /// `sessions`.
+    Sessions,
+    /// `chat_imports`.
+    ChatImports,
+    /// `dbs_imports`.
+    DbsImports,
+    /// `mempalace_imports`.
+    MempalaceImports,
+    /// `import_archives`.
+    ImportArchives,
+    /// `import_archive_spans`.
+    ImportArchiveSpans,
 }
 
 /// The type a stored column holds.
@@ -40,12 +58,41 @@ pub enum Ty {
 
 impl Group {
     /// Every group, in the order a copy moves them.
-    pub const ALL: [Group; 4] = [
+    pub const ALL: [Group; 13] = [
         Group::Feedback,
         Group::Promotions,
         Group::Associations,
         Group::History,
+        Group::Deliveries,
+        Group::SavedSearches,
+        Group::SavedSearchSeen,
+        Group::Sessions,
+        Group::ChatImports,
+        Group::DbsImports,
+        Group::MempalaceImports,
+        Group::ImportArchives,
+        Group::ImportArchiveSpans,
     ];
+
+    /// The table a row of this group lives in, as the SQL schema names it.
+    #[must_use]
+    pub const fn table(self) -> &'static str {
+        match self {
+            Group::Feedback => "memory_feedback",
+            Group::Promotions => "promotions",
+            Group::Associations => "memory_associations",
+            Group::History => "memory_revisions",
+            Group::Deliveries => "reminder_deliveries",
+            Group::SavedSearches => "saved_searches",
+            Group::SavedSearchSeen => "saved_search_seen",
+            Group::Sessions => "sessions",
+            Group::ChatImports => "chat_imports",
+            Group::DbsImports => "dbs_imports",
+            Group::MempalaceImports => "mempalace_imports",
+            Group::ImportArchives => "import_archives",
+            Group::ImportArchiveSpans => "import_archive_spans",
+        }
+    }
 
     /// The stored columns of a row, in table order.
     #[must_use]
@@ -75,6 +122,49 @@ impl Group {
                 "project",
                 "project_known",
             ],
+            Group::Deliveries => &["memory_id", "remind_at", "delivered_at"],
+            Group::SavedSearches => &[
+                "id",
+                "name",
+                "query",
+                "filters",
+                "watch",
+                "created_at",
+                "updated_at",
+            ],
+            Group::SavedSearchSeen => &["saved_search_id", "memory_id", "first_seen_at"],
+            Group::Sessions => &[
+                "session_id",
+                "client",
+                "project",
+                "cwd",
+                "git_branch",
+                "started_at",
+                "ended_at",
+                "start_sha",
+                "end_sha",
+                "summary_memory_id",
+                "work_log_memory_id",
+                "node_id",
+            ],
+            Group::ChatImports => &["import_id", "filename", "hash", "imported_at", "stats"],
+            Group::DbsImports => &[
+                "dbs_source",
+                "external_id",
+                "memory_id",
+                "content_hash",
+                "imported_at",
+            ],
+            Group::MempalaceImports => &["drawer_id", "memory_id", "imported_at"],
+            Group::ImportArchives => &[
+                "import_id",
+                "hash",
+                "filename",
+                "archive_path",
+                "byte_len",
+                "archived_at",
+            ],
+            Group::ImportArchiveSpans => &["memory_id", "import_id", "byte_start", "byte_end"],
         }
     }
 
@@ -83,7 +173,16 @@ impl Group {
     pub fn ty(self, column: &str) -> Ty {
         match (self, column) {
             (Group::Feedback, "magnitude") => Ty::Real,
-            (Group::Associations, "weight") | (Group::History, "id") => Ty::Int,
+            (Group::Associations, "weight")
+            | (Group::History, "id")
+            | (Group::ImportArchives, "byte_len")
+            | (Group::ImportArchiveSpans, "byte_start" | "byte_end") => Ty::Int,
+            (Group::SavedSearches, "watch") => Ty::Flag,
+            (
+                Group::Sessions,
+                "project" | "cwd" | "git_branch" | "ended_at" | "start_sha" | "end_sha"
+                | "summary_memory_id" | "work_log_memory_id" | "node_id",
+            ) => Ty::OptText,
             (Group::History, "sensitive") => Ty::OptFlag,
             (Group::History, "project_known") => Ty::Flag,
             (Group::History, "revision_reason" | "project") => Ty::OptText,
@@ -99,6 +198,15 @@ impl Group {
             Group::Promotions => &["promoted_id", "source_id"],
             Group::Associations => &["memory_id_a", "memory_id_b"],
             Group::History => &["id"],
+            Group::Deliveries => &["memory_id", "remind_at"],
+            Group::SavedSearches => &["id"],
+            Group::SavedSearchSeen => &["saved_search_id", "memory_id"],
+            Group::Sessions => &["session_id"],
+            Group::ChatImports => &["import_id"],
+            Group::DbsImports => &["dbs_source", "external_id"],
+            Group::MempalaceImports => &["drawer_id"],
+            Group::ImportArchives => &["import_id"],
+            Group::ImportArchiveSpans => &["memory_id"],
         }
     }
 }
@@ -192,12 +300,6 @@ pub(crate) fn int(row: &Row, column: &str) -> Result<i64> {
         .ok_or_else(|| StoreError::Invalid(format!("column {column} must be an integer")))
 }
 
-pub(crate) fn real(row: &Row, column: &str) -> Result<f64> {
-    row.get(column)
-        .and_then(Value::as_f64)
-        .ok_or_else(|| StoreError::Invalid(format!("column {column} must be a number")))
-}
-
 /// The row groups of a [`Store`], one locked call at a time.
 pub struct Transfer<'c> {
     backend: &'c BackendLock,
@@ -232,7 +334,8 @@ pub mod conformance {
     use super::{Group, Row, TransferStore};
     use serde_json::{json, Value};
 
-    fn rows(group: Group) -> Vec<Row> {
+    /// Two distinct sample rows of `group`.
+    pub fn rows(group: Group) -> Vec<Row> {
         let object = |v: Value| match v {
             Value::Object(m) => m,
             _ => unreachable!(),
@@ -288,6 +391,96 @@ pub mod conformance {
                     "project": null, "project_known": 1}),
                 ),
             ],
+            Group::Deliveries => vec![
+                object(
+                    json!({"memory_id": "m2", "remind_at": "2026-12-05T00:00:00+00:00",
+                    "delivered_at": "2026-12-05T00:01:00+00:00"}),
+                ),
+                object(
+                    json!({"memory_id": "m1", "remind_at": "2026-12-06T00:00:00+00:00",
+                    "delivered_at": "2026-12-06T00:01:00+00:00"}),
+                ),
+            ],
+            Group::SavedSearches => vec![
+                object(
+                    json!({"id": "ss2", "name": "second", "query": "q2", "filters": "{}",
+                    "watch": 1, "created_at": "2026-12-01T00:00:00+00:00",
+                    "updated_at": "2026-12-02T00:00:00+00:00"}),
+                ),
+                object(
+                    json!({"id": "ss1", "name": "first", "query": "q1", "filters": "{\"k\":1}",
+                    "watch": 0, "created_at": "2026-12-01T00:00:00+00:00",
+                    "updated_at": "2026-12-01T00:00:00+00:00"}),
+                ),
+            ],
+            Group::SavedSearchSeen => vec![
+                object(json!({"saved_search_id": "ss2", "memory_id": "m1",
+                    "first_seen_at": "2026-12-03T00:00:00+00:00"})),
+                object(json!({"saved_search_id": "ss1", "memory_id": "m2",
+                    "first_seen_at": "2026-12-02T00:00:00+00:00"})),
+            ],
+            Group::Sessions => vec![
+                object(
+                    json!({"session_id": "s2", "client": "claude-code", "project": null,
+                    "cwd": null, "git_branch": null, "started_at": "2026-12-02T00:00:00+00:00",
+                    "ended_at": null, "start_sha": null, "end_sha": null,
+                    "summary_memory_id": null, "work_log_memory_id": null, "node_id": null}),
+                ),
+                object(
+                    json!({"session_id": "s1", "client": "web", "project": "mill",
+                    "cwd": "/w", "git_branch": "main", "started_at": "2026-12-01T00:00:00+00:00",
+                    "ended_at": "2026-12-01T01:00:00+00:00", "start_sha": "aaa", "end_sha": "bbb",
+                    "summary_memory_id": "m1", "work_log_memory_id": "m2", "node_id": "n1"}),
+                ),
+            ],
+            Group::ChatImports => vec![
+                object(
+                    json!({"import_id": "c2", "filename": "b.json", "hash": "h2",
+                    "imported_at": "2026-12-02T00:00:00+00:00", "stats": "{\"n\":2}"}),
+                ),
+                object(
+                    json!({"import_id": "c1", "filename": "a.json", "hash": "h1",
+                    "imported_at": "2026-12-01T00:00:00+00:00", "stats": "{}"}),
+                ),
+            ],
+            Group::DbsImports => vec![
+                object(
+                    json!({"dbs_source": "s", "external_id": "e2", "memory_id": "m2",
+                    "content_hash": "h2", "imported_at": "2026-12-02T00:00:00+00:00"}),
+                ),
+                object(
+                    json!({"dbs_source": "s", "external_id": "e1", "memory_id": "m1",
+                    "content_hash": "h1", "imported_at": "2026-12-01T00:00:00+00:00"}),
+                ),
+            ],
+            Group::MempalaceImports => vec![
+                object(json!({"drawer_id": "d2", "memory_id": "m2",
+                    "imported_at": "2026-12-02T00:00:00+00:00"})),
+                object(json!({"drawer_id": "d1", "memory_id": "m1",
+                    "imported_at": "2026-12-01T00:00:00+00:00"})),
+            ],
+            Group::ImportArchives => vec![
+                object(
+                    json!({"import_id": "c2", "hash": "h2", "filename": "b.json",
+                    "archive_path": "/a/b", "byte_len": 20,
+                    "archived_at": "2026-12-02T00:00:00+00:00"}),
+                ),
+                object(
+                    json!({"import_id": "c1", "hash": "h1", "filename": "a.json",
+                    "archive_path": "/a/a", "byte_len": 10,
+                    "archived_at": "2026-12-01T00:00:00+00:00"}),
+                ),
+            ],
+            Group::ImportArchiveSpans => vec![
+                object(
+                    json!({"memory_id": "m2", "import_id": "c1", "byte_start": 5,
+                    "byte_end": 10}),
+                ),
+                object(
+                    json!({"memory_id": "m1", "import_id": "c1", "byte_start": 0,
+                    "byte_end": 5}),
+                ),
+            ],
         }
     }
 
@@ -336,7 +529,7 @@ pub mod conformance {
 
             let mut typed = rows(group).remove(1);
             let last = group.columns()[group.columns().len() - 1];
-            typed.insert(last.into(), json!(7));
+            typed.insert(last.into(), json!(true));
             assert!(store.import_row(group, &typed).is_err(), "{group:?} typed");
 
             assert_eq!(exported(store, group), vec![good], "{group:?} unchanged");

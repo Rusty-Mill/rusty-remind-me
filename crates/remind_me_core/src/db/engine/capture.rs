@@ -93,6 +93,9 @@ pub(crate) struct Staging {
     depth: u32,
     /// The highest id the sink holds a reservation for, by sequence.
     reserved: std::collections::BTreeMap<String, i64>,
+    /// Positions, in the next core batch, of imported writes: committed and undone like any
+    /// write, but never handed to the sink, as an import is no edit.
+    pub(super) silent: Vec<usize>,
 }
 
 /// `table`'s write of `record` under `key`.
@@ -170,17 +173,28 @@ impl EngineTables {
     /// Hand a core batch to the sink with whatever its page held: called
     /// once the batch is committed.
     pub(crate) fn emit_batch(&mut self, batch: &Batch) -> Result<()> {
+        let silent = std::mem::take(&mut self.staging.silent);
         if self.sink.is_none() {
             return Ok(());
         }
-        let core = batch.changes.iter().map(|c| Noted {
-            change: CapturedChange {
+        let core = batch
+            .changes
+            .iter()
+            .enumerate()
+            // Imported writes are hidden by position in the batch, so an
+            // ordinary write to the same key, identical or not, still
+            // reaches the sink in its own place.
+            .filter(|(i, _)| !silent.contains(i))
+            .map(|(_, c)| CapturedChange {
                 table: c.store.clone(),
                 key: c.key.clone(),
                 value: c.value.clone(),
-            },
-            before: None,
-        });
+            })
+            .map(|change| Noted {
+                change,
+                before: None,
+            })
+            .collect::<Vec<_>>();
         self.staging.held.extend(core);
         self.flush_unless_held()
     }
@@ -272,6 +286,7 @@ impl EngineTables {
     /// Drop every held write: their outcome is settled by reopening.
     pub(crate) fn drop_held(&mut self) {
         self.staging.held.clear();
+        self.staging.silent.clear();
     }
 
     fn flush_unless_held(&mut self) -> Result<()> {
@@ -560,6 +575,86 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(ids.len(), 2, "the replayed id was not reissued: {ids:?}");
+    }
+
+    /// Importing core rows, alone or in a committed page, hands the sink
+    /// nothing, and a later edit of the same table still reaches it.
+    #[test]
+    fn imports_are_not_handed_over() {
+        use crate::db::transfer::{conformance, Group, TransferStore};
+        const CORE: [Group; 8] = [
+            Group::Feedback,
+            Group::Promotions,
+            Group::Associations,
+            Group::Deliveries,
+            Group::Sessions,
+            Group::ChatImports,
+            Group::DbsImports,
+            Group::MempalaceImports,
+        ];
+        let (mut t, log) = collecting();
+        for group in CORE {
+            let rows = conformance::rows(group);
+            t.import_row(group, &rows[0]).unwrap();
+            if let Some(row) = rows.get(1) {
+                t.begin_page().unwrap();
+                t.import_row(group, row).unwrap();
+                t.finish_page().unwrap();
+            }
+        }
+        assert!(rows_after(&log, 0).is_empty(), "imports published: {log:?}");
+        assert!(t.staging.silent.is_empty());
+        MemoryStore::insert(&mut t, &NewMemory::new("m", "x", NOW)).unwrap();
+        assert!(!rows_after(&log, 0).is_empty(), "edits still published");
+    }
+
+    /// An imported row identical to an earlier ordinary write is hidden by
+    /// position, so the ordinary write still reaches the sink, before the
+    /// delete that follows it.
+    #[test]
+    fn an_identical_ordinary_write_keeps_its_place() {
+        use crate::db::feedback::{FeedbackEvent, FeedbackStore};
+        use crate::db::transfer::{Group, TransferStore};
+        let (mut t, log) = collecting();
+        let event = FeedbackEvent {
+            query_tokens: "q".into(),
+            signal: "helpful".into(),
+            magnitude: 1.0,
+        };
+        t.begin_page().unwrap();
+        FeedbackStore::log_event(&mut t, "f1", "m1", "Q", &event, NOW).unwrap();
+        let mut stored = Vec::new();
+        TransferStore::export_rows(&t, Group::Feedback, &mut |r| {
+            stored.push(r);
+            Ok(())
+        })
+        .unwrap();
+        FeedbackStore::delete_for(&mut t, "m1").unwrap();
+        t.import_row(Group::Feedback, &stored[0]).unwrap();
+        t.finish_page().unwrap();
+        let seen: Vec<bool> = log
+            .lock()
+            .unwrap()
+            .concat()
+            .iter()
+            .map(|c| c.value.is_some())
+            .collect();
+        assert_eq!(seen, [true, false], "put, then delete; the import hidden");
+    }
+
+    /// An edit of an imported row in the importing page is still handed over.
+    #[test]
+    fn an_edit_after_an_import_in_the_same_page_is_handed_over() {
+        use crate::db::sessions::SessionStore;
+        use crate::db::transfer::{conformance, Group, TransferStore};
+        let (mut t, log) = collecting();
+        let row = conformance::rows(Group::Sessions).remove(0);
+        let id = row["session_id"].as_str().unwrap().to_string();
+        t.begin_page().unwrap();
+        t.import_row(Group::Sessions, &row).unwrap();
+        SessionStore::end(&mut t, &id, NOW, None, None).unwrap();
+        t.finish_page().unwrap();
+        assert_eq!(rows_after(&log, 0).len(), 1, "only the end: {log:?}");
     }
 
     #[test]

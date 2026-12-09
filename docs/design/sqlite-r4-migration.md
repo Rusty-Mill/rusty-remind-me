@@ -72,8 +72,7 @@ is possible but is the build above plus the mirror wrapper. Open question 1.
    with a conformance test that `export(import(x)) == x` per group. It lands in
    clusters, each its own PR: (a) memories, vectors, entities, references (the R3 loader
    promoted to `store_copy`; the existing ports plus the raw rows both backends already
-   expose cover them, so (a) needs no new port); (b) feedback, promotions, associations and history (`db/transfer.rs`: rows are JSON objects of the stored columns, validated the same way by both backends; a revision keeps its id, the engine's project-known state is the `project_known` column, and the next generated id clears every imported one); (c) reminders, sessions,
-   saved searches, imports, archives; (d) wiki, snapshots, outbox, sync state. `store
+   expose cover them, so (a) needs no new port); (b) feedback, promotions, associations and history (`db/transfer.rs`: rows are JSON objects of the stored columns, validated the same way by both backends; a revision keeps its id, the engine's project-known state is the `project_known` column, and the next generated id clears every imported one); (c) reminder deliveries, sessions, saved searches and their seen rows, the three import tables, archives and spans (nine groups, the same port: core-table groups commit as one change, the rest are noted for the page's undo log without a change notification, so a rolled-back import leaves nothing on either backend); (d) wiki, snapshots, outbox, sync state. `store
    parity` (step 3) grows with each cluster, and no group is copied until its parity
    check exists. Rules copied from
    `db/engine/copy.rs`: never writes the source, refuses rows that do not fit rather

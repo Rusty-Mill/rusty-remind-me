@@ -44,7 +44,7 @@ pub(super) const UNDO_FILE: &str = "node.undo";
 /// An open page: its owner, its writes, and what they replaced.
 pub(super) struct OpenPage {
     owner: ThreadId,
-    changes: Vec<Change>,
+    pub(super) changes: Vec<Change>,
     /// The record each write replaced, oldest first.
     before: Vec<Change>,
     /// Its writes to the tables outside the core, in order.
@@ -300,6 +300,7 @@ impl EngineTables {
         let Some(page) = self.page.take() else {
             return Err(StoreError::Engine("no page is open".to_string()));
         };
+        self.staging.silent.clear();
         let rolled_back = self.put_back(page.before, page.rows_before);
         if rolled_back.is_err() {
             self.failed = true;

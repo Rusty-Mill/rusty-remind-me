@@ -47,6 +47,11 @@ pub struct SavedSearchRow {
 }
 
 impl SavedSearchRow {
+    /// Whether this is the search named `name`.
+    pub(super) fn name_is(&self, name: &str) -> bool {
+        self.name == name
+    }
+
     fn new(saved: &SavedSearch) -> Self {
         Self {
             engine_id: engine_id(&saved.id),

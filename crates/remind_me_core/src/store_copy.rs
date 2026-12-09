@@ -434,28 +434,10 @@ mod tests {
                 "2026-12-08T00:00:00+00:00",
             ))
             .unwrap();
-        let rows = serde_json::json!([
-            ["Feedback", {"id": "f1", "memory_id": ids[0], "query": "q", "query_tokens": "q",
-                "signal": "helpful", "magnitude": 1.0, "created_at": "2026-12-08T00:00:00+00:00"}],
-            ["Promotions", {"promoted_id": ids[1], "source_id": ids[0], "rung": "fact",
-                "promoted_at": "2026-12-08T00:00:00+00:00"}],
-            ["History", {"id": 7, "memory_id": ids[2], "content": "old", "category": "note",
-                "tags": "[]", "metadata": "{}", "sensitive": null,
-                "edited_at": "2026-12-07T00:00:00+00:00", "revision_reason": null,
-                "project": null, "project_known": 1}],
-            ["Associations", {"memory_id_a": ids[0], "memory_id_b": ids[1], "weight": 3,
-                "updated_at": "2026-12-08T00:00:00+00:00"}],
-        ]);
-        for (group, row) in rows.as_array().unwrap().iter().map(|p| (&p[0], &p[1])) {
-            let group = match group.as_str().unwrap() {
-                "Feedback" => Group::Feedback,
-                "Promotions" => Group::Promotions,
-                "History" => Group::History,
-                _ => Group::Associations,
-            };
-            Transfer::new(&store)
-                .import_row(group, row.as_object().unwrap())
-                .unwrap();
+        for group in Group::ALL {
+            for row in crate::db::transfer::conformance::rows(group) {
+                Transfer::new(&store).import_row(group, &row).unwrap();
+            }
         }
         ids
     }
@@ -472,7 +454,7 @@ mod tests {
         );
         assert_eq!(done.vectors, ids.len());
         assert_eq!(done.references, 1);
-        assert_eq!(done.groups, 4);
+        assert_eq!(done.groups, 2 * Group::ALL.len() + 1);
         assert_eq!(
             parity(&source.store(), &middle.store()).unwrap(),
             Differences::default()
