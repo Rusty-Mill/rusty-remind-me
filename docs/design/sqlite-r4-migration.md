@@ -70,13 +70,19 @@ is possible but is the build above plus the mirror wrapper. Open question 1.
    enumerate-all or insert-raw method. So step 2 adds one `TransferStore` port,
    `export(group, visitor)` and `import(group, rows)`, implemented by both backends,
    with a conformance test that `export(import(x)) == x` per group. It lands in
-   clusters, each its own PR: (a) memories, vectors, entities, references (promote the R3
-   loader); (b) history, feedback, promotions, associations; (c) reminders, sessions,
+   clusters, each its own PR: (a) memories, vectors, entities, references (the R3 loader
+   promoted to `store_copy`; the existing ports plus the raw rows both backends already
+   expose cover them, so (a) needs no new port); (b) history, feedback, promotions, associations; (c) reminders, sessions,
    saved searches, imports, archives; (d) wiki, snapshots, outbox, sync state. `store
    parity` (step 3) grows with each cluster, and no group is copied until its parity
    check exists. Rules copied from
    `db/engine/copy.rs`: never writes the source, refuses rows that do not fit rather
-   than dropping them, reads every row back after writing. Dry run by default.
+   than dropping them, reads every row back after writing. Dry run by default. The copy
+   writes rows verbatim (no quarantine re-judging, so released captures keep their
+   release record) and refuses any target that is not fresh. The CLI builds the target
+   as `memory.sqlite.partial` and renames it to `memory.sqlite` only after parity passes,
+   as the engine's own copy does with `partial_dir`, so a partial staging database is
+   never mistaken for a complete one.
 3. **`store parity`**, the dialog probe's idea (`dialog_parity.rs`) widened:
    per group, row counts and a content hash of every row, with vectors compared
    bit for bit; the same keyword, semantic and hybrid queries on both stores (top N,
