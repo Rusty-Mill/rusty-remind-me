@@ -91,7 +91,8 @@ pub(crate) fn validate(group: Group, row: &Row) -> Result<()> {
     }
     for column in columns {
         let ok = match (group, *column) {
-            (Group::Feedback, "magnitude") => row[*column].is_f64() || row[*column].is_i64(),
+            // A real, as stored: an integer would come back as a float.
+            (Group::Feedback, "magnitude") => row[*column].is_f64(),
             (Group::Associations, "weight") => row[*column].is_i64(),
             _ => row[*column].is_string(),
         };
@@ -257,6 +258,17 @@ pub mod conformance {
         }
     }
 
+    /// A magnitude is a stored real: an integer would export as a float, so
+    /// it is refused rather than changed.
+    pub fn feedback_refuses_an_integer_magnitude(store: &mut dyn TransferStore) {
+        for magnitude in [json!(1), json!(9_007_199_254_740_993_i64)] {
+            let mut row = rows(Group::Feedback).remove(0);
+            row.insert("magnitude".into(), magnitude);
+            assert!(store.import_row(Group::Feedback, &row).is_err());
+        }
+        assert!(exported(store, Group::Feedback).is_empty());
+    }
+
     /// Feedback has a two-valued signal: anything else is refused.
     pub fn feedback_refuses_an_unknown_signal(store: &mut dyn TransferStore) {
         let mut row = rows(Group::Feedback).remove(0);
@@ -280,6 +292,10 @@ macro_rules! transfer_conformance {
         #[test]
         fn a_bad_row_is_refused_and_changes_nothing() {
             conformance::a_bad_row_is_refused_and_changes_nothing(&mut $make);
+        }
+        #[test]
+        fn feedback_refuses_an_integer_magnitude() {
+            conformance::feedback_refuses_an_integer_magnitude(&mut $make);
         }
         #[test]
         fn feedback_refuses_an_unknown_signal() {
