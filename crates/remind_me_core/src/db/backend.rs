@@ -29,6 +29,7 @@ use super::saved_searches::SavedSearchStore;
 use super::sessions::SessionStore;
 use super::stats::{SnapshotStore, StatsStore};
 use super::sync_state::SyncStateStore;
+use super::transfer::TransferStore;
 use super::vectors::VectorStore;
 use super::wiki::WikiStore;
 use super::{Result, StoreError};
@@ -61,6 +62,7 @@ pub trait Backend:
     + StatsStore
     + SnapshotStore
     + SyncStateStore
+    + TransferStore
     + VectorStore
     + WikiStore
     + Send
