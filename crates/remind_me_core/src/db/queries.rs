@@ -676,13 +676,14 @@ fn write_update(
         Memories::new(store).apply_edit(&input.memory_id, &edit)
     })?;
     // A memory made sensitive or quarantined leaves its partners' labels; a dismiss clears both sides.
+    // An explicit dismiss wins: it clears both sides and keeps the pair.
     let hidden = Memories::new(store)
         .get_live(&input.memory_id)?
         .is_some_and(|m| !crate::contested::eligible(&m));
-    if hidden {
-        crate::contested::release(store, &input.memory_id)?;
-    } else if dismiss {
+    if dismiss {
         crate::contested::dismiss(store, &input.memory_id)?;
+    } else if hidden {
+        crate::contested::release(store, &input.memory_id)?;
     }
     Ok(UpdateOutcome::Updated(Box::new(stored.clone())))
 }

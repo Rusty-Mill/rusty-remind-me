@@ -234,3 +234,18 @@ fn resolving_one_side_as_superseded_releases_the_other() {
         .unwrap();
     assert!(!contested::partners(&get(&store, &b)).contains(&a));
 }
+
+#[test]
+fn a_dismiss_in_a_quarantining_update_is_remembered() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (a, b) = pair(&store);
+    let both = MemoryUpdateInput {
+        metadata: Some(json!({"rationale": "x", "quarantined": true, "contested_with": []})),
+        ..serde_json::from_value(json!({"memory_id": b})).unwrap()
+    };
+    queries::update_memory_with(&store, &both, &StructuredFields::default()).unwrap();
+    assert!(!contested::is_contested(&get(&store, &a)));
+    let kept = get(&store, &a).metadata["contested_dismissed"].clone();
+    assert_eq!(kept, json!([b]));
+}
