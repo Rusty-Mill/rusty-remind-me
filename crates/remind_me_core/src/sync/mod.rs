@@ -107,6 +107,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// The client an importer stamps on what it reads, while
+    /// [`with_pinned_client`] runs it.
+    static PINNED_CLIENT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with every write stamped `client`, in every registry state.
+///
+/// For a built-in importer naming whose files it reads (`codex`): a closed
+/// set of `&'static str`, never a caller's claim, so it cannot be used to
+/// impersonate a registered client (D67, D106).
+pub fn with_pinned_client<R>(client: Option<&'static str>, f: impl FnOnce() -> R) -> R {
+    let previous = PINNED_CLIENT.with(|slot| slot.replace(client));
+    let result = f();
+    PINNED_CLIENT.with(|slot| slot.set(previous));
+    result
+}
+
 /// Restores the enclosing [`CALL_CLIENT`] when a call ends, even by panic.
 struct CallClientGuard(Option<Option<String>>);
 
@@ -236,6 +255,9 @@ pub fn current_caller() -> crate::clients::Caller {
 /// handshake (the CLI, the dashboard, the importer) still get
 /// [`CLIENT_ENV`] either way.
 pub fn configured_client() -> String {
+    if let Some(pinned) = PINNED_CLIENT.with(std::cell::Cell::get) {
+        return pinned.to_string();
+    }
     crate::clients::Registry::load().resolve(&current_caller())
 }
 
