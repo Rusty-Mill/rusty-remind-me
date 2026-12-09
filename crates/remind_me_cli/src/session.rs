@@ -24,7 +24,9 @@ Usage:
                   [--reason stop|precompact|end] [--json]
   rusty-remind-me capture-transcript --format messages --session-id ID [--cwd DIR]
                   [--reason R]   (stdin: a JSON array of {role, text})
-  rusty-remind-me import-sessions DIR   (a Claude Code `projects` folder)
+  rusty-remind-me import-sessions DIR [--format claude|codex]
+                  (a Claude Code `projects` folder or a Codex `sessions` folder;
+                  both are read, each file as its first record says, unless --format)
   rusty-remind-me import-claude-export PATH   (claude.ai export: conversations.json
                   or the unzipped export folder)
   rusty-remind-me context [--cwd DIR] [--project P] [--branch B] [--prompt TEXT]
@@ -171,8 +173,15 @@ fn plan(command: &str, rest: &[String]) -> Result<Plan, String> {
             let dir = flags
                 .positional
                 .ok_or_else(|| format!("Error: import-sessions expects a directory.\n{USAGE}"))?;
+            let format = flags
+                .format
+                .as_deref()
+                .map(remind_me_core::session_import::SessionFormat::parse)
+                .transpose()
+                .map_err(|e| format!("Error: {e}.\n{USAGE}"))?;
             Ok(Plan::Json(Op::ImportSessions {
                 dir: absolute(&dir)?,
+                format,
             }))
         }
         "import-claude-export" => {
@@ -488,13 +497,24 @@ mod tests {
     #[test]
     fn import_sessions_takes_one_directory() {
         match plan("import-sessions", &args(&["/h/.claude/projects"])).unwrap() {
-            Plan::Json(Op::ImportSessions { dir }) => {
+            Plan::Json(Op::ImportSessions { dir, format }) => {
                 assert_eq!(dir, std::path::absolute("/h/.claude/projects").unwrap());
+                assert_eq!(format, None);
             }
             _ => panic!("expected ImportSessions"),
         }
         assert!(plan("import-sessions", &args(&[])).is_err());
         assert!(plan("import-sessions", &args(&["a", "b"])).is_err());
+        assert!(plan("import-sessions", &args(&["a", "--format", "gemini"])).is_err());
+        match plan("import-sessions", &args(&["a", "--format", "codex"])).unwrap() {
+            Plan::Json(Op::ImportSessions { format, .. }) => {
+                assert_eq!(
+                    format,
+                    Some(remind_me_core::session_import::SessionFormat::Codex)
+                );
+            }
+            _ => panic!("expected ImportSessions"),
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@
 use crate::context_brief::{self, Brief, ContextRequest, Mode, Outcome};
 use crate::db::{Result, Store, StoreError};
 use crate::episodes;
+use crate::session_import::{self, SessionFormat};
 use crate::transcript::{self, Conditional, Replace, TranscriptRequest};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -120,17 +121,25 @@ pub fn capture_messages(
 /// already captured, by the hook or an earlier run, is left as it is, so a
 /// re-run imports nothing twice. A project folder or file that cannot be
 /// read or stored is reported in `failed` and the walk goes on.
-pub fn import_sessions(store: &Store<'_>, dir: &Path) -> Result<Value> {
+///
+/// `format` picks the log format: `Claude` reads `dir/*/*.jsonl`, `Codex`
+/// every `rollout-*.jsonl` under `dir`, and `None` both, each file read as
+/// its first record says. Codex sessions are stamped client `codex`.
+pub fn import_sessions(
+    store: &Store<'_>,
+    dir: &Path,
+    format: Option<SessionFormat>,
+) -> Result<Value> {
     absolute(dir, "sessions directory")?;
     let (mut imported, mut skipped, mut empty) = (0, 0, 0);
-    let found = session_files(dir)?;
+    let found = discover(dir, format)?;
     let mut failed: Vec<Value> = found
         .failed
         .iter()
         .map(|(path, error)| json!({"path": path.display().to_string(), "error": error}))
         .collect();
     for path in found.files {
-        match backfill(store, &path) {
+        match backfill(store, &path, format) {
             Ok(Backfill::Imported) => imported += 1,
             Ok(Backfill::Skipped) => skipped += 1,
             Ok(Backfill::Empty) => empty += 1,
@@ -148,11 +157,30 @@ enum Backfill {
     Empty,
 }
 
-fn backfill(store: &Store<'_>, path: &Path) -> Result<Backfill> {
-    let Some(session) = read_session(path)? else {
+/// The session files of `format` under `dir`, as one list.
+fn discover(dir: &Path, format: Option<SessionFormat>) -> Result<Discovered> {
+    let mut found = Discovered::default();
+    if format != Some(SessionFormat::Codex) {
+        found = session_files(dir)?;
+    }
+    if format != Some(SessionFormat::Claude) {
+        let (files, failed) = session_import::codex_files(dir);
+        found.files.extend(files);
+        found.failed.extend(failed);
+        found.files.sort();
+        found.files.dedup();
+    }
+    Ok(found)
+}
+
+fn backfill(store: &Store<'_>, path: &Path, format: Option<SessionFormat>) -> Result<Backfill> {
+    let Some((session, format)) = read_session_as(path, format)? else {
         return Ok(Backfill::Empty);
     };
-    Ok(match session.capture(store, "backfill", Replace::Never)? {
+    let captured = crate::sync::with_pinned_client(format.client(), || {
+        session.capture(store, "backfill", Replace::Never)
+    });
+    Ok(match captured? {
         Conditional::Held(_) => Backfill::Skipped,
         Conditional::First(_) | Conditional::Refreshed(_) => Backfill::Imported,
     })
@@ -213,8 +241,24 @@ impl SessionFile {
 
 /// The session at `path`, or `None` when its transcript has no messages.
 fn read_session(path: &Path) -> Result<Option<SessionFile>> {
+    Ok(read_session_as(path, Some(SessionFormat::Claude))?.map(|(session, _)| session))
+}
+
+/// [`read_session`] for a log of `format` (sniffed when `None`), with the
+/// format it was read as. A log whose format cannot be told is empty.
+fn read_session_as(
+    path: &Path,
+    format: Option<SessionFormat>,
+) -> Result<Option<(SessionFile, SessionFormat)>> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| StoreError::Invalid(format!("cannot read {}: {e}", path.display())))?;
+    let Some(format) = format.or_else(|| SessionFormat::sniff(&raw)) else {
+        return Ok(None);
+    };
+    let raw = match format {
+        SessionFormat::Claude => raw,
+        SessionFormat::Codex => session_import::codex_to_transcript(&raw),
+    };
     let parsed = transcript::parse(&raw);
     if parsed.messages == 0 {
         return Ok(None);
@@ -231,7 +275,7 @@ fn read_session(path: &Path) -> Result<Option<SessionFile>> {
         .unwrap_or(stem)
         .trim()
         .to_string();
-    Ok(Some(SessionFile { id, raw, parsed }))
+    Ok(Some((SessionFile { id, raw, parsed }, format)))
 }
 
 /// Where a transcript says its session ran, and nothing else: its cwd and
@@ -495,7 +539,7 @@ mod tests {
     fn import_sessions_backfills_once_and_reports_every_file() {
         let db = Database::open_in_memory().unwrap();
         let store = db.store();
-        assert!(import_sessions(&store, Path::new("rel")).is_err());
+        assert!(import_sessions(&store, Path::new("rel"), None).is_err());
         let root =
             std::env::temp_dir().join(format!("rrm_backfill_{}", uuid::Uuid::new_v4().simple()));
         let project = root.join("C--Users-nano-code-quokka");
@@ -529,7 +573,7 @@ mod tests {
         .unwrap();
         std::fs::write(project.join("notes.txt"), "not a session").unwrap();
 
-        let first = import_sessions(&store, &root).unwrap();
+        let first = import_sessions(&store, &root, None).unwrap();
         assert_eq!(
             (&first["imported"], &first["skipped"], &first["empty"]),
             (&json!(2), &json!(0), &json!(1))
@@ -564,12 +608,64 @@ mod tests {
             && m.git_branch.is_none()
             && m.git_sha.is_none()));
 
-        let again = import_sessions(&store, &root).unwrap();
+        let again = import_sessions(&store, &root, None).unwrap();
         assert_eq!(
             (&again["imported"], &again["skipped"]),
             (&json!(0), &json!(2))
         );
-        assert!(import_sessions(&store, &root.join("missing")).is_err());
+        assert!(import_sessions(&store, &root.join("missing"), None).is_err());
+    }
+
+    #[test]
+    fn codex_sessions_import_once_stamped_codex_beside_claude_ones() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let root =
+            std::env::temp_dir().join(format!("rrm_codex_{}", uuid::Uuid::new_v4().simple()));
+        let day = root.join("2025").join("10").join("01");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = |v: Value| format!("{v}\n");
+        let rollout = [
+            json!({"type": "session_meta", "payload": {"id": "cx-1", "cwd": "/h/code/quokka",
+                "git": {"branch": "main"}}}),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "list the files"}]}}),
+            json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                "arguments": "{\"command\":[\"ls\"]}", "call_id": "c1"}}),
+        ]
+        .map(line)
+        .concat();
+        std::fs::write(day.join("rollout-2025-10-01T10-00-00-cx-1.jsonl"), rollout).unwrap();
+        std::fs::write(day.join("notes.jsonl"), "{\"type\":\"summary\"}\n").unwrap();
+
+        let first = import_sessions(&store, &root, None).unwrap();
+        assert_eq!(
+            (&first["imported"], &first["failed"]),
+            (&json!(1), &json!([]))
+        );
+        let memories = episodes::session_memories(&store, "cx-1").unwrap();
+        assert_eq!(memories.len(), 2);
+        assert!(memories
+            .iter()
+            .all(|m| m.client.as_deref() == Some("codex")));
+        assert!(memories
+            .iter()
+            .all(|m| m.project.as_deref() == Some("quokka")));
+        let dialog = memories
+            .iter()
+            .find(|m| m.metadata["type"] == "dialog")
+            .unwrap();
+        assert!(
+            dialog.content.contains("list the files") && dialog.content.contains("tool: shell")
+        );
+
+        let again = import_sessions(&store, &root, Some(SessionFormat::Codex)).unwrap();
+        assert_eq!(
+            (&again["imported"], &again["skipped"]),
+            (&json!(0), &json!(1))
+        );
+        // The pin ends with the import: the next write is not stamped codex.
+        assert_ne!(crate::sync::configured_client(), "codex");
     }
 
     #[test]
@@ -605,7 +701,7 @@ mod tests {
             "message": {"role": "user", "content": "an older copy"}});
         std::fs::write(folder.join("padded.jsonl"), padded.to_string()).unwrap();
 
-        let result = import_sessions(&store, &root.join("projects")).unwrap();
+        let result = import_sessions(&store, &root.join("projects"), None).unwrap();
         assert_eq!(
             (&result["imported"], &result["skipped"]),
             (&json!(1), &json!(1))

@@ -111,6 +111,7 @@ pub mod review;
 pub mod routing;
 pub mod saved_searches;
 pub mod scheduler;
+pub mod session_import;
 pub mod session_ops;
 pub mod skeleton;
 pub mod source_artifact;
