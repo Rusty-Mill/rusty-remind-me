@@ -193,6 +193,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("sky_logic.js", include_str!("dashboard/sky_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
+    ("panels.js", include_str!("dashboard/panels.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
     ("item_logic.js", include_str!("dashboard/item_logic.js")),

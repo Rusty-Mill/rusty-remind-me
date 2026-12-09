@@ -330,6 +330,7 @@ async function eachScreen(page, visit) {
     const dup = calls.filter((c, i) => calls.indexOf(c) !== i);
     assert.deepEqual(dup, [], "every cold-load call is made once");
     assert.ok(calls.length <= 12, "Today's cold load stays small: " + calls.length + " calls");
+    assert.deepEqual(calls.filter(c => /^\/api\/(stats|vitality|analytics\/trend|entities|dialogs|saved-searches)/.test(c)), [], "no other screen's data is read at boot");
     // The reminders fold stays open once opened, through the render its load starts.
     await page.locator("details.fold summary").click();
     await page.waitForLoadState("networkidle");

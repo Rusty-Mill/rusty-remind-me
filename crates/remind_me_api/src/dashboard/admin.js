@@ -207,11 +207,17 @@ function trendChart(snapshots) {
 
 function statsView() {
   const st = S.mem.stats, v = S.mem.vitality, snaps = S.mem.trend.snapshots || [];
-  // Until the first read lands a tile reads "…", not a false 0 (#1731).
-  const tile = (label, value) => h("div", { class: "tile" }, h("span", { class: "lbl" }, label), h("div", { class: "v" }, S.mem.have.has("stats") ? value : "…"));
+  // Until the first read lands a tile reads "…", not a false 0 (#1731); a
+  // failed read reads "unavailable", with a Retry (the next visit retries too).
+  const state = panelState("stats");
+  const tile = (label, value) => h("div", { class: "tile" }, h("span", { class: "lbl" }, label),
+    h("div", { class: "v" }, state === "loaded" ? value : state === "failed" ? "unavailable" : "…"));
+  const failed = PANEL_KEYS.filter(k => panelState(k) === "failed");
   const panel = (title, ...body) => h("section", { class: "panel", style: "margin-top:14px" }, h("h3", null, title), ...body);
   return h("div", null,
     h("div", { class: "head" }, h("h2", null, "Memory statistics")),
+    failed.length > 0 && h("div", { class: "row between" }, note("err", "Could not load: " + failed.join(", ") + "."),
+      h("button", { type: "button", onclick: () => ensurePanels() }, "Retry")),
     h("div", { class: "tiles" },
       tile("Total memories", st.total || 0), tile("Categories", Object.keys(st.categories || {}).length),
       tile("Unique tags", Object.keys(st.tags || {}).length), tile("Sources", Object.keys(st.sources || {}).length)),

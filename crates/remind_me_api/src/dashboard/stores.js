@@ -18,7 +18,7 @@ const S = {
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
-  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: false, have: new Set() },
+  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: false, ...newPanelState() },
   browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
   wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null },
   admin: { status: null, error: null, loading: false, exporting: "", exportError: null,
@@ -57,14 +57,6 @@ async function loadMemories() {
   loadSearch();
   await loadMemoryPanels();
   S.mem.loading = false; render();
-}
-
-/** The stats panels named in `keys`; Search needs only the stats (its facets). */
-async function loadMemoryPanels(keys = ["stats", "vitality", "trend"]) {
-  for (const [key, path] of [["stats", "/stats"], ["vitality", "/vitality"], ["trend", "/analytics/trend"]].filter(([k]) => keys.includes(k))) {
-    try { S.mem[key] = await api(path); S.mem.have.add(key); } catch (e) { console.error(path, e); }
-  }
-  render();
 }
 
 let searchTimer = 0;

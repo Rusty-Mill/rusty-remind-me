@@ -40,14 +40,18 @@ function go(view, arg = "") {
  * sky) and Today and Item (applyRoute) are not listed. Writes refresh
  * through loadMemories. */
 const VIEW_LOADS = {
-  search: () => { loadSearch(); loadMemoryPanels(["stats"]); loadSavedSearches(); loadEntities(); },
+  search: () => { loadSearch(); loadSavedSearches(); loadEntities(); },
   explore: () => loadEntities(),
   wiki: () => loadWiki(),
   sources: () => loadDialogs(),
-  admin: () => { loadMemoryPanels(); loadSavedSearches(); loadProjects(); loadReminders(); },
+  admin: () => { loadSavedSearches(); loadProjects(); loadReminders(); },
 };
+/** The statistics panels a view reads; asked for on every visit, so a failed
+ * read is retried (ensurePanels skips what is loaded). */
+const VIEW_PANELS = { search: ["stats"], admin: PANEL_KEYS };
 const viewsLoaded = new Set();
 function loadViewOnce(view) {
+  if (VIEW_PANELS[view]) ensurePanels(VIEW_PANELS[view]);
   if (viewsLoaded.has(view) || !VIEW_LOADS[view]) return;
   viewsLoaded.add(view);
   VIEW_LOADS[view]();
