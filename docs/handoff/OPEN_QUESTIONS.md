@@ -3,40 +3,40 @@
 Generated from remind-me on 2026-12-08 by `rusty-remind-me export --template questions --project rusty-remind-me`; do not hand-edit.
 Q1001 and up are global; lower numbers are this project's legacy numbers.
 
-- [ ] Q6 (2026-11-16, n): Conflict: README.md "Rusty Mill Ecosystem" says no `rusty_*` crates are dependencies, but the README header, the root `Cargo.toml` and ARCHITECTURE.md § 2 (`remind_me_remote` on `rusty_tokio`, `rusty_axum`, `rusty_mcp_server`) say monorepo crates are git dependencies pinned to a `libs-*` tag. Code wins; README needs a fix. — interim: follow Cargo.toml.
-- [ ] Q7 (2026-11-16, n): Nano asked (2026-11-02) for memories to be tied to an active project and filtered on it (`mem_709f3ff47bdb474f8520726ed6a27c10`, open action item). Is ADR-0027's project model the answer, or is more wanted? — interim: none; not built from this pack.
-- [ ] Q8 (2026-11-16, n): The repo has no AGENTS.md, PR template or change-fragment folder (repo-config audit gaps, not filled by this harvest). Add them? — interim: left as is; RELEASE_NOTES.md stays the per-PR log.
-- [ ] Q15 (2026-11-21, n): Metadata-only writes to dialog rows (update incl. `sensitive` and project, bulk_tag, annotate, reclassify, supersede-on-add). — interim choice [default, #1616]: refuse all, like `project::refuse_claim_edit` (card says refuse update; reclassify would strip the guard; loosening later is a code-only change). Open point: should Nano be able to mark a dialog `sensitive`?
-- [ ] Q16 (2026-11-21, n): Drift: rusty_mill `docs/projects/millwright/ROADMAP.md` R3 and `docs/design/dbs-modularity-audit.md` (seam 6 row) still name "Ledger's store" as the third R3 candidate; Nano replaced it with Attest on 2026-11-16 (`mem_efa1025a87974ad483c47b32b0d24c42`). Newer decision wins. — interim: #1618 spec uses Attest; ROADMAP fix belongs to millwright-expert.
-- [ ] Q20 (2026-11-22, n): Audit seam 3 says the lifted blob store is "included in backups", but production backups (`backup.rs`, `cloud_backup.rs`) do not include the archive blob root today. Lifting seam 3 for R3 (D50) leaves production backups unchanged. Should the blob root join backups, and when (with R4 / the artifact module #1190, or now)? Larger backups on the 4 GB host are a behaviour change Nano would see. — interim: unchanged; R3's own package (D52) includes its blob root.
-- [ ] Q24 (2026-11-25, n): Conflict, D12 [stated] (confirms ADR-0025: the engine is the only store, new tables engine-only) vs D75 [stated] (Nano 2026-11-25 "1618 is SQLite", dialogs and artifacts build on SQLite). Newer wins, so the SQLite file for #528 and #1190 is built, but ADR-0025 and ADR-0035's "engine adapter" text are not edited; the implementing PR writes a new ADR recording the exception and the new `rusqlite` grep rule (D76). Tick when that ADR lands.
-- [ ] Q29 (2026-11-27, n): #1484 dead-end matching is lexical only (D116), so a paraphrased prompt ("cache it in Redis" vs "Redis caching") is missed. Add a semantic side (the search's own candidates, or the dead end's stored vector against the query vector) once warnings are measured on real prompts? — interim: lexical only.
-- [ ] Q30 (2026-11-27, n): Should the session ladder (decompose, auto_capture summaries) extract `dead_end` memories from transcripts, or only explicit writes create them? Extraction raises capture rate but adds false warnings. — interim: explicit writes only; tool descriptions of add name the kind.
-- [ ] Q31 (2026-11-27, n): Card #1485 comment: a per-session or per-project "don't learn from this" switch (Honcho `observe_me: false`) that keeps captures out of the refinement ladder. Part of #1485, or its own card? It is a write-path and ladder change, where mute is a read-path filter. — interim: not built in #1485; the mute record's shape leaves room for it.
-- [ ] Q32 (2026-11-27, n): #1487 REST uses a body `if_version` and 409 (D120, D121). Also accept the standard `If-Match` header with `ETag` on GET and 412? Needs header parsing and response headers in remind_me_api http.rs, which has neither today. — interim: body field and 409 only.
-- [ ] Q35 (2026-11-27, n): Should `remind_me_server_status` gain dialog-store fields (D82 shadow write failures; D132 reconcile counts: missing or wrong-size blobs, drifted rows, rows not yet migrated)? It is an additive MCP output change, which D88/D90/D91 put under D3. — interim: counts go to the log and the `rusty-remind-me dialogs check` CLI verb only (D132).
-- [ ] Q36 (2026-11-27, n): Dialog rows do not record the capture-time redaction switch (`REMIND_ME_REDACT`) or message-tools setting (`REMIND_ME_MESSAGE_TOOLS`), so the D133 rebuild check replays with current values and can report a false mismatch. Stamp both into dialog metadata at capture? It is an additive metadata field, not a column (D4). — interim: not stamped; mismatches name the settings (D133).
-- [ ] Q39 (2026-11-27, n): Record redaction and cut positions at capture so the D133 rebuild check can replay redacted rows exactly? `keep_source` archives already-scrubbed JSONL, so rows listed in `redacted_source_differs` (D143) are skipped, not checked. Options: stamp per-row offsets of each redaction, the `MAX_DIALOG_CHARS` cut and each `TOOL_INPUT_CHARS` preview cut into dialog metadata (additive, not a column, D4); or render from the scrubbed JSONL at capture so archive and body share one input (changes captured bodies). The pre-redaction text is never kept (D15). — interim: not recorded; such rows are listed, not failed (D143).
-- [ ] Q44 (2026-11-30, n): Decisions imported before D177 carry `metadata.date` without `metadata.occurred_at`, so `time_field: occurred` search dates them by import day while the export uses the logged day (QA.md § Surface; reviewer comment 7267069223 on PR #460). The count is unchecked. Options: a) leave it, the export is the date-faithful view; b) a read-only count, then a backfill writing `occurred_at` from `metadata.date` (a data migration, D3: Nano approves and runs it, D30); c) make `time_field: occurred` also read legacy `metadata.date` on decisions (a search behaviour change, D91 [stated] defined the field, so Nano). Recommend b, starting with the count.
-- [ ] Q45 (2026-11-30, n): Conflict, three memories label Nano's R3 SQLite pick "D69", but pack D69 is the #1564 rusty_term import row and the SQLite pick is pack D75 (`mem_9b8bb8aa50f74ba59cc1a74dca823315`, `decision_ref` D75). `mem_cd89afe79ec642788493e6b2714dc7b4` (fact, `metadata.pack_row` D69) and `mem_df2bdb52e0ca4f989ff68dadee9fbd5e` (general, `metadata.decisions_row` D69, text "D69: Nano picked SQLite"), both 2026-11-24; `mem_a6038b46e17a4eca982f1d774d24cf0d` (project `rusty_remind_me`) says "Recorded in #425 as D69 (numbering clashes with #422's D69-D74)". The number came from #425's draft before #422 took D69 to D74. By precedence the pack wins: the SQLite pick is D75. Neither memory is a decision or action item, so `remind_me_resolve` (even with D186's `superseded_by`) cannot retire them. Options: a) leave them, noted here; b) re-key the two labels to D75 with `remind_me_update` (a metadata edit, revision kept), text unchanged; c) a correction memory that supersedes both (hides their benchmark numbers from search). Recommend b. — interim: nothing changed; the export reads only `decision_ref`, so the pack file is unaffected.
-- [ ] Q47 (2026-12-01, n): Should a scheduled job on the remindme host open a PR regenerating `docs/handoff/DECISIONS.md` when it falls behind remind-me (D190 and D191 were missing from the file)? It is new host behaviour, needs a GitHub credential on the host, and adds review load. Dropping the file or turning it into a pointer would reverse D36 [stated]. — interim: no job. Each deciding PR regenerates the file and runs `--check` (D182(6)). Revisit if the file still lags after D192 ships.
-- [ ] Q48 (2026-12-01, n): D192 approves `decision_ref: "next"` and the taken-number check on `remind_me_add` only. Should `remind_me_update` get the same check when a ref is renumbered, and `next`? Today, update stores a literal `"next"` as written. That would be a separate D3/D17 change. — interim: update unchanged (D193 (6)).
-- [ ] Q49 (2026-12-01, n): On a store that does not sync, a deleted decision is hard-deleted, so `decision_ref: "next"` can issue its D-number again (D196). Options: a) accept it, since deletions are rare and Nano's own (D3); b) keep a per-project high-water mark, which is new stored state and possibly a schema question (D3); c) keep a tombstone for deleted decisions even without sync, which changes delete behaviour (D3). — interim: a (D196).
-- [ ] Q53 (2026-12-02, n): D202 lets quarantine be set through `remind_me_update`, and D203 (1) lets any writer set it. That includes a model, or a hook, quarantining a memory a human wrote, which hides it from search until a human releases it. Options: a) any writer may set it (D203); b) a writer may only quarantine memories written at its own tier or lower; c) only a human may quarantine a human-tier memory. — interim: a (D203). The action is reversible and visible through `get` and `include_quarantined`.
-- [ ] Q54 (2026-12-02, n): Cross-project supersession under the global log (D205). D187 (2) refuses `superseded_by` when the target is in another project (stored `project` compared exactly), so a decision in one project cannot retire one in another even when both carry global numbers. Options: a) keep it refused; b) allow it when both rows carry a global number (D/Q >= 1001) and their projects resolve through the registry; c) allow it for any rows once the D83 `--fold` has made project names canonical. Widening it changes `remind_me_resolve` and `remind_me_add` `supersedes` behaviour (D3, D17). — interim: a, refused (D187 (2)); the design note leaves it separate (docs/design/global-decision-log.md § What rusty_jev gets).
-- [ ] Q55 (2026-12-02, n): Optional backfill of legacy decisions into the global sequence (D205 (2) leaves it separate): give each live legacy decision a global number and keep the old one in `metadata.legacy_ref`? A data migration (D3, D30): dry run first, Nano runs it. Options: a) never, legacy numbers stay cited with their project; b) dry run now, apply later; c) backfill only per pack, when that pack switches to a generated file. — interim: a until asked; not needed for the log to work.
-- [ ] Q56 (2026-12-02, n): Live predicate cleanup for rusty_jev (D205 (7)). Rows with outcome `superseded` but no `superseded_by` count as not live; the note proposes a dry-run pass that lists them for Nano to link or leave, and linking across project spellings needs the D83 `--fold` first (D30, Nano runs it). When should the list and the fold run, and does the dry-run list ship with the JSONL export or on its own? — interim: neither run; jev resolves project names through the registry when reading.
-- [ ] Q60 (2026-12-02, n): Conflict, D205 (3) says `decisions import` is "Nano's CLI, D21", but D21 is the export CLI, and the import runs as a daemon op any holder of the daemon token can call (`daemon/ops.rs`). Code wins: no caller restriction is built; the store match (D208 (3)) is the proof, and the import can only fill missing keys on a row already holding the number. — interim: as D208 (3). Tick when the #1674 ADR states it. (EGM review M1)
-- [ ] Q62 (2026-12-04, n): Conflict, `docs/handoff/DOMAIN.md` line 28 states the D13 hard line "Nano's own delete deletes", but D80 [stated] (2026-11-25, newer) removed every dialog delete path, his included (and D37 blocked them before that). Newer row wins: D80 stands; DOMAIN.md (and the expert's hard-line list) should be updated to cite D80 in a pack PR. — interim: answer by D80.
-- [ ] Q64 (2026-12-05, n): Revision history may still hold dialog text: pre-#408 recaptures rewrote dialog rows in place with a `recapture` revision of what they replaced (`dialog.rs` module doc), and the S2 strip (D231 (6)) writes no revision and does not touch existing ones, so "no dialog text in memories" (D219) is not fully true where such revisions exist. Removing them is a deletion (D3, D13, D80). Options: a) leave them; b) have the strip dry run count them so Nano sees the number; c) strip their text too, as its own D3 step. — interim: a, unless the count shows many.
-- [ ] Q68 (2026-12-06, n): `rusty-remind-me` is not a registered project, so `decision_ref: "next"` is refused ("register rusty-remind-me first") and the pack cannot take global numbers (D205, ADR-0041). D232-D234 were numbered by hand (two threads raced: #1693 took D233 and Q65 in parallel). Registering needs a claim with cited evidence confirmed by a person (`remind_me_project`). Also, DECISIONS.md on main ends at D210 while the store holds D211-D234 (Q47); no session here can run the export, which reads a local store. — interim: hand-numbered legacy refs continue; regenerate on the remindme host.
+- [x] Q6 → D1050
+- [x] Q7 → D1024
+- [x] Q8 → D1025
+- [x] Q15 → D1049
+- [x] Q16 → D1051
+- [x] Q20 → D1027
+- [x] Q24 → D1052
+- [x] Q29 → D1028
+- [x] Q30 → D1029
+- [x] Q31 → D1030
+- [x] Q32 → D1031
+- [x] Q35 → D1034
+- [x] Q36 → D1035
+- [x] Q39 → D1036
 - [x] Q41 → D1012
+- [x] Q44 → D1037
+- [x] Q45 → D1038
 - [x] Q46 → D1013
+- [x] Q47 → D1039
+- [x] Q48 → D1040
+- [x] Q49 → D1041
 - [x] Q52 → D1014
-- [x] Q63 → D1015
+- [x] Q53 → D1042
+- [x] Q54 → D1043
+- [x] Q55 → D1044
+- [x] Q56 → D1045
+- [x] Q60 → D1047
+- [x] Q62 → D1048
+- [x] Q63 → D1022
+- [x] Q64 → D1046
+- [x] Q68 → D1053
 - [x] Q71 → D1016
 - [x] Q72 → D1017
 - [x] Q1001 → D1002
 - [x] Q1002 → D1003
 - [x] Q1003 → D1004
-<!-- remind-me sha256:3feff830c2faaa2394c018e9c9822d0e58e0f936e6bd1d72f49851d8f485b419; verify: sed '$d' FILE | sha256sum -->
+<!-- remind-me sha256:ff403088549cce2c5ac4250035868a92b58b244e4a32d799e9e8c6fdba2197fa; verify: sed '$d' FILE | sha256sum -->
