@@ -775,6 +775,9 @@ pub fn header_marks(m: &crate::models::Memory, now: chrono::DateTime<chrono::Utc
     if let Some(outcome) = &m.outcome {
         marks.push(format!("outcome: {outcome}"));
     }
+    if crate::contested::is_contested(m) {
+        marks.push("contested".to_string());
+    }
     marks
 }
 

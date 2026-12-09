@@ -25,6 +25,7 @@ pub mod cloud_backup;
 pub mod code_refs;
 pub mod compaction;
 pub mod consolidation;
+pub mod contested;
 pub mod context;
 pub mod context_brief;
 pub mod contradictions;

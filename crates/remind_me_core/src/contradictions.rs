@@ -316,7 +316,15 @@ pub fn save_check(memory_id: &str, outcome: Result<Vec<DecisionConflict>>) -> Sa
 /// Run the contradiction check for a just-written memory. Never fails: see
 /// [`save_check`].
 pub fn check_on_save(store: &Store<'_>, memory_id: &str) -> SaveCheck {
-    save_check(memory_id, decision_conflicts(store, memory_id))
+    let outcome = decision_conflicts(store, memory_id);
+    // What the writer left unsuperseded stays visible to readers.
+    if let Ok(found) = &outcome {
+        let ids = found.iter().map(|c| c.memory.id.as_str());
+        if let Err(e) = crate::contested::mark(store, memory_id, ids) {
+            eprintln!("rusty-remind-me: marking {memory_id} contested failed: {e}");
+        }
+    }
+    save_check(memory_id, outcome)
 }
 
 /// [`check_on_save`] after an update, run only when the edit could change the

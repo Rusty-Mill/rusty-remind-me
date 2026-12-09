@@ -1577,7 +1577,8 @@ pub fn apply_validity(
             r.memory.valid_from.as_deref(),
             r.memory.valid_until.as_deref(),
             r.memory.confidence,
-        ) * trust.weight_of(&r.memory);
+        ) * trust.weight_of(&r.memory)
+            * crate::contested::rank_factor(&r.memory);
     }
     kept.sort_by(|a, b| {
         b.score
