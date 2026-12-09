@@ -78,6 +78,15 @@ class LossesTest(unittest.TestCase):
     def test_answered_old_questions_are_not_required(self) -> None:
         self.assertEqual(losses("- [x] Q5 → D16. (2026-11-16, n): a\n", "", DECISIONS), [])
 
+    def test_a_repeated_old_ref_is_reported(self) -> None:
+        old = "- [ ] PT5 (2026-12-01, y): First gate.\n- [ ] PT5 (2026-12-02, n): Second question.\n"
+        new = "- [ ] PT5 (2026-12-02, n): Second question.\n"
+        self.assertEqual(losses(old, new, DECISIONS), ["PT5: listed more than once in OLD"])
+
+    def test_a_repeated_new_ref_is_reported(self) -> None:
+        new = KEPT + "- [x] Q6 → D34\n"
+        self.assertIn("Q6: listed more than once in NEW", losses(OLD, new, DECISIONS))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,12 +18,16 @@ decisions export of the same project. For every open question in OLD
   target must be a decision ref in DECISIONS. A known decision id is not
   proof of closure (a decision can cite a question it leaves open).
 
+A ref that OLD or NEW lists more than once is reported: the check matches by
+ref, so a repeat would let one question hide the loss of another.
+
 Offline: reads only the three files. Prints each loss and exits 1.
 """
 from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,6 +81,14 @@ def listed(text: str) -> dict[str, Listed]:
     return found
 
 
+def repeated(text: str, *patterns: re.Pattern[str]) -> list[str]:
+    """Refs that more than one line of `text` matching `patterns` lists."""
+    counts = Counter(
+        m["ref"] for line in text.splitlines() for pat in patterns if (m := pat.match(line))
+    )
+    return sorted(ref for ref, n in counts.items() if n > 1)
+
+
 def decision_refs(text: str) -> set[str]:
     """The refs in the first column of a decisions export's table."""
     refs = {m["ref"].strip() for line in text.splitlines() if (m := DECISION_ROW.match(line))}
@@ -87,7 +99,10 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
     """Every open question of `old` that `new` drops, changes or closes wrongly."""
     known = decision_refs(decisions)
     exported = listed(new)
-    problems: list[str] = []
+    problems = [f"{ref}: listed more than once in OLD" for ref in repeated(old, OLD_OPEN)]
+    problems += [
+        f"{ref}: listed more than once in NEW" for ref in repeated(new, NEW_OPEN, NEW_CLOSED)
+    ]
     for ref, question in asked(old).items():
         entry = exported.get(ref)
         if entry is None:
