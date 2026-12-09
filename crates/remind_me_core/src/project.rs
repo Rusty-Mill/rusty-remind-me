@@ -680,25 +680,47 @@ pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String>
 /// exactly `name` that holds no claims (card #1733) yields to the project
 /// that lists `name` as an alias. Only the claim subjects are checked, so
 /// the cost is one lookup per project, not a scan of every entity.
-fn canonical_project(store: &Store<'_>, claims: &Claims, name: &str) -> Result<String> {
+pub(crate) fn canonical_project(store: &Store<'_>, claims: &Claims, name: &str) -> Result<String> {
     let subject = canonical_subject(store, name)?;
     if !claims.chain(&subject).is_empty() {
         return Ok(subject);
     }
     let key = normalize_entity_name(name);
+    let mut owners = Vec::new();
     for owner in claims.0.keys() {
-        let Some(entity) = get_entity_by_id(store, &entity_id(owner))? else {
-            continue;
-        };
-        if entity
-            .aliases
-            .iter()
-            .any(|a| normalize_entity_name(a) == key)
-        {
-            return Ok(entity.name);
+        if let Some(entity) = get_entity_by_id(store, &entity_id(owner))? {
+            if entity
+                .aliases
+                .iter()
+                .any(|a| normalize_entity_name(a) == key)
+            {
+                owners.push(entity);
+            }
         }
     }
+    // Oldest first, as `resolve_entity` breaks a shared alias.
+    owners.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    if let Some(owner) = owners.into_iter().next() {
+        return Ok(owner.name);
+    }
     Ok(subject)
+}
+
+/// Mill Board must list the project a write will modify, not only the name
+/// the caller typed (an alias may redirect it to another project).
+fn board_lists(
+    store: &Store<'_>,
+    board: &crate::board_projects::BoardList,
+    typed: &str,
+    subject: &str,
+) -> Result<()> {
+    let listed = crate::board_projects::require(store, board, typed)?;
+    if normalize_entity_name(&listed) == normalize_entity_name(subject) {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "{typed} is a Mill Board project but resolves to '{subject}' here; use that name"
+    )))
 }
 
 /// The newest unsuperseded claim per predicate. `chain` is oldest first, so
@@ -888,7 +910,7 @@ fn set_in(store: &Store<'_>, input: &SetInput) -> Result<WriteOutcome> {
     refuse_secret(&subject, "project name")?;
     // Mill Board says which projects exist (D245, ADR-0043).
     if let Some(board) = crate::board_projects::in_force(store) {
-        crate::board_projects::require(store, &board, &input.project)?;
+        board_lists(store, &board, &input.project, &subject)?;
     }
     if let Some(ClaimValue::Parent(parent)) = input
         .claims
@@ -1287,6 +1309,52 @@ mod tests {
         let project = get(&store, "let_em_loose").unwrap().unwrap();
         assert_eq!(project.entity.name, "let-em-loose");
         assert!(get(&store, "other").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shared_alias_goes_to_the_oldest_owner_not_the_first_name() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let ent = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &ent("shared", &[])).unwrap();
+        upsert_entity_exact(&store, &ent("zeta", &["shared"])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        upsert_entity_exact(&store, &ent("alpha", &["shared"])).unwrap();
+        let fact = seed(&store, "two projects");
+        create(&store, "zeta", Stage::Idea, &fact);
+        create(&store, "alpha", Stage::Idea, &fact);
+        assert_eq!(get(&store, "shared").unwrap().unwrap().entity.name, "zeta");
+    }
+
+    #[test]
+    fn a_board_name_cannot_authorise_a_write_to_its_alias_owner() {
+        use crate::board_projects::{BoardList, BoardProject, BoardStatus};
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let ent = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &ent("beta", &[])).unwrap();
+        upsert_entity_exact(&store, &ent("alpha", &["beta"])).unwrap();
+        let fact = seed(&store, "alpha exists");
+        create(&store, "alpha", Stage::Idea, &fact);
+        let board = BoardList {
+            fetched_at: Utc::now(),
+            url: "http://board".into(),
+            projects: vec![BoardProject {
+                name: "beta".into(),
+                status: BoardStatus::Active,
+                repos: vec![],
+            }],
+        };
+        let subject = canonical_project(&store, &Claims::load(&store).unwrap(), "beta").unwrap();
+        assert!(board_lists(&store, &board, "beta", &subject).is_err());
     }
 
     #[test]

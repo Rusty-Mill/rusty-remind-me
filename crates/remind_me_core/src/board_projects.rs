@@ -414,7 +414,8 @@ fn fold(name: &str) -> String {
 ///
 /// [`StoreError::Invalid`] for an unknown or ambiguous name.
 pub fn require(store: &Store<'_>, list: &BoardList, name: &str) -> Result<String> {
-    let canonical = |n: &str| crate::project::canonical_subject(store, n);
+    let claims = crate::project::Claims::load(store)?;
+    let canonical = |n: &str| crate::project::canonical_project(store, &claims, n);
     let age = list.age_note(Utc::now());
     match resolve(list, name, canonical)? {
         Resolution::Exact { project } | Resolution::Alias { project } => Ok(project),
