@@ -62,7 +62,10 @@ fn an_unsuperseded_conflict_marks_both_rows() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let (a, b) = pair(&store);
-    assert_eq!(contested::partners(&get(&store, &a)), [b.clone()]);
+    assert_eq!(
+        contested::partners(&get(&store, &a)),
+        std::slice::from_ref(&b)
+    );
     assert_eq!(contested::partners(&get(&store, &b)), [a]);
 }
 
