@@ -35,7 +35,7 @@ writes at a time. Order of groups is order of verification only.
 | B | Restore drill | Backup a scratch SQLite store, restore, parity, per D73/D78 | Drill passes before any real data moves |
 | C | Release build | Build the binary or image on hive (24 threads, 60 GiB), not remindme (OOMs at 4 GB). Deploy to hive as a new image tag with `REMIND_ME_STORE=sqlite` | Nano go (host step) |
 | D | Dry copy | Fresh engine backup on remindme; copy to hive; `store copy` into `memory.sqlite.partial` from the backup (source never written); `store preflight` (raw row parity, embedding identity vs hive's embedder) then `store parity`; second parity on a disposable copy opened in service mode. Report counts, timings, retrieval parity (same keyword, semantic, hybrid queries, top N, vitality within 1e-9, vectors bit for bit) | Nano go (copies live data, read-only on source). Zero findings |
-| E | Parallel | Daily refresh from a new backup, parity each time; a few agents may read hive by choice; remindme keeps all writes | Nano's call on how long; reports measured freeze time for F |
+| E | Parallel | Daily refresh from a new backup, parity each time; remindme keeps all writes. Agents reading hive need a write fence (see Write fencing), or they are not allowed to | Nano's call on how long; reports measured freeze time for F. Entry gate: the fence is built and verified (phase A) |
 | F | Switch | remindme write-frozen; fresh backup; final copy; preflight and parity at zero findings; `store check`; repoint `memory.baileyfam.us` to hive; one add, one search of each kind, one dialog search, `dialogs check` | Nano go for the date. **One-way for writes after first hive write** |
 | G | Soak | One week: daily `store check`; remindme engine directory and pre-switch backup untouched | Clean week |
 | H | Retire | Remove `db/engine/`, `EngineTables`, `rusty_multimodal_db`, vendored patches; keep a feature-gated `engine-import` six months | Separate Nano go |
@@ -51,18 +51,37 @@ must be reachable with the same identity before D.
 
 - Before F: engine backup on remindme (newest is manual-20261208T014326Z; take a fresh
   one), kept, plus a verified copy off the host.
+## Write fencing (source review of #521, Codex on #522)
+
+Source today: an ordinary search records accesses (`vitality::record_accesses`,
+`db/queries.rs`), and daemon start launches the scheduler, watcher and other workers
+(`remind_me_cli/src/daemon.rs`). There is no read-only daemon mode. So:
+
+- Until a fence exists, phases D and E use the **backup copy only**, and no agent reads
+  hive's or remindme's live store "by choice" in a way that writes. Hive stays a
+  verified copy that nobody points at.
+- Phase A gains a PR: a node-level read-only mode (client writes refused, access
+  recording, scheduler, watcher and background workers off), with a test that a search
+  and a daemon start leave every row unchanged. Needed before E reads or an F freeze
+  that keeps reads up. If not built, F stops all services on remindme instead.
+- F order: stop services (or fence), fresh backup, final copy, preflight, parity,
+  repoint. Nothing writes to remindme after the backup is taken.
+
 - Rollback before hive's first write: repoint `memory.baileyfam.us` to remindme; nothing lost.
 - Rollback after: `store copy --from sqlite --to engine` into a new directory,
-  parity-checked, then repoint; keeps hive's writes. Last resort: restore the pre-switch
+  parity-checked, then repoint; keeps hive's writes **in the main store only**. Dialogs
+  and artifacts live in their own SQLite files and blob roots, which `store_copy` does not
+  carry: the rollback also transfers the write-frozen current dialog and artifact files
+  and blobs (their backup packages restored on remindme), verified by hash. The restore
+  drill (B) includes this full rollback, not just the main-store copy. Last resort: restore the pre-switch
   engine backup, losing everything since. The old engine directory is never a target.
 - Retirement waits for G precisely so both rollbacks stay available.
 
 ## Downtime and client impact
 
 - Write freeze is the final copy plus the repoint; estimated from D's timings (29k
-  memories, 1024-dim vectors, WAL), not guessed here. Reads can continue from remindme's
-  engine during the freeze if the daemon is left read-only; agents and hooks that write
-  get errors for the window.
+  memories, 1024-dim vectors, WAL), not guessed here. The daemon has no read-only mode today, so the freeze is
+  services stopped (agents and hooks get connection errors), not a read-only daemon.
 - OAuth: Nano accepted reauthorizing the 32 registered clients (project thread
   2026-12-08, mem_2d7e). `oauth.json` and `connector_token` are not carried over.
   The issuer URL is the final `memory.baileyfam.us`.
