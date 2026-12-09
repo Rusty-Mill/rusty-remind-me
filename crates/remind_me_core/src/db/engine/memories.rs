@@ -33,7 +33,7 @@ use rusty_multimodal_db_engine::generic::traits::{
 use rusty_multimodal_db_engine::generic::GenericMmapStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Index marker: a memory by the import document it is a chunk of (empty
@@ -415,33 +415,95 @@ impl ScannableField<CreatedAt> for MemoryRecord {
 
 // --- derived indexes ------------------------------------------------------
 
-/// `memory_tags`: which memories carry each tag.
+/// The columns a listing filters on, kept beside the order key so a page is
+/// chosen and counted without reading any row body (a dialog's can be 100 KB).
+#[derive(Debug)]
+pub(crate) struct ListKey {
+    id: String,
+    category: String,
+    source: String,
+    memory_type: String,
+    project: Option<String>,
+    git_branch: Option<String>,
+    session_id: Option<String>,
+    written_by: String,
+    sensitive: bool,
+    quarantined: bool,
+}
+
+impl ListKey {
+    fn of(row: &MemoryRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            category: row.category.clone(),
+            source: row.source.clone(),
+            memory_type: row.memory_type.clone(),
+            project: row.project.clone(),
+            git_branch: row.git_branch.clone(),
+            session_id: row.session_id.clone(),
+            written_by: row.written_by.clone(),
+            sensitive: row.sensitive,
+            quarantined: row.quarantined(),
+        }
+    }
+
+    /// Whether `filter` takes this row, tags aside.
+    fn admitted_by(&self, filter: &ListFilter) -> bool {
+        (filter.include_sensitive || !self.sensitive)
+            && (filter.include_quarantined || !self.quarantined)
+            && filter.category.as_ref().is_none_or(|c| &self.category == c)
+            && filter.source.as_ref().is_none_or(|s| &self.source == s)
+            && filter
+                .memory_type
+                .as_ref()
+                .is_none_or(|t| &self.memory_type == t)
+            && filter.scope.matches(
+                self.project.as_deref(),
+                self.git_branch.as_deref(),
+                self.session_id.as_deref(),
+                &self.written_by,
+            )
+    }
+}
+
+/// Derived from `memories` at open, never stored: `memory_tags` (which
+/// memories carry each tag) and the listing order (every undeleted row by
+/// `created_at` text, then id).
 #[derive(Debug, Default)]
-pub(crate) struct TagIndex(HashMap<String, HashSet<String>>);
+pub(crate) struct TagIndex {
+    tags: HashMap<String, HashSet<String>>,
+    listing: BTreeMap<(String, String), ListKey>,
+}
 
 impl TagIndex {
     /// Whether memory `id` carries `tag`.
     pub(crate) fn has(&self, tag: &str, id: &str) -> bool {
-        self.0.get(tag).is_some_and(|ids| ids.contains(id))
+        self.tags.get(tag).is_some_and(|ids| ids.contains(id))
     }
 
     /// Every tag, with the ids of the memories carrying it.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&String, &HashSet<String>)> {
-        self.0.iter()
+        self.tags.iter()
     }
 
     fn add(&mut self, row: &MemoryRow) {
         for tag in row.tag_values() {
-            self.0.entry(tag).or_default().insert(row.id.clone());
+            self.tags.entry(tag).or_default().insert(row.id.clone());
+        }
+        if row.deleted_at.is_none() {
+            self.listing
+                .insert((row.created_at.clone(), row.id.clone()), ListKey::of(row));
         }
     }
 
     fn remove(&mut self, row: &MemoryRow) {
+        self.listing
+            .remove(&(row.created_at.clone(), row.id.clone()));
         for tag in row.tag_values() {
-            if let Some(ids) = self.0.get_mut(&tag) {
+            if let Some(ids) = self.tags.get_mut(&tag) {
                 ids.remove(&row.id);
                 if ids.is_empty() {
-                    self.0.remove(&tag);
+                    self.tags.remove(&tag);
                 }
             }
         }
@@ -1248,28 +1310,23 @@ pub(crate) fn list_page(
     offset: usize,
 ) -> Result<(usize, Vec<Memory>)> {
     let core = core_ref(tables)?;
-    let mut rows: Vec<MemoryRow> = rows(core)
-        .filter(|row| row.deleted_at.is_none())
-        .filter(|row| filter.include_sensitive || !row.sensitive)
-        .filter(|row| filter.include_quarantined || !row.quarantined())
-        .filter(|row| filter.category.as_ref().is_none_or(|c| &row.category == c))
-        .filter(|row| filter.source.as_ref().is_none_or(|s| &row.source == s))
-        .filter(|row| {
-            filter
-                .memory_type
-                .as_ref()
-                .is_none_or(|t| &row.memory_type == t)
-        })
-        .filter(|row| row.in_scope(&filter.scope))
-        .filter(|row| filter.tags.iter().all(|tag| core.tags.has(tag, &row.id)))
-        .collect();
-    rows.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
-    let total = rows.len();
-    let page = rows
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(MemoryRow::to_memory)
+    // Newest first, ties by id descending: the listing index's order reversed.
+    let mut total = 0;
+    let mut ids: Vec<&str> = Vec::new();
+    for key in core.tags.listing.values().rev() {
+        if !key.admitted_by(filter) || !filter.tags.iter().all(|t| core.tags.has(t, &key.id)) {
+            continue;
+        }
+        if total >= offset && ids.len() < limit {
+            ids.push(&key.id);
+        }
+        total += 1;
+    }
+    // Only the page's rows are read.
+    let page = ids
+        .into_iter()
+        .filter_map(|id| row(core, id))
+        .map(|row| row.to_memory())
         .collect();
     Ok((total, page))
 }
@@ -1303,19 +1360,32 @@ pub(crate) fn of_type_page(
     Ok((total, page))
 }
 
-/// Every live, unsuperseded row matching any of `phrases`, with its BM25
-/// score, best first, ties by id: `memories_fts MATCH … ORDER BY bm25()`.
-fn ranked(core: &CoreTables, phrases: &[String]) -> Vec<(MemoryRow, f64)> {
+/// The keys of every full-text hit for `phrases` with its BM25 score, best
+/// first, ties by key (a row's key is its id). No row is read.
+fn ranked_keys(core: &CoreTables, phrases: &[String]) -> Vec<(String, f64)> {
     let query = Query::any_of(phrases.iter().map(String::as_str));
-    let mut hits: Vec<(MemoryRow, f64)> = core
+    let mut hits: Vec<(String, f64)> = core
         .search
         .search(&query)
         .into_iter()
-        .filter_map(|hit| Some((row(core, &hit.key)?, hit.score)))
-        .filter(|(row, _)| row.is_live())
+        .map(|hit| (hit.key, hit.score))
         .collect();
-    hits.sort_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.id.cmp(&b.id)));
+    hits.sort_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.cmp(b)));
     hits
+}
+
+/// Every live, unsuperseded row matching any of `phrases`, with its BM25
+/// score, best first, ties by id: `memories_fts MATCH … ORDER BY bm25()`.
+/// Lazy: a row is read only when the caller asks for it, so a caller that
+/// stops early never loads the rest (a hit set can hold every dialog).
+fn ranked<'a>(
+    core: &'a CoreTables,
+    phrases: &[String],
+) -> impl Iterator<Item = (MemoryRow, f64)> + 'a {
+    ranked_keys(core, phrases)
+        .into_iter()
+        .filter_map(move |(key, score)| Some((row(core, &key)?, score)))
+        .filter(|(row, _)| row.is_live())
 }
 
 /// What `Memories::keyword_hits` selects. Effective vitality is computed as
@@ -1330,7 +1400,6 @@ pub(crate) fn keyword_hits(
 ) -> Result<Vec<(Memory, f64)>> {
     let now = chrono::Utc::now();
     Ok(ranked(core_ref(tables)?, phrases)
-        .into_iter()
         .filter(|(row, _)| row.admits(filter))
         .map(|(row, score)| (row.to_memory(), score))
         .filter(|(memory, _)| filter.narrowing.admits(memory) && !skip(memory))
@@ -1403,10 +1472,7 @@ pub(crate) fn keyword_page(
         rows.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
         rows
     } else {
-        ranked(core, phrases)
-            .into_iter()
-            .map(|(row, _)| row)
-            .collect()
+        ranked(core, phrases).map(|(row, _)| row).collect()
     };
     let tagged = |key: &PageKey| filter.tags.iter().all(|tag| core.tags.has(tag, &key.id));
     let keep = |key: &PageKey| filter.keeps(key, linked) && tagged(key);
@@ -1783,6 +1849,49 @@ mod tests {
         // The rebuild at open indexes the same rows as the writes did.
         rebuild(&mut tables).unwrap();
         assert_eq!(hits(&tables, "quokka"), ["live", "superseded"]);
+    }
+
+    #[test]
+    fn a_list_page_counts_and_pages_newest_first_through_edits_and_rebuild() {
+        let mut tables = EngineTables::open_temporary().unwrap();
+        for (id, at) in [
+            ("a", "2026-09-01T00:00:00+00:00"),
+            ("b", T1),
+            ("c", T1),
+            ("d", T2),
+        ] {
+            insert(&mut tables, &NewMemory::new(id, "quokka", at)).unwrap();
+        }
+        assert!(delete_live(&mut tables, "d", Some(T2)).unwrap());
+        let ids = |tables: &EngineTables, limit, offset| {
+            let (total, page) = list_page(tables, &ListFilter::default(), limit, offset).unwrap();
+            (total, page.into_iter().map(|m| m.id).collect::<Vec<_>>())
+        };
+        assert_eq!(ids(&tables, 2, 0), (3, vec!["c".into(), "b".into()]));
+        assert_eq!(ids(&tables, 2, 2), (3, vec!["a".into()]));
+        assert_eq!(ids(&tables, 2, 9), (3, Vec::new()));
+        rebuild(&mut tables).unwrap();
+        assert_eq!(ids(&tables, 2, 0), (3, vec!["c".into(), "b".into()]));
+    }
+
+    #[test]
+    fn keyword_hits_stop_at_the_limit_past_raw_rows() {
+        let mut tables = EngineTables::open_temporary().unwrap();
+        for i in 0..5 {
+            let mut raw = NewMemory::new(format!("raw{i}"), "quokka quokka quokka", T1);
+            raw.category = "dialog".to_string();
+            insert(&mut tables, &raw).unwrap();
+        }
+        for id in ["x", "y", "z"] {
+            insert(&mut tables, &NewMemory::new(id, "quokka", T1)).unwrap();
+        }
+        let filter = KeywordFilter {
+            exclude_raw: true,
+            ..Default::default()
+        };
+        let found = keyword_hits(&tables, &["quokka".into()], &filter, 2, &|_| false).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|(m, _)| m.category != "dialog"));
     }
 
     #[test]

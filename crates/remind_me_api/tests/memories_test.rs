@@ -47,6 +47,40 @@ fn a_populated_store_lists_newest_first() {
 }
 
 #[test]
+fn a_list_row_cuts_a_dialog_but_the_item_route_keeps_it_whole() {
+    let (server, root) = authed_server("list-dialog");
+    let long = "word ".repeat(2000).trim_end().to_string();
+    let body = json!({ "content": long, "category": "dialog" }).to_string();
+    let id = authed_json(&server, "POST", "/api/memories", &body).json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    add(&server, "short note");
+
+    let rows = authed_get(&server, "/api/memories").json()["memories"].clone();
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(row["content_truncated"], true);
+    assert_eq!(row["content_chars"], long.chars().count());
+    assert!(row["content"].as_str().unwrap().chars().count() <= 600);
+    let note = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["content"] == "short note")
+        .unwrap();
+    assert!(note.get("content_truncated").is_none());
+
+    let whole = authed_get(&server, &format!("/api/memories/{id}")).json();
+    assert_eq!(whole["content"], long.as_str());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn project_filters_the_list_case_insensitively_and_blank_is_no_filter() {
     let (server, root) = authed_server("list-project");
     for (content, project) in [("in", "rusty-remind-me"), ("out", "mill-board")] {
