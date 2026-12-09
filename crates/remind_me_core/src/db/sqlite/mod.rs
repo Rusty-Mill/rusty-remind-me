@@ -32,7 +32,7 @@ mod wiki;
 
 use super::backend::{Backend, TransactionState};
 use super::{Result, StoreError};
-use rusqlite::{Connection, OptionalExtension, Params, Row};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row};
 use std::path::Path;
 
 #[cfg(all(test, unix))]
@@ -91,6 +91,12 @@ impl SqliteTables {
         std::fs::create_dir_all(dir)
             .map_err(|e| StoreError::Engine(format!("sqlite: {}: {e}", dir.display())))?;
         let conn = Connection::open(dir.join(FILE)).map_err(sqlite_error)?;
+        Self::configured(conn)
+    }
+
+    /// The connection in the mode every opener shares: one exclusive owner,
+    /// WAL, `synchronous = FULL`, then the schema.
+    fn configured(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::ZERO)
             .map_err(sqlite_error)?;
         // One process owns a node's store, as on the engine: the daemon
@@ -102,6 +108,71 @@ impl SqliteTables {
         )
         .map_err(held_error)?;
         Self::with_schema(conn)
+    }
+
+    /// Open the database in `dir` only if it is already there: the way a
+    /// node starts on a store it expects to hold data. A missing file is an
+    /// error and nothing is created, so a wrong or missing copy cannot pass
+    /// for a healthy empty node.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when there is no store in `dir`, otherwise
+    /// as [`SqliteTables::open`].
+    pub fn open_existing(dir: &Path) -> Result<Self> {
+        // Read/write without the create flag: the file vanishing between a
+        // check and the open still fails, instead of SQLite making an empty
+        // replacement.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+            StoreError::Invalid(format!(
+                "no SQLite store at {} ({e}): REMIND_ME_STORE=sqlite opens an existing \
+                 store and never creates one. Create a fresh node with an explicit \
+                 create, or restore the migrated copy there",
+                dir.display()
+            ))
+        })?;
+        Self::configured(conn)
+    }
+
+    /// Create a new database in `dir`, refusing one that is already there.
+    ///
+    /// The refusal is atomic: the file is made with `O_EXCL` semantics
+    /// (`create_new`), so a destination that exists, or appears between a
+    /// check and the create, is refused and left untouched. An empty file is
+    /// a valid empty SQLite database, which is then opened without the
+    /// create flag.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when the destination file already exists,
+    /// otherwise as [`SqliteTables::open`].
+    pub fn create(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| StoreError::Engine(format!("sqlite: {}: {e}", dir.display())))?;
+        let file = dir.join(FILE);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::Invalid(format!(
+                    "a SQLite store already exists at {}; create refuses to reuse it",
+                    dir.display()
+                )));
+            }
+            Err(e) => {
+                return Err(StoreError::Engine(format!(
+                    "sqlite: {}: {e}",
+                    file.display()
+                )))
+            }
+        }
+        Self::open_existing(dir)
     }
 
     /// A private in-memory database, gone when dropped.

@@ -179,6 +179,10 @@ impl StatsStore for EngineTables {
     fn size_on_disk(&self) -> Result<u64> {
         EngineTables::size_on_disk(self)
     }
+
+    fn kind(&self) -> crate::db::store_kind::StoreKind {
+        crate::db::store_kind::StoreKind::Engine
+    }
 }
 
 /// The port's shared behaviour, on fresh temporary engine tables.

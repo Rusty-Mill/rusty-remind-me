@@ -653,6 +653,7 @@ fn promote_in(
         promotions.record(&promoted_id, source_id, input.rung.as_str(), &now_iso)?;
     }
     if let Some(old) = &input.refreshes {
+        crate::contested::release(store, old)?;
         Memories::new(store).set_superseded_by(old, &promoted_id, Some(&now_iso))?;
     }
 

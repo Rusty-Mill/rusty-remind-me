@@ -39,6 +39,8 @@ pub struct StorageInfo {
     /// The engine has no stamp of its own; every open brings its records to
     /// this build's layout.
     pub schema_version: i32,
+    /// The backend actually open, whatever `REMIND_ME_STORE` says.
+    pub kind: crate::db::store_kind::StoreKind,
 }
 
 /// A snapshot map as its column's JSON. Serialising a map of plain values
@@ -96,6 +98,10 @@ pub trait StatsStore {
 
     /// The bytes the store takes on disk, which an in-memory store has too.
     fn size_on_disk(&self) -> Result<u64>;
+
+    /// Which backend this is, so status names the directory that was
+    /// opened rather than re-reading the selection environment.
+    fn kind(&self) -> crate::db::store_kind::StoreKind;
 }
 
 /// The daily `analytics_snapshots`, as a backend stores them (ADR-0035).
@@ -184,6 +190,7 @@ impl<'c> StoreStats<'c> {
             path: self.path.clone(),
             size_bytes: i64::try_from(size_bytes).unwrap_or(i64::MAX),
             schema_version: crate::db::SCHEMA_VERSION,
+            kind: StatsStore::kind(&*self.backend.lock()?),
         })
     }
 

@@ -76,6 +76,7 @@ pub enum Table {
     MemoryAssociations,
     Promotions,
     VecChunks,
+    MemoryReferences,
     ChatImports,
     DbsImports,
     MempalaceImports,
@@ -105,6 +106,7 @@ pub fn stored_columns(table: Table) -> Option<&'static [&'static str]> {
             "node_id",
         ],
         Table::VecChunks => &["memory_id", "chunk_ix", "embedding"],
+        Table::MemoryReferences => &["id", "memory_id", "kind", "value", "label", "created_at"],
         _ => return None,
     })
 }

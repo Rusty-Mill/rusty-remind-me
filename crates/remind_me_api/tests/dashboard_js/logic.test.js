@@ -31,19 +31,6 @@ test("slugifyTitle matches core's rule", () => {
   assert.equal(L.slugifyTitle(null), "untitled");
 });
 
-test("parseWikiLine: headings, blanks, links with and without labels", () => {
-  assert.deepEqual(L.parseWikiLine("## Two"), { kind: "heading", level: 2, text: "Two" });
-  assert.deepEqual(L.parseWikiLine("#### four is text"), { kind: "text", parts: [{ text: "#### four is text" }] });
-  assert.deepEqual(L.parseWikiLine(""), { kind: "blank" });
-  assert.deepEqual(L.parseWikiLine("See [[VLAN Setup]] and [[Home Lab|the lab]]."), {
-    kind: "text",
-    parts: [
-      { text: "See " }, { link: "vlan-setup", text: "VLAN Setup" },
-      { text: " and " }, { link: "home-lab", text: "the lab" }, { text: "." },
-    ],
-  });
-});
-
 test("snippetParts bolds [matches] and never yields markup", () => {
   assert.deepEqual(L.snippetParts("a [b] <i>c</i>"), [
     { text: "a ", bold: false }, { text: "b", bold: true }, { text: " <i>c</i>", bold: false },

@@ -181,6 +181,10 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("stretchtext.js", include_str!("dashboard/stretchtext.js")),
     ("logic.js", include_str!("dashboard/logic.js")),
     (
+        "markdown_logic.js",
+        include_str!("dashboard/markdown_logic.js"),
+    ),
+    (
         "timeline_logic.js",
         include_str!("dashboard/timeline_logic.js"),
     ),
@@ -378,12 +382,36 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
                 "offset": result.offset,
                 "limit": result.limit,
                 "has_more": has_more,
-                "memories": result.memories,
+                "memories": result.memories.iter().map(list_row).collect::<Vec<_>>(),
             }))
         }
         Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
     }
+}
+
+/// The most characters of a raw (dialog or skeleton) memory's text a list row
+/// carries; the whole text is on `GET /api/memories/{id}`.
+const LIST_RAW_CHARS: usize = 600;
+
+/// `memory` as a list row: a raw memory's `content` cut to [`LIST_RAW_CHARS`],
+/// with `content_truncated` and `content_chars` saying so, since one dialog
+/// can run to 100 KB and a page holds up to 100 rows. Any other row is whole.
+fn list_row(memory: &core::models::Memory) -> serde_json::Value {
+    let mut row = json!(memory);
+    let chars = memory.content.chars().count();
+    if !core::db::memories::is_raw_category(&memory.category) || chars <= LIST_RAW_CHARS {
+        return row;
+    }
+    row["content"] = memory
+        .content
+        .chars()
+        .take(LIST_RAW_CHARS)
+        .collect::<String>()
+        .into();
+    row["content_truncated"] = true.into();
+    row["content_chars"] = chars.into();
+    row
 }
 
 /// `queries::add_memory_with`, reused verbatim. Optional `project` and

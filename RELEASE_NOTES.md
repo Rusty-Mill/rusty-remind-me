@@ -2,6 +2,15 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-09 — import-sessions reads Codex sessions (Mill Board #1726, D1033)
+
+### Added
+- `import-sessions DIR [--format claude|codex]` also reads a Codex CLI `sessions` folder (`rollout-*.jsonl` at any depth). Without `--format` it reads both kinds, each file as its first record says. Codex turns and tool calls (a call-only turn stays, as in the Claude path) become the same dialog and summary rows; developer messages, injected context, reasoning and tool output are dropped. Sessions are keyed by `session_meta.payload.id`, so a re-run imports nothing new, and stamped client `codex` in every registry state (a built-in pin, not a caller claim). Read-only on the source. A session that grew after import is not refreshed (same as the Claude backfill).
+- Adapter parsers live in `remind_me_core::session_import`; the capture seam is unchanged, so the dialog store cutover (#1655) needs nothing here.
+
+### Tests
+- Fixtures are hand-written to the Codex rollout shape (codex-cli 0.4x to 0.5x), not scrubbed real logs: none were reachable from the build session. Replace with real scrubbed ones before relying on a new Codex version. Gemini CLI follows in its own PR.
+
 ## 2026-12-08 — DECISIONS.md and OPEN_QUESTIONS.md are generated from remind-me (Mill Board #1712 pilot, D248, D249)
 
 ### Changed

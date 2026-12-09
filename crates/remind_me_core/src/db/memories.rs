@@ -899,6 +899,16 @@ impl<'c> Memories<'c> {
         Ok(())
     }
 
+    /// Insert `row` exactly as stored elsewhere: no quarantine rule, no
+    /// client write count. Only the offline store copy
+    /// ([`crate::store_copy`]) uses this, because a row it carries was
+    /// already judged where it was written, and re-judging it would
+    /// re-quarantine a released capture and replace its release record.
+    /// Crate-private so no request path can reach it.
+    pub(crate) fn insert_verbatim(&self, row: &NewMemory) -> Result<()> {
+        MemoryStore::insert(&mut *self.backend.lock()?, row)
+    }
+
     /// See [`MemoryStore::insert_or_ignore`]. Counts the row for
     /// [`crate::clients::note_write`] only when it was inserted.
     pub fn insert_or_ignore(&self, row: &NewMemory) -> Result<bool> {
@@ -924,6 +934,17 @@ impl<'c> Memories<'c> {
     /// See [`MemoryStore::set_tags_and_metadata`].
     pub fn set_tags_and_metadata(&self, id: &str, tags: &[String], metadata: &Value) -> Result<()> {
         MemoryStore::set_tags_and_metadata(&mut *self.backend.lock()?, id, tags, metadata)
+    }
+
+    /// Replace `id`'s metadata as a local edit stamped `now`, so it reaches the
+    /// sync outbox, without the writer-tier quarantine rules (the caller keeps
+    /// the stored quarantine record in `metadata`). For system-owned state.
+    pub fn set_metadata_local(&self, id: &str, metadata: &Value, now: &str) -> Result<()> {
+        let edit = MemoryEdit {
+            metadata: Some(metadata.clone()),
+            ..MemoryEdit::at(now)
+        };
+        MemoryStore::apply_edit(&mut *self.backend.lock()?, id, &edit)
     }
 
     /// See [`MemoryStore::set_superseded_by`].
