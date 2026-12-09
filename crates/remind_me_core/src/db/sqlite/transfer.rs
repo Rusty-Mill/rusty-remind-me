@@ -12,6 +12,7 @@ const fn table(group: Group) -> (&'static str, &'static str) {
         Group::Feedback => ("memory_feedback", "id"),
         Group::Promotions => ("promotions", "promoted_id, source_id"),
         Group::Associations => ("memory_associations", "memory_id_a, memory_id_b"),
+        Group::History => ("memory_revisions", "id"),
     }
 }
 
@@ -69,6 +70,25 @@ impl TransferStore for SqliteTables {
                     text(row, "source_id")?,
                     text(row, "rung")?,
                     text(row, "promoted_at")?
+                ],
+            ),
+            Group::History => self.exec(
+                "INSERT INTO memory_revisions \
+                 (id, memory_id, content, category, tags, metadata, sensitive, edited_at, \
+                  revision_reason, project, project_known) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                rusqlite::params![
+                    int(row, "id")?,
+                    text(row, "memory_id")?,
+                    text(row, "content")?,
+                    text(row, "category")?,
+                    text(row, "tags")?,
+                    text(row, "metadata")?,
+                    row["sensitive"].as_i64(),
+                    text(row, "edited_at")?,
+                    row["revision_reason"].as_str(),
+                    row["project"].as_str(),
+                    int(row, "project_known")?
                 ],
             ),
             Group::Associations => self.exec(

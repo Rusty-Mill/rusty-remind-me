@@ -439,6 +439,10 @@ mod tests {
                 "signal": "helpful", "magnitude": 1.0, "created_at": "2026-12-08T00:00:00+00:00"}],
             ["Promotions", {"promoted_id": ids[1], "source_id": ids[0], "rung": "fact",
                 "promoted_at": "2026-12-08T00:00:00+00:00"}],
+            ["History", {"id": 7, "memory_id": ids[2], "content": "old", "category": "note",
+                "tags": "[]", "metadata": "{}", "sensitive": null,
+                "edited_at": "2026-12-07T00:00:00+00:00", "revision_reason": null,
+                "project": null, "project_known": 1}],
             ["Associations", {"memory_id_a": ids[0], "memory_id_b": ids[1], "weight": 3,
                 "updated_at": "2026-12-08T00:00:00+00:00"}],
         ]);
@@ -446,6 +450,7 @@ mod tests {
             let group = match group.as_str().unwrap() {
                 "Feedback" => Group::Feedback,
                 "Promotions" => Group::Promotions,
+                "History" => Group::History,
                 _ => Group::Associations,
             };
             Transfer::new(&store)
@@ -467,7 +472,7 @@ mod tests {
         );
         assert_eq!(done.vectors, ids.len());
         assert_eq!(done.references, 1);
-        assert_eq!(done.groups, 3);
+        assert_eq!(done.groups, 4);
         assert_eq!(
             parity(&source.store(), &middle.store()).unwrap(),
             Differences::default()
