@@ -16,18 +16,23 @@ function dayStarts(now) {
   return { today: today.getTime(), yesterday: yesterday.getTime() };
 }
 
-/** The earliest instant Today needs: the start of yesterday or 48 h back,
- * whichever is earlier. Paging the newest-first list stops past it. */
-function windowStart(now) {
-  return Math.min(dayStarts(now).yesterday, now - DECISION_WINDOW_MS);
-}
+/** Rows of each day Today lists; the day's count is the server's total. */
+const FEED_ROWS = 20;
+/** Characters of a row's content Today reads: a title needs a line. */
+const TITLE_CHARS = 240;
 
-/** Whether a newest-first page reached past `startMs`, so no later page
- * can hold anything Today shows. An empty page has nothing more to give. */
-function pageReachedStart(memories, startMs) {
-  if (!memories.length) return true;
-  const last = Date.parse(memories[memories.length - 1].created_at);
-  return !isNaN(last) && last < startMs;
+/** The three windowed reads of GET /api/memories behind Today's counts and
+ * feed (query strings, no project): today, yesterday, and decisions in 48 h.
+ * `limit` is how many rows come back; `total` counts the whole window. */
+function todayQueries(now) {
+  const { today, yesterday } = dayStarts(now);
+  const at = ms => new Date(ms).toISOString();
+  const rows = { limit: String(FEED_ROWS), content_max: String(TITLE_CHARS) };
+  return {
+    today: { ...rows, since: at(today) },
+    yesterday: { ...rows, since: at(yesterday), until: at(today) },
+    decisions: { limit: "1", content_max: "1", memory_type: "decision", since: at(now - DECISION_WINDOW_MS) },
+  };
 }
 
 /** What a memory is, for the swatch and its label: its memory_type, else
@@ -86,19 +91,15 @@ function ticketOf(m) {
   };
 }
 
-/** The strip's counts and the day feed, from the newest-first memories that
- * cover Today's window. */
-function summarizeRecent(memories, now) {
-  const { today, yesterday } = dayStarts(now);
-  const out = { today: 0, yesterday: 0, decisions48: 0, feed: { today: [], yesterday: [] } };
-  for (const m of memories) {
-    const at = Date.parse(m.created_at);
-    if (isNaN(at)) continue;
-    if (m.memory_type === "decision" && at >= now - DECISION_WINDOW_MS) out.decisions48++;
-    if (at >= today) { out.today++; out.feed.today.push(ticketOf(m)); }
-    else if (at >= yesterday) { out.yesterday++; out.feed.yesterday.push(ticketOf(m)); }
-  }
-  return out;
+/** The strip's counts and the day feed, from the answers to todayQueries:
+ * each a `{total, memories}` page (newest first). The feed holds at most
+ * FEED_ROWS a day; the counts are exact. */
+function summarizeToday({ today, yesterday, decisions }) {
+  return {
+    today: today.total, yesterday: yesterday.total, decisions48: decisions.total,
+    feed: { today: today.memories.map(ticketOf), yesterday: yesterday.memories.map(ticketOf) },
+    more: { today: today.total - today.memories.length, yesterday: yesterday.total - yesterday.memories.length },
+  };
 }
 
 /** "+12", "−3" or "same" against yesterday. */
@@ -154,9 +155,12 @@ function reminderRefusal(o) {
   return o.reason || "The server did not clear the reminder.";
 }
 
+/** "Wednesday 9 December": the headline's day. */
+const dayHeading = now => new Date(now).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+
 /** The page's one-line headline: the day, what is new, what needs Nano. */
 function headline(now, { captured, capturedCapped = false, waiting, waitingCapped = false }) {
-  const day = new Date(now).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+  const day = dayHeading(now);
   const c = captured + (capturedCapped ? "+" : "");
   const news = captured === 0 && !capturedCapped ? "nothing new yet" : c + (captured === 1 && !capturedCapped ? " new memory" : " new memories");
   const n = waiting + (waitingCapped ? "+" : "");
@@ -184,7 +188,7 @@ function healthOf(status, pendingCompile = 0) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    DECISION_WINDOW_MS, dayStarts, windowStart, pageReachedStart, kindOf, kindLabel, swatchOf, titleOf, writerOf,
-    clock, shortWhen, ticketOf, summarizeRecent, changeText, isOpenAction, waitingItems, REVIEWS_CAP, OVERDUE_CAP, waitingCapped, reminderRefusal, headline, healthOf,
+    DECISION_WINDOW_MS, FEED_ROWS, TITLE_CHARS, dayStarts, todayQueries, kindOf, kindLabel, swatchOf, titleOf, writerOf,
+    clock, shortWhen, ticketOf, summarizeToday, changeText, isOpenAction, waitingItems, REVIEWS_CAP, OVERDUE_CAP, waitingCapped, reminderRefusal, headline, dayHeading, healthOf,
   };
 }
