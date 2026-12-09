@@ -1878,7 +1878,7 @@ mod tests {
     fn keyword_hits_stop_at_the_limit_past_raw_rows() {
         let mut tables = EngineTables::open_temporary().unwrap();
         for i in 0..5 {
-            let mut raw = NewMemory::new(&format!("raw{i}"), "quokka quokka quokka", T1);
+            let mut raw = NewMemory::new(format!("raw{i}"), "quokka quokka quokka", T1);
             raw.category = "dialog".to_string();
             insert(&mut tables, &raw).unwrap();
         }
