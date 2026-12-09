@@ -6,7 +6,9 @@ Usage: check_question_fold.py OLD NEW DECISIONS [--allow-closed REF ...]
 OLD is the hand-written OPEN_QUESTIONS.md before a pack switch (Mill Board
 #1712); NEW is the generated questions export; DECISIONS is the generated
 decisions export of the same project. For every open question in OLD
-(`- [ ] Q<n> (<date>, <blocking>): ...`):
+(`- [ ] Q<n> (<date>, <blocking>): ...`, or a Markdown table row whose first
+cell is a ref with a digit, `| PT5 | question | ... |`, as Wheelhouse wrote
+them; a table row carries no blocking flag or condition):
 
 - NEW lists the same ref;
 - if NEW still lists it open, its blocking flag equals OLD's (the leading y or
@@ -19,7 +21,10 @@ decisions export of the same project. For every open question in OLD
   proof of closure (a decision can cite a question it leaves open).
 
 A ref that OLD or NEW lists more than once is reported: the check matches by
-ref, so a repeat would let one question hide the loss of another.
+ref, so a repeat would let one question hide the loss of another. An OLD
+with no open question at all is reported too: a format the parser misses must
+not pass as "nothing lost". On success it prints the count it checked to
+stderr, so a clean run shows its inventory.
 
 Offline: reads only the three files. Prints each loss and exits 1.
 """
@@ -33,6 +38,7 @@ from pathlib import Path
 
 REF = r"(?P<ref>[A-Za-z][\w-]*)"
 OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>[^)]*)\)")
+OLD_ROW = re.compile(r"^\| (?P<ref>[A-Za-z][\w-]*\d[\w-]*) \|")
 NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])\)")
 NEW_CLOSED = re.compile(rf"^- \[x\] {REF} → (?P<targets>.+)$")
 DECISION_ROW = re.compile(r"^\| (?P<ref>[^|\s][^|]*?) \|")
@@ -59,6 +65,9 @@ def asked(text: str) -> dict[str, Asked]:
     """Open questions of a hand-written file, by ref."""
     found: dict[str, Asked] = {}
     for line in text.splitlines():
+        if row := OLD_ROW.match(line):
+            found[row["ref"]] = Asked("", "")
+            continue
         match = OLD_OPEN.match(line)
         if not match:
             continue
@@ -99,11 +108,14 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
     """Every open question of `old` that `new` drops, changes or closes wrongly."""
     known = decision_refs(decisions)
     exported = listed(new)
-    problems = [f"{ref}: listed more than once in OLD" for ref in repeated(old, OLD_OPEN)]
+    questions = asked(old)
+    if not questions:
+        return ["OLD: no open question found; check its format"]
+    problems = [f"{ref}: listed more than once in OLD" for ref in repeated(old, OLD_OPEN, OLD_ROW)]
     problems += [
         f"{ref}: listed more than once in NEW" for ref in repeated(new, NEW_OPEN, NEW_CLOSED)
     ]
-    for ref, question in asked(old).items():
+    for ref, question in questions.items():
         entry = exported.get(ref)
         if entry is None:
             problems.append(f"{ref}: missing")
@@ -135,6 +147,8 @@ def main(argv: list[str]) -> int:
     problems = losses(old, new, decisions, frozenset(allowed[1::2]))
     for problem in problems:
         print(problem)
+    if not problems:
+        print(f"ok: {len(asked(old))} open questions in OLD, each accounted for", file=sys.stderr)
     return 1 if problems else 0
 
 

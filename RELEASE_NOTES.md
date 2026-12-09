@@ -29,6 +29,7 @@ Dated entries, newest first. One entry per merged pull request.
 ### Fixed
 - The questions export and dashboard link a decision's `answers` entry to a legacy question ref that is not `Q<n>` (Wheelhouse's `PT5`, `Q-MB1`) by exact text in the question's project. Before, such questions could never show as answered.
 - When two questions of one project share such a text ref, a decision naming it answers neither; both stay open. `scripts/check_question_fold.py` reports a ref listed twice in OLD or NEW instead of letting one row hide another.
+- The fold check also reads hand-written Markdown table questions (`| PT5 | … |`, Wheelhouse's format), reports an OLD in which it finds no open question, and prints the count it checked on success.
 
 ### Not in this change
 - CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.

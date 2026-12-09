@@ -1,7 +1,7 @@
 """Tests for check_question_fold.py (Mill Board #1712)."""
 import unittest
 
-from check_question_fold import losses
+from check_question_fold import asked, losses
 
 OLD = """# Open questions
 - [ ] Q6 (2026-11-16, n): Plain question.
@@ -76,7 +76,8 @@ class LossesTest(unittest.TestCase):
         )
 
     def test_answered_old_questions_are_not_required(self) -> None:
-        self.assertEqual(losses("- [x] Q5 → D16. (2026-11-16, n): a\n", "", DECISIONS), [])
+        old = "- [x] Q5 → D16. (2026-11-16, n): a\n- [ ] Q6 (2026-11-16, n): b\n"
+        self.assertEqual(losses(old, "- [ ] Q6 (2026-11-16, n): b\n", DECISIONS), [])
 
     def test_a_repeated_old_ref_is_reported(self) -> None:
         old = "- [ ] PT5 (2026-12-01, y): First gate.\n- [ ] PT5 (2026-12-02, n): Second question.\n"
@@ -86,6 +87,36 @@ class LossesTest(unittest.TestCase):
     def test_a_repeated_new_ref_is_reported(self) -> None:
         new = KEPT + "- [x] Q6 → D34\n"
         self.assertIn("Q6: listed more than once in NEW", losses(OLD, new, DECISIONS))
+
+    def test_an_old_with_no_questions_is_reported(self) -> None:
+        self.assertEqual(
+            losses("# Nothing here\n", KEPT, DECISIONS),
+            ["OLD: no open question found; check its format"],
+        )
+
+    def test_table_questions_are_checked(self) -> None:
+        old = (
+            "| Q | Question | Recommended default |\n"
+            "| --- | --- | --- |\n"
+            "| Q-MB1 | How fresh? | Poll. |\n"
+            "| PT5 | Hide or flag? | Hide. |\n"
+        )
+        kept = "- [ ] Q-MB1 (2026-12-07, n): How fresh?\n- [x] PT5 → D1060\n"
+        decisions = "| D | Date |\n| --- | --- |\n| D1060 | 2026-12-09 |\n"
+        self.assertEqual(asked(old).keys(), {"Q-MB1", "PT5"})
+        self.assertEqual(
+            losses(old, kept, decisions),
+            ["PT5: closed in the export (→ D1060); confirm the decision answers it, then pass --allow-closed"],
+        )
+        self.assertEqual(losses(old, kept, decisions, frozenset({"PT5"})), [])
+        self.assertEqual(losses(old, "- [ ] Q-MB1 (2026-12-07, n): How fresh?\n", decisions), ["PT5: missing"])
+
+    def test_a_repeated_table_ref_is_reported(self) -> None:
+        old = "| PT5 | First |\n| PT5 | Second |\n"
+        self.assertIn(
+            "PT5: listed more than once in OLD",
+            losses(old, "- [ ] PT5 (2026-12-07, n): Second\n", DECISIONS),
+        )
 
 
 if __name__ == "__main__":
