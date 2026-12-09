@@ -17,7 +17,6 @@
 //! edits to claim memories ([`refuse_claim_edit`]), so this module is the
 //! only writer.
 
-use crate::db::entities::Entities;
 use crate::db::memories::{Memories, NewMemory};
 use crate::db::{Result, Store, StoreError};
 use crate::entity::{
