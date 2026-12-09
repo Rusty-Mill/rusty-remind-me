@@ -246,6 +246,9 @@ pub fn compact_hit_json(hit: &crate::models::MemorySearchResult) -> serde_json::
     if m.sensitive {
         value["sensitive"] = true.into();
     }
+    if crate::contested::is_contested(m) {
+        value["contested"] = true.into();
+    }
     value
 }
 

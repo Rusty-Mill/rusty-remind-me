@@ -291,6 +291,8 @@ fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> 
         )));
     };
     crate::dialog::refuse_protected_edit(&target)?;
+    // Before the flag, while `old` is still live: it leaves its partners.
+    crate::contested::release(store, old)?;
     Memories::new(store).set_superseded_by(old, new, Some(now_iso))
 }
 
@@ -549,6 +551,9 @@ fn write_update(
     // An issued global ref and its row's kind survive every update (D207);
     // no update gives a row one (D208 (2)); a numbered row is rechecked
     // as a numbered add is (D209).
+    let dismiss = client_metadata
+        .as_mut()
+        .is_some_and(|m| crate::contested::keep_on_update(m, &stored.metadata));
     crate::decision_ref::keep_on_update(
         stored,
         fields.memory_type.as_deref(),
@@ -670,6 +675,12 @@ fn write_update(
         crate::history::capture_revision(store, &input.memory_id, &tracked, None)?;
         Memories::new(store).apply_edit(&input.memory_id, &edit)
     })?;
+    // A memory made sensitive leaves its partners' labels; a dismiss clears both sides.
+    if input.sensitive == Some(true) {
+        crate::contested::release(store, &input.memory_id)?;
+    } else if dismiss {
+        crate::contested::dismiss(store, &input.memory_id)?;
+    }
     Ok(UpdateOutcome::Updated(Box::new(stored.clone())))
 }
 
@@ -710,6 +721,7 @@ pub fn delete_memory(store: &Store<'_>, memory_id: &str) -> Result<bool> {
         // being searchable, same as an incoming sync tombstone's are, so
         // they go on either path.
         crate::vectors::delete_chunks_for_memory(store, memory_id)?;
+        crate::contested::release(store, memory_id)?;
 
         let tombstone_at = crate::sync::store_syncs(store)?.then(|| Utc::now().to_rfc3339());
         if !Memories::new(store).delete_live(memory_id, tombstone_at.as_deref())? {
