@@ -571,7 +571,7 @@ impl Claims {
 
 /// [`get`] over claims already read with [`Claims::load`].
 pub(crate) fn get_from(store: &Store<'_>, claims: &Claims, name: &str) -> Result<Option<Project>> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, claims, name)?;
     let chain = claims.chain(&subject);
     if chain.is_empty() {
         return Ok(None);
@@ -594,7 +594,7 @@ pub fn history(
     name: &str,
     predicate: Option<Predicate>,
 ) -> Result<Vec<ClaimRecord>> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, &Claims::load(store)?, name)?;
     let chain = claims_for(store, &subject)?;
     if chain.is_empty() {
         return Err(StoreError::NotFound);
@@ -674,6 +674,53 @@ pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String>
         return Err(StoreError::Invalid("project name is empty".into()));
     }
     Ok(resolve_entity(store, trimmed)?.map_or_else(|| trimmed.to_string(), |e| e.name))
+}
+
+/// [`canonical_subject`] for project reads and writes. A stray row named
+/// exactly `name` that holds no claims (card #1733) yields to the project
+/// that lists `name` as an alias. Only the claim subjects are checked, so
+/// the cost is one lookup per project, not a scan of every entity.
+pub(crate) fn canonical_project(store: &Store<'_>, claims: &Claims, name: &str) -> Result<String> {
+    let subject = canonical_subject(store, name)?;
+    if !claims.chain(&subject).is_empty() {
+        return Ok(subject);
+    }
+    let key = normalize_entity_name(name);
+    let mut owners = Vec::new();
+    for owner in claims.0.keys() {
+        if let Some(entity) = get_entity_by_id(store, &entity_id(owner))? {
+            if entity
+                .aliases
+                .iter()
+                .any(|a| normalize_entity_name(a) == key)
+            {
+                owners.push(entity);
+            }
+        }
+    }
+    // Oldest first, as `resolve_entity` breaks a shared alias.
+    owners.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    if let Some(owner) = owners.into_iter().next() {
+        return Ok(owner.name);
+    }
+    Ok(subject)
+}
+
+/// Mill Board must list the project a write will modify, not only the name
+/// the caller typed (an alias may redirect it to another project).
+fn board_lists(
+    store: &Store<'_>,
+    board: &crate::board_projects::BoardList,
+    typed: &str,
+    subject: &str,
+) -> Result<()> {
+    let listed = crate::board_projects::require(store, board, typed)?;
+    if normalize_entity_name(&listed) == normalize_entity_name(subject) {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "{typed} is a Mill Board project but resolves to '{subject}' here; use that name"
+    )))
 }
 
 /// The newest unsuperseded claim per predicate. `chain` is oldest first, so
@@ -825,7 +872,7 @@ pub fn set_if(
 /// any `set` or `revert` changes it. A name with no claims has the version
 /// of an empty chain.
 pub fn version(store: &Store<'_>, name: &str) -> Result<String> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, &Claims::load(store)?, name)?;
     let chain = claims_for(store, &subject)?;
     let mut ids: Vec<&str> = chain.iter().map(|m| m.id.as_str()).collect();
     ids.sort_unstable();
@@ -859,11 +906,11 @@ fn set_in(store: &Store<'_>, input: &SetInput) -> Result<WriteOutcome> {
         )));
     }
 
-    let subject = canonical_subject(store, &input.project)?;
+    let subject = canonical_project(store, &Claims::load(store)?, &input.project)?;
     refuse_secret(&subject, "project name")?;
     // Mill Board says which projects exist (D245, ADR-0043).
     if let Some(board) = crate::board_projects::in_force(store) {
-        crate::board_projects::require(store, &board, &input.project)?;
+        board_lists(store, &board, &input.project, &subject)?;
     }
     if let Some(ClaimValue::Parent(parent)) = input
         .claims
@@ -985,7 +1032,7 @@ pub fn revert_if(
 fn revert_in(store: &Store<'_>, input: &RevertInput) -> Result<WriteOutcome> {
     let confirmed_by = required(&input.confirmed_by, "confirmed_by")?;
     let because = required(&input.because, "because")?;
-    let subject = canonical_subject(store, &input.project)?;
+    let subject = canonical_project(store, &Claims::load(store)?, &input.project)?;
     let chain = claims_for(store, &subject)?;
     let target = chain
         .iter()
@@ -1200,6 +1247,7 @@ fn write_claim(
 mod tests {
     use super::*;
     use crate::db::Database;
+    use crate::entity::upsert_entity_exact;
 
     fn seed(store: &Store<'_>, content: &str) -> String {
         let row = new_fact(content, Vec::new(), Value::Object(Default::default()));
@@ -1242,6 +1290,72 @@ mod tests {
     }
 
     // --- pure parsing ------------------------------------------------------
+
+    #[test]
+    fn an_alias_resolves_past_a_claimless_stray_entity() {
+        // Card #1733: a stray `let_em_loose` row shadowed the alias.
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let input = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &input("let_em_loose", &[])).unwrap();
+        upsert_entity_exact(&store, &input("let-em-loose", &["let_em_loose"])).unwrap();
+        let fact = seed(&store, "Let Em Loose is a thing");
+        create(&store, "let-em-loose", Stage::Idea, &fact);
+
+        let project = get(&store, "let_em_loose").unwrap().unwrap();
+        assert_eq!(project.entity.name, "let-em-loose");
+        assert!(get(&store, "other").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shared_alias_goes_to_the_oldest_owner_not_the_first_name() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let ent = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &ent("shared", &[])).unwrap();
+        upsert_entity_exact(&store, &ent("zeta", &["shared"])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        upsert_entity_exact(&store, &ent("alpha", &["shared"])).unwrap();
+        let fact = seed(&store, "two projects");
+        create(&store, "zeta", Stage::Idea, &fact);
+        create(&store, "alpha", Stage::Idea, &fact);
+        assert_eq!(get(&store, "shared").unwrap().unwrap().entity.name, "zeta");
+    }
+
+    #[test]
+    fn a_board_name_cannot_authorise_a_write_to_its_alias_owner() {
+        use crate::board_projects::{BoardList, BoardProject, BoardStatus};
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let ent = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &ent("beta", &[])).unwrap();
+        upsert_entity_exact(&store, &ent("alpha", &["beta"])).unwrap();
+        let fact = seed(&store, "alpha exists");
+        create(&store, "alpha", Stage::Idea, &fact);
+        let board = BoardList {
+            fetched_at: Utc::now(),
+            url: "http://board".into(),
+            projects: vec![BoardProject {
+                name: "beta".into(),
+                status: BoardStatus::Active,
+                repos: vec![],
+            }],
+        };
+        let subject = canonical_project(&store, &Claims::load(&store).unwrap(), "beta").unwrap();
+        assert!(board_lists(&store, &board, "beta", &subject).is_err());
+    }
 
     #[test]
     fn closed_enums_round_trip_and_reject_unknowns() {

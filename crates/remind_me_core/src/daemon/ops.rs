@@ -237,6 +237,9 @@ pub enum Op {
     },
     ImportSessions {
         dir: PathBuf,
+        /// `None` reads Claude Code and Codex logs, each as it says it is.
+        #[serde(default)]
+        format: Option<crate::session_import::SessionFormat>,
     },
     /// A claude.ai data export: its `conversations.json` or the unzipped
     /// folder holding it (card #1652).
@@ -584,8 +587,8 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             reason.as_deref(),
         )
         .map_err(|e| e.to_string()),
-        Op::ImportSessions { dir } => {
-            session_ops::import_sessions(store, dir).map_err(|e| e.to_string())
+        Op::ImportSessions { dir, format } => {
+            session_ops::import_sessions(store, dir, *format).map_err(|e| e.to_string())
         }
         Op::ImportClaudeExport { path } => claude_export::import(store, path)
             .map_err(|e| e.to_string())
