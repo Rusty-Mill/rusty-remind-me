@@ -17,6 +17,7 @@
 //! edits to claim memories ([`refuse_claim_edit`]), so this module is the
 //! only writer.
 
+use crate::db::entities::Entities;
 use crate::db::memories::{Memories, NewMemory};
 use crate::db::{Result, Store, StoreError};
 use crate::entity::{
@@ -667,13 +668,30 @@ fn claims_for(store: &Store<'_>, subject: &str) -> Result<Vec<Memory>> {
 }
 
 /// The entity's canonical name when `name` resolves (by name or alias), else
-/// `name` itself.
+/// `name` itself. A stray row named exactly `name` that holds no claims
+/// (card #1733) yields to an entity that lists `name` as an alias and does.
 pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(StoreError::Invalid("project name is empty".into()));
     }
-    Ok(resolve_entity(store, trimmed)?.map_or_else(|| trimmed.to_string(), |e| e.name))
+    let Some(found) = resolve_entity(store, trimmed)? else {
+        return Ok(trimmed.to_string());
+    };
+    if has_claims(store, &found.name)? {
+        return Ok(found.name);
+    }
+    let key = normalize_entity_name(trimmed);
+    for owner in Entities::new(store).all_oldest_first()? {
+        let aliased = owner
+            .aliases
+            .iter()
+            .any(|a| normalize_entity_name(a) == key);
+        if aliased && has_claims(store, &owner.name)? {
+            return Ok(owner.name);
+        }
+    }
+    Ok(found.name)
 }
 
 /// The newest unsuperseded claim per predicate. `chain` is oldest first, so
@@ -1200,6 +1218,7 @@ fn write_claim(
 mod tests {
     use super::*;
     use crate::db::Database;
+    use crate::entity::upsert_entity_exact;
 
     fn seed(store: &Store<'_>, content: &str) -> String {
         let row = new_fact(content, Vec::new(), Value::Object(Default::default()));
@@ -1242,6 +1261,26 @@ mod tests {
     }
 
     // --- pure parsing ------------------------------------------------------
+
+    #[test]
+    fn an_alias_resolves_past_a_claimless_stray_entity() {
+        // Card #1733: a stray `let_em_loose` row shadowed the alias.
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let input = |name: &str, aliases: &[&str]| EntityInput {
+            name: name.into(),
+            kind: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        upsert_entity_exact(&store, &input("let_em_loose", &[])).unwrap();
+        upsert_entity_exact(&store, &input("let-em-loose", &["let_em_loose"])).unwrap();
+        let fact = seed(&store, "Let Em Loose is a thing");
+        create(&store, "let-em-loose", Stage::Idea, &fact);
+
+        let project = get(&store, "let_em_loose").unwrap().unwrap();
+        assert_eq!(project.entity.name, "let-em-loose");
+        assert!(get(&store, "other").unwrap().is_none());
+    }
 
     #[test]
     fn closed_enums_round_trip_and_reject_unknowns() {
