@@ -168,16 +168,17 @@ fn codex_turn(item: &Value) -> Option<(&'static str, Vec<Value>)> {
                 "assistant" => "assistant",
                 _ => return None,
             };
+            // Injected context is judged block by block, so where it sits
+            // among the user's own blocks decides nothing.
             let text = item["content"]
                 .as_array()?
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b["text"].as_str().map(str::trim))
+                .filter(|t| !(role == "user" && INJECTED.iter().any(|p| t.starts_with(p))))
+                .filter(|t| !t.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let text = text.trim();
-            let injected = role == "user" && INJECTED.iter().any(|p| text.starts_with(p));
-            (!text.is_empty() && !injected)
-                .then(|| (role, vec![json!({"type": "text", "text": text})]))
+            (!text.is_empty()).then(|| (role, vec![json!({"type": "text", "text": text})]))
         }
         "function_call" | "custom_tool_call" | "local_shell_call" => {
             Some(("assistant", vec![codex_call(item)]))
@@ -253,6 +254,28 @@ mod tests {
         assert_eq!(call["type"], "tool_use");
         assert_eq!(call["input"]["command"], "bash -lc cargo build");
         assert_eq!(lines[2]["message"]["content"][0]["text"], "Fixed.");
+    }
+
+    #[test]
+    fn injected_context_is_dropped_whichever_block_it_is() {
+        for blocks in [
+            [
+                "<environment_context>cwd</environment_context>",
+                "fix the build",
+            ],
+            [
+                "fix the build",
+                "<environment_context>cwd</environment_context>",
+            ],
+        ] {
+            let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": blocks[0]}, {"type": "input_text", "text": blocks[1]}]}});
+            let jsonl = codex_to_transcript(&item.to_string());
+            assert!(
+                jsonl.contains("fix the build") && !jsonl.contains("environment_context"),
+                "{jsonl}"
+            );
+        }
     }
 
     #[test]
