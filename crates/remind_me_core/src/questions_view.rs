@@ -360,6 +360,37 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_ref_that_is_not_numbered_matches_its_exact_text_in_its_project() {
+        let q = |id: &str, project: &str, r: &str| {
+            memory(
+                id,
+                "question",
+                project,
+                json!({ "question_ref": r, "blocking": "n" }),
+            )
+        };
+        let questions = [
+            q("pt5", "Wheelhouse", "PT5"),
+            q("mb1", "Wheelhouse", "Q-MB1"),
+            q("pt50", "Wheelhouse", "PT50"),
+            q("blank", "Wheelhouse", " "),
+        ];
+        let mut d = decision("d", "D1060", &["PT5", "Q-MB1", " "]);
+        d.project = Some("Wheelhouse".into());
+        let other = decision("o", "D9", &["PT5"]);
+        let named = decision("n", "D10", &["Wheelhouse PT5"]);
+        let hits = |dec: &Memory| -> Vec<String> {
+            answered_by(dec, &questions)
+                .iter()
+                .filter_map(|l| l.reference.clone())
+                .collect()
+        };
+        assert_eq!(hits(&d), ["PT5", "Q-MB1"]);
+        assert!(hits(&other).is_empty());
+        assert_eq!(hits(&named), ["PT5"]);
+    }
+
+    #[test]
     fn no_questions_is_an_empty_view_with_every_count() {
         let view = view_of(&[], &[], &ViewQuery::default());
         assert!(view.questions.is_empty());

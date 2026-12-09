@@ -151,13 +151,18 @@ fn state(question: &Memory, answering: &[&Memory]) -> State {
     }
 }
 
-/// Whether `decision`'s `answers` names `question`.
+/// Whether `decision`'s `answers` names `question`. A numbered ref
+/// (`Q49`, `Q1004`) matches by number; a legacy ref that is not `Q<n>`
+/// (Wheelhouse's `PT5`, `Q-MB1`) matches the same text exactly, in the
+/// question's own project.
 pub(crate) fn answers(decision: &Memory, question: &Memory) -> bool {
-    let Some(held) =
-        metadata_str(question, Log::Question.key()).and_then(|r| Log::Question.parse(r))
+    let Some(stored) = metadata_str(question, Log::Question.key())
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
     else {
         return false;
     };
+    let held = Log::Question.parse(stored);
     let entries = decision
         .metadata
         .get("answers")
@@ -166,14 +171,17 @@ pub(crate) fn answers(decision: &Memory, question: &Memory) -> bool {
         .flatten()
         .filter_map(serde_json::Value::as_str);
     let own = decision.project.as_deref().unwrap_or_default();
-    let global = held.0 >= Log::Question.start();
+    let global = held
+        .as_ref()
+        .is_some_and(|(n, _)| *n >= Log::Question.start());
     entries.into_iter().any(|entry| {
         let (named, reference) = crate::decision_ref::answer_ref(entry);
         let named = named.unwrap_or(own);
-        if Log::Question.parse(reference) != Some(held.clone()) {
-            return false;
-        }
-        global || in_project(question, named)
+        let same = match &held {
+            Some(h) => Log::Question.parse(reference).as_ref() == Some(h),
+            None => reference.trim() == stored,
+        };
+        same && (global || in_project(question, named))
     })
 }
 

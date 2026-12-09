@@ -17,6 +17,9 @@ Dated entries, newest first. One entry per merged pull request.
 - DOMAIN.md and the expert's hard lines say dialogs are never deleted, by anyone (D80 removed the owner delete D13 allowed; Q62, D1048). ADR-0041 states that the decisions import has no caller restriction and the store match is its safeguard (Q60, D1047).
 - README no longer says no `rusty_*` crates are dependencies (Q6); the DBS audit's seam 6 row names Attest, not Ledger's store, as the third R3 candidate (Q16).
 
+### Fixed
+- The questions export and dashboard link a decision's `answers` entry to a legacy question ref that is not `Q<n>` (Wheelhouse's `PT5`, `Q-MB1`) by exact text in the question's project. Before, such questions could never show as answered.
+
 ### Not in this change
 - CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.
 
