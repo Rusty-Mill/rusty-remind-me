@@ -21,11 +21,31 @@ pub enum Group {
     Feedback,
     Promotions,
     Associations,
+    /// `memory_revisions`: edit history, with the id each revision keeps.
+    History,
+}
+
+/// The type a stored column holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ty {
+    Text,
+    OptText,
+    Int,
+    Real,
+    /// 0 or 1.
+    Flag,
+    /// NULL, 0 or 1.
+    OptFlag,
 }
 
 impl Group {
     /// Every group, in the order a copy moves them.
-    pub const ALL: [Group; 3] = [Group::Feedback, Group::Promotions, Group::Associations];
+    pub const ALL: [Group; 4] = [
+        Group::Feedback,
+        Group::Promotions,
+        Group::Associations,
+        Group::History,
+    ];
 
     /// The stored columns of a row, in table order.
     #[must_use]
@@ -42,6 +62,32 @@ impl Group {
             ],
             Group::Promotions => &["promoted_id", "source_id", "rung", "promoted_at"],
             Group::Associations => &["memory_id_a", "memory_id_b", "weight", "updated_at"],
+            Group::History => &[
+                "id",
+                "memory_id",
+                "content",
+                "category",
+                "tags",
+                "metadata",
+                "sensitive",
+                "edited_at",
+                "revision_reason",
+                "project",
+                "project_known",
+            ],
+        }
+    }
+
+    /// The type of `column`.
+    #[must_use]
+    pub fn ty(self, column: &str) -> Ty {
+        match (self, column) {
+            (Group::Feedback, "magnitude") => Ty::Real,
+            (Group::Associations, "weight") | (Group::History, "id") => Ty::Int,
+            (Group::History, "sensitive") => Ty::OptFlag,
+            (Group::History, "project_known") => Ty::Flag,
+            (Group::History, "revision_reason" | "project") => Ty::OptText,
+            _ => Ty::Text,
         }
     }
 
@@ -52,8 +98,21 @@ impl Group {
             Group::Feedback => &["id"],
             Group::Promotions => &["promoted_id", "source_id"],
             Group::Associations => &["memory_id_a", "memory_id_b"],
+            Group::History => &["id"],
         }
     }
+}
+
+/// The order rows export in: by key, integer keys numerically.
+pub(crate) fn key_of(group: Group, row: &Row) -> Vec<(i64, String)> {
+    group
+        .key()
+        .iter()
+        .map(|c| match &row[*c] {
+            Value::Number(n) => (n.as_i64().unwrap_or(0), String::new()),
+            other => (0, other.as_str().unwrap_or_default().to_string()),
+        })
+        .collect()
 }
 
 /// What a backend must offer for [`Group`]s (ADR-0035). [`conformance`]
@@ -90,18 +149,27 @@ pub(crate) fn validate(group: Group, row: &Row) -> Result<()> {
         )));
     }
     for column in columns {
-        let ok = match (group, *column) {
+        let v = &row[*column];
+        let flag = |v: &Value| matches!(v.as_i64(), Some(0 | 1));
+        let ok = match group.ty(column) {
+            Ty::Text => v.is_string(),
+            Ty::OptText => v.is_string() || v.is_null(),
             // A real, as stored: an integer would come back as a float.
-            (Group::Feedback, "magnitude") => row[*column].is_f64(),
-            (Group::Associations, "weight") => row[*column].is_i64(),
-            _ => row[*column].is_string(),
+            Ty::Real => v.is_f64(),
+            Ty::Int => v.is_i64(),
+            Ty::Flag => flag(v),
+            Ty::OptFlag => v.is_null() || flag(v),
         };
         if !ok {
             return Err(StoreError::Invalid(format!(
-                "{group:?} column {column} has the wrong type: {}",
-                row[*column]
+                "{group:?} column {column} has the wrong type: {v}"
             )));
         }
+    }
+    if group == Group::History && row["project_known"] == 0 && !row["project"].is_null() {
+        return Err(StoreError::Invalid(
+            "a revision with an unknown project cannot name one".into(),
+        ));
     }
     if group == Group::Feedback && !matches!(text(row, "signal")?, "helpful" | "unhelpful") {
         return Err(StoreError::Invalid(format!(
@@ -200,6 +268,26 @@ pub mod conformance {
                     "updated_at": "2026-12-02T00:00:00+00:00"}),
                 ),
             ],
+            Group::History => vec![
+                object(
+                    json!({"id": 9, "memory_id": "m1", "content": "second", "category": "note",
+                    "tags": "[\"a\"]", "metadata": "{}", "sensitive": 1,
+                    "edited_at": "2026-12-02T00:00:00+00:00", "revision_reason": "fix",
+                    "project": "mill", "project_known": 1}),
+                ),
+                object(
+                    json!({"id": 3, "memory_id": "m1", "content": "first", "category": "note",
+                    "tags": "[]", "metadata": "{}", "sensitive": null,
+                    "edited_at": "2026-12-01T00:00:00+00:00", "revision_reason": null,
+                    "project": null, "project_known": 0}),
+                ),
+                object(
+                    json!({"id": 12, "memory_id": "m2", "content": "cleared", "category": "fact",
+                    "tags": "[]", "metadata": "{}", "sensitive": 0,
+                    "edited_at": "2026-12-03T00:00:00+00:00", "revision_reason": null,
+                    "project": null, "project_known": 1}),
+                ),
+            ],
         }
     }
 
@@ -222,10 +310,7 @@ pub mod conformance {
             for row in &want {
                 store.import_row(group, row).unwrap();
             }
-            let key = |r: &Row| -> Vec<String> {
-                group.key().iter().map(|c| r[*c].to_string()).collect()
-            };
-            want.sort_by_key(|r| key(r));
+            want.sort_by_key(|r| super::key_of(group, r));
             assert_eq!(exported(store, group), want, "{group:?}");
         }
     }
@@ -256,6 +341,40 @@ pub mod conformance {
 
             assert_eq!(exported(store, group), vec![good], "{group:?} unchanged");
         }
+    }
+
+    /// The next revision a backend writes gets an id past every imported one,
+    /// and the imported rows keep theirs.
+    pub fn history_ids_continue_after_an_import<
+        S: TransferStore + crate::db::history::HistoryStore,
+    >(
+        store: &mut S,
+    ) {
+        for row in rows(Group::History) {
+            store.import_row(Group::History, &row).unwrap();
+        }
+        let tracked = crate::db::history::Tracked {
+            content: "after".into(),
+            category: "note".into(),
+            tags: "[]".into(),
+            metadata: "{}".into(),
+            sensitive: Some(false),
+            project: Some(None),
+        };
+        crate::db::history::HistoryStore::insert(
+            store,
+            "m9",
+            &tracked,
+            "2026-12-09T00:00:00+00:00",
+            None,
+        )
+        .unwrap();
+        let ids: Vec<i64> = exported(store, Group::History)
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids[..3], [3, 9, 12]);
+        assert!(ids[3] > 12, "{ids:?}");
     }
 
     /// A magnitude is a stored real: an integer would export as a float, so
@@ -292,6 +411,10 @@ macro_rules! transfer_conformance {
         #[test]
         fn a_bad_row_is_refused_and_changes_nothing() {
             conformance::a_bad_row_is_refused_and_changes_nothing(&mut $make);
+        }
+        #[test]
+        fn history_ids_continue_after_an_import() {
+            conformance::history_ids_continue_after_an_import(&mut $make);
         }
         #[test]
         fn feedback_refuses_an_integer_magnitude() {
