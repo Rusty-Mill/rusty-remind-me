@@ -572,7 +572,7 @@ impl Claims {
 
 /// [`get`] over claims already read with [`Claims::load`].
 pub(crate) fn get_from(store: &Store<'_>, claims: &Claims, name: &str) -> Result<Option<Project>> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, claims, name)?;
     let chain = claims.chain(&subject);
     if chain.is_empty() {
         return Ok(None);
@@ -595,7 +595,7 @@ pub fn history(
     name: &str,
     predicate: Option<Predicate>,
 ) -> Result<Vec<ClaimRecord>> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, &Claims::load(store)?, name)?;
     let chain = claims_for(store, &subject)?;
     if chain.is_empty() {
         return Err(StoreError::NotFound);
@@ -668,30 +668,38 @@ fn claims_for(store: &Store<'_>, subject: &str) -> Result<Vec<Memory>> {
 }
 
 /// The entity's canonical name when `name` resolves (by name or alias), else
-/// `name` itself. A stray row named exactly `name` that holds no claims
-/// (card #1733) yields to an entity that lists `name` as an alias and does.
+/// `name` itself.
 pub(crate) fn canonical_subject(store: &Store<'_>, name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(StoreError::Invalid("project name is empty".into()));
     }
-    let Some(found) = resolve_entity(store, trimmed)? else {
-        return Ok(trimmed.to_string());
-    };
-    if has_claims(store, &found.name)? {
-        return Ok(found.name);
+    Ok(resolve_entity(store, trimmed)?.map_or_else(|| trimmed.to_string(), |e| e.name))
+}
+
+/// [`canonical_subject`] for project reads and writes. A stray row named
+/// exactly `name` that holds no claims (card #1733) yields to the project
+/// that lists `name` as an alias. Only the claim subjects are checked, so
+/// the cost is one lookup per project, not a scan of every entity.
+fn canonical_project(store: &Store<'_>, claims: &Claims, name: &str) -> Result<String> {
+    let subject = canonical_subject(store, name)?;
+    if !claims.chain(&subject).is_empty() {
+        return Ok(subject);
     }
-    let key = normalize_entity_name(trimmed);
-    for owner in Entities::new(store).all_oldest_first()? {
-        let aliased = owner
+    let key = normalize_entity_name(name);
+    for owner in claims.0.keys() {
+        let Some(entity) = get_entity_by_id(store, &entity_id(owner))? else {
+            continue;
+        };
+        if entity
             .aliases
             .iter()
-            .any(|a| normalize_entity_name(a) == key);
-        if aliased && has_claims(store, &owner.name)? {
-            return Ok(owner.name);
+            .any(|a| normalize_entity_name(a) == key)
+        {
+            return Ok(entity.name);
         }
     }
-    Ok(found.name)
+    Ok(subject)
 }
 
 /// The newest unsuperseded claim per predicate. `chain` is oldest first, so
@@ -843,7 +851,7 @@ pub fn set_if(
 /// any `set` or `revert` changes it. A name with no claims has the version
 /// of an empty chain.
 pub fn version(store: &Store<'_>, name: &str) -> Result<String> {
-    let subject = canonical_subject(store, name)?;
+    let subject = canonical_project(store, &Claims::load(store)?, name)?;
     let chain = claims_for(store, &subject)?;
     let mut ids: Vec<&str> = chain.iter().map(|m| m.id.as_str()).collect();
     ids.sort_unstable();
@@ -877,7 +885,7 @@ fn set_in(store: &Store<'_>, input: &SetInput) -> Result<WriteOutcome> {
         )));
     }
 
-    let subject = canonical_subject(store, &input.project)?;
+    let subject = canonical_project(store, &Claims::load(store)?, &input.project)?;
     refuse_secret(&subject, "project name")?;
     // Mill Board says which projects exist (D245, ADR-0043).
     if let Some(board) = crate::board_projects::in_force(store) {
@@ -1003,7 +1011,7 @@ pub fn revert_if(
 fn revert_in(store: &Store<'_>, input: &RevertInput) -> Result<WriteOutcome> {
     let confirmed_by = required(&input.confirmed_by, "confirmed_by")?;
     let because = required(&input.because, "because")?;
-    let subject = canonical_subject(store, &input.project)?;
+    let subject = canonical_project(store, &Claims::load(store)?, &input.project)?;
     let chain = claims_for(store, &subject)?;
     let target = chain
         .iter()
