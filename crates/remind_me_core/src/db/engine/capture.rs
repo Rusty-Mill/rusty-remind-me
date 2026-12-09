@@ -624,7 +624,11 @@ mod tests {
         t.begin_page().unwrap();
         FeedbackStore::log_event(&mut t, "f1", "m1", "Q", &event, NOW).unwrap();
         let mut stored = Vec::new();
-        TransferStore::export_rows(&t, Group::Feedback, &mut |r| Ok(stored.push(r))).unwrap();
+        TransferStore::export_rows(&t, Group::Feedback, &mut |r| {
+            stored.push(r);
+            Ok(())
+        })
+        .unwrap();
         FeedbackStore::delete_for(&mut t, "m1").unwrap();
         t.import_row(Group::Feedback, &stored[0]).unwrap();
         t.finish_page().unwrap();
