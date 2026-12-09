@@ -16,7 +16,7 @@ const TODAY_ACTION_PAGES = 5;
 
 // `loaded` is false until the first answer lands: until then every number
 // reads as loading, never as 0 or "nothing" (#1731).
-S.today = { loading: false, loaded: false, error: null, now: Date.now(), pages: null, actions: 0, actionsCapped: false, reviews: [], decisions: null, overdue: [], status: null, busy: "", doneError: null };
+S.today = { loading: false, loaded: false, remindersOpen: false, error: null, now: Date.now(), pages: null, actions: 0, actionsCapped: false, reviews: [], decisions: null, overdue: [], status: null, busy: "", doneError: null };
 
 /** Read up to `maxPages` pages of GET /api/memories with `params`, stopping
  * once `enough(page)` says the rest cannot matter. `capped` when it stopped
@@ -154,6 +154,16 @@ function healthLine() {
     hl.parts.map(p => " · " + p));
 }
 
+/** The "All reminders" fold: its open state lives in S (a render rebuilds the
+ * tree), and its list is read when the user opens it. A fold rebuilt already
+ * open fires toggle too; that is no change, so it reads nothing. */
+function toggleReminders(e) {
+  const t = S.today, open = e.target.open;
+  if (open === t.remindersOpen) return;
+  t.remindersOpen = open;
+  if (open) loadReminders();
+}
+
 const EMPTY_PAGES = { today: { total: 0, memories: [] }, yesterday: { total: 0, memories: [] }, decisions: { total: 0 } };
 
 function todayView() {
@@ -170,5 +180,5 @@ function todayView() {
       h("div", null, waitingPanel(waiting), healthLine())),
     // The reminder windows lived on this screen before #1687; kept, folded.
     // Its list is read when it opens (#1728), not at boot.
-    h("details", { class: "fold", ontoggle: e => { if (e.target.open) loadReminders(); } }, h("summary", null, "All reminders"), remindersView()));
+    h("details", { class: "fold", open: t.remindersOpen, ontoggle: toggleReminders }, h("summary", null, "All reminders"), remindersView()));
 }
