@@ -25,7 +25,7 @@ from the same knowledge base [stated] (D1). One remote MCP server holds one stor
 - No store change before the storage port and the R3 benchmark pick the store [stated] (D2).
 - Ask before schema or data migrations, public API changes, deletions, dependency or toolchain bumps [stated] (D3).
 - MCP tool names are public API: ask before renaming or removing a tool [stated] (D17).
-- Dialogs are never consolidated, merged, rewritten or pruned automatically; Nano's own delete deletes [stated] (D13).
+- Dialogs are never consolidated, merged, rewritten, pruned or deleted, by anyone [stated] (D13, D80).
 - Luhn-passing card-shaped numbers stay redacted; no exemption from surrounding words [stated] (D15).
 - Wiki compiles with the local model run only when started from the dashboard, never in the background [stated] (D16).
 
