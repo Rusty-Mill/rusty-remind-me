@@ -212,6 +212,22 @@ impl From<TimeWindow> for RawTimeWindow {
     }
 }
 
+/// One instant from a bound as a caller types it: RFC 3339, an age, or a date
+/// phrase (a span reads as its start). For single-point arguments such as
+/// `as_of`; errors name `name`.
+pub fn resolve_instant(
+    name: &str,
+    value: &str,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, String> {
+    let bound = parse_bound(value, now, date_phrase::configured_zone)
+        .map_err(|e| format!("`{name}`: {e}"))?;
+    Ok(match bound {
+        Bound::At(at) => at,
+        Bound::Span(span) => span.start,
+    })
+}
+
 /// Parse an RFC 3339 timestamp to UTC.
 pub fn parse_rfc3339(ts: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(ts)

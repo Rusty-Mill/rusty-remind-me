@@ -550,6 +550,8 @@ impl MemoryStore for SqliteTables {
             if let Some(stamp) = updated_at {
                 row.updated_at = stamp.to_string();
             }
+            let at = updated_at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+            row.metadata = crate::db::memories::with_superseded_at(&row.metadata, &at);
             Ok(())
         })
     }

@@ -27,6 +27,7 @@ mod saved_searches;
 mod sessions;
 mod stats;
 mod testing;
+mod transfer;
 mod vectors;
 mod wiki;
 

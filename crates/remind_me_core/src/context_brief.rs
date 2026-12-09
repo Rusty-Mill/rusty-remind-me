@@ -337,6 +337,7 @@ pub fn build(store: &Store<'_>, request: &ContextRequest<'_>) -> Result<Outcome>
         rest.retain(|m| !listed.contains(m.id.as_str()));
         drafts.push(reviews);
     }
+    drafts.extend(contested_draft(&in_scope, &memories));
     drafts.extend(project_drafts(&rest, since, request.branch));
     if request.mode == Mode::Session {
         if let Some(prompt) = prompt {
@@ -790,6 +791,44 @@ fn pinned_draft(store: &Store<'_>, now: DateTime<Utc>) -> Draft {
     }
 }
 
+/// Unresolved contradictions among `in_scope`: at most
+/// [`crate::contested::BRIEF_CAP`] rows, newest first, each naming a partner
+/// that is itself in `visible` (the brief's own filter: not sensitive,
+/// quarantined, superseded or muted). `None` when nothing is contested. The
+/// rows stay in their other sections too; this is the label.
+fn contested_draft(in_scope: &[&Memory], visible: &[Memory]) -> Option<Draft> {
+    let live: HashSet<&str> = visible.iter().map(|m| m.id.as_str()).collect();
+    let mut found: Vec<(&Memory, String)> = in_scope
+        .iter()
+        .copied()
+        .filter_map(|m| {
+            let partner = crate::contested::partners(m)
+                .into_iter()
+                .find(|p| live.contains(p.as_str()))?;
+            Some((m, partner))
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by(|a, b| newest_first(&a.0, &b.0));
+    let capped = found.len().saturating_sub(crate::contested::BRIEF_CAP);
+    let items = found
+        .into_iter()
+        .take(crate::contested::BRIEF_CAP)
+        .map(|(m, partner)| Item {
+            text: format!("{} (contested with {partner})", first_line(&m.content)),
+            ..item(m)
+        })
+        .collect();
+    Some(Draft {
+        name: "contested",
+        weight: 15,
+        capped,
+        items,
+    })
+}
+
 /// Decisions in scope due for a follow-up review (`crate::review`), oldest
 /// due date first. Listed here, they are left out of the project sections.
 /// The decisions due for review among `memories`, keeping only the `shown`
@@ -1138,6 +1177,7 @@ fn heading(name: &str) -> &'static str {
         "reminders" => "Reminders due within 7 days",
         "reviews" => "Decisions to review: did they hold up?",
         "pinned" => "Pinned questions to refresh",
+        "contested" => "Contested: conflicting memories, unresolved",
         "state" => "Current state",
         "open" => "Open: blockers, decisions, action items",
         "activity" => "Recent activity",

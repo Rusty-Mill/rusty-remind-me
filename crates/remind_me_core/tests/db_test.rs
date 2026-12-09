@@ -53,6 +53,8 @@ fn test_database_creation_and_add_memory() {
         include_raw: false,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     };
 
     let search_results = queries::search_memories(&store, &search_input).expect("Search failed");

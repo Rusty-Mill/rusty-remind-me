@@ -963,6 +963,11 @@ impl McpServer {
                                 Ok(mut with_refs) => {
                                     with_refs["version"] =
                                         json!(remind_me_core::version::of_memory(&mem));
+                                    if let Ok(Some(current)) =
+                                        remind_me_core::temporal::current_id(&store, &mem)
+                                    {
+                                        with_refs["current_id"] = json!(current);
+                                    }
                                     json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&with_refs).unwrap() }] })
                                 }
                                 Err(e) => {
@@ -3126,6 +3131,8 @@ fn handler_table(req_id: Value) -> Value {
                             "since": { "type": "string", "description": "Only memories at or after this time (inclusive): RFC 3339, an age back from now like 30m, 12h, 2d, 1w, or a date phrase like yesterday, last week, past 3 days, since monday, in march, Q3, 2026-10 or 2026-01 to 2026-03. A phrase naming a whole period (yesterday, last week, Q3) also ends the window at that period's end unless until is given. Phrases use the server's REMIND_ME_TZ calendar (UTC if unset)." },
                             "until": { "type": "string", "description": "Only memories before this time (exclusive): RFC 3339, an age back from now like 30m, 12h, 2d, 1w, or a date phrase naming a period, which ends the window at that period's end (today, last month, Q3). Must be after since." },
                             "time_field": { "type": "string", "enum": ["created", "updated", "occurred"], "default": "created", "description": "Which timestamp since/until apply to. occurred: metadata.occurred_at, else created; a {from, to} span counts when it overlaps the window." },
+                            "as_of": { "type": "string", "description": "Record time: what the store held at this instant (RFC 3339, an age, or a date phrase). Returns memories created by then and not yet superseded, including ones superseded since, each pointing to its current replacement. Scans by query-term overlap instead of ranking. Not the since/until window, and not the as_of of remind_me_saved_searches." },
+                            "valid_at": { "type": "string", "description": "World time: memories whose valid_from/valid_until or occurred_at covers this instant, superseded ones included and pointing to their replacement (current_id). Memories with neither fall back to record time and are marked approximate. Combines with as_of." },
                             "strategy": { "type": "string", "enum": ["auto", "balanced", "keyword_favored", "semantic_favored"], "default": "auto", "description": "RRF weight profile. Leave at auto (routes by query shape: quoted phrases, prefix* wildcards and very short queries favour keyword relevance; long or question-shaped queries favour semantic similarity) unless deliberately A/B testing a pinned preset." }
                         },
                         "required": ["query"]

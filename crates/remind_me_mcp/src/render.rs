@@ -510,10 +510,45 @@ pub fn search_response(res: &MemorySearchResponse, detail: SearchDetail) -> Stri
         Some(note) => format!("{body}\n\n{note}"),
         None => body,
     };
+    let body = match temporal_note(res) {
+        Some(note) => format!("{note}\n\n{body}"),
+        None => body,
+    };
     match res.inferred_window.as_ref() {
         Some(w) => format!("{}\n\n{body}", window_note(w)),
         None => body,
     }
+}
+
+/// What a temporal search (card #1724) answered, and which hits are no
+/// longer current, first so the reader does not take the past for the
+/// present.
+fn temporal_note(res: &MemorySearchResponse) -> Option<String> {
+    let report = res.temporal.as_ref()?;
+    let mut when = Vec::new();
+    if let Some(t) = &report.as_of {
+        when.push(format!("recorded as of {t}"));
+    }
+    if let Some(t) = &report.valid_at {
+        when.push(format!("valid at {t}"));
+    }
+    let mut lines = vec![format!(
+        "_Across time: {}. Text shown is current; edits since are not rewound._",
+        when.join(", ")
+    )];
+    for n in &report.notes {
+        let mut bits = Vec::new();
+        if let Some(c) = &n.current_id {
+            bits.push(format!("superseded, now `{c}`"));
+        }
+        if n.approximate {
+            bits.push("time approximate".to_string());
+        }
+        if !bits.is_empty() {
+            lines.push(format!("- `{}`: {}", n.id, bits.join("; ")));
+        }
+    }
+    Some(lines.join("\n"))
 }
 
 /// Which hits a mute covers, after them (card #1485): shown because the
@@ -829,6 +864,7 @@ mod bootstrap_rendering {
             timing: Default::default(),
             bootstrap,
             inferred_window: None,
+            temporal: None,
             warnings: Vec::new(),
             warnings_omitted: 0,
             muted: Default::default(),
@@ -955,6 +991,7 @@ mod deadline_rendering {
             timing,
             bootstrap: None,
             inferred_window: None,
+            temporal: None,
             warnings: Vec::new(),
             warnings_omitted: 0,
             muted: Default::default(),
@@ -1104,6 +1141,7 @@ mod tier_rendering {
             timing: Default::default(),
             bootstrap: None,
             inferred_window: None,
+            temporal: None,
             warnings: Vec::new(),
             warnings_omitted: 0,
             muted: Default::default(),

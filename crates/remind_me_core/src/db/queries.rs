@@ -291,6 +291,8 @@ fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> 
         )));
     };
     crate::dialog::refuse_protected_edit(&target)?;
+    // Before the flag, while `old` is still live: it leaves its partners.
+    crate::contested::release(store, old)?;
     Memories::new(store).set_superseded_by(old, new, Some(now_iso))
 }
 
@@ -549,6 +551,9 @@ fn write_update(
     // An issued global ref and its row's kind survive every update (D207);
     // no update gives a row one (D208 (2)); a numbered row is rechecked
     // as a numbered add is (D209).
+    let dismiss = client_metadata
+        .as_mut()
+        .is_some_and(|m| crate::contested::keep_on_update(m, &stored.metadata));
     crate::decision_ref::keep_on_update(
         stored,
         fields.memory_type.as_deref(),
@@ -670,6 +675,16 @@ fn write_update(
         crate::history::capture_revision(store, &input.memory_id, &tracked, None)?;
         Memories::new(store).apply_edit(&input.memory_id, &edit)
     })?;
+    // A memory made sensitive or quarantined leaves its partners' labels; a dismiss clears both sides.
+    // An explicit dismiss wins: it clears both sides and keeps the pair.
+    let hidden = Memories::new(store)
+        .get_live(&input.memory_id)?
+        .is_some_and(|m| !crate::contested::eligible(&m));
+    if dismiss {
+        crate::contested::dismiss(store, &input.memory_id)?;
+    } else if hidden {
+        crate::contested::release(store, &input.memory_id)?;
+    }
     Ok(UpdateOutcome::Updated(Box::new(stored.clone())))
 }
 
@@ -710,6 +725,7 @@ pub fn delete_memory(store: &Store<'_>, memory_id: &str) -> Result<bool> {
         // being searchable, same as an incoming sync tombstone's are, so
         // they go on either path.
         crate::vectors::delete_chunks_for_memory(store, memory_id)?;
+        crate::contested::release(store, memory_id)?;
 
         let tombstone_at = crate::sync::store_syncs(store)?.then(|| Utc::now().to_rfc3339());
         if !Memories::new(store).delete_live(memory_id, tombstone_at.as_deref())? {
@@ -1593,7 +1609,10 @@ fn raw_fallback(
 /// `input`'s tag, entity, repo and memory_type filters, resolved against the
 /// store. `None` when the entity names nothing this store knows, so no memory
 /// can match. Blank values are unset; an unknown memory_type is an error.
-fn resolve_narrowing(store: &Store<'_>, input: &MemorySearchInput) -> Result<Option<Narrowing>> {
+pub(crate) fn resolve_narrowing(
+    store: &Store<'_>,
+    input: &MemorySearchInput,
+) -> Result<Option<Narrowing>> {
     fn clean(v: &Option<String>) -> Option<&str> {
         v.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
@@ -1808,6 +1827,10 @@ pub fn search_with_expansions(
         None => (input, None),
     };
 
+    if let Some(query) = crate::temporal::TemporalQuery::of(input, Utc::now())? {
+        return temporal_response(store, input, &query);
+    }
+
     // Card #568: the search tool reads its setting here, like date phrases;
     // the ranker itself only follows what it is passed.
     let time_buckets = crate::time_buckets::Mode::from_env();
@@ -1893,6 +1916,7 @@ pub fn search_with_expansions(
         dormant_excluded: outcome.dormant_excluded,
         bootstrap,
         inferred_window,
+        temporal: None,
         warnings: found.warnings,
         warnings_omitted: found.omitted,
         muted: muted_hits(store, input, &memories)?,
@@ -1913,6 +1937,60 @@ pub fn search_with_expansions(
     crate::vitality::record_accesses(store, &ids)?;
 
     Ok(response)
+}
+
+/// A temporal search (card #1724) as a response: a scan, trimmed to the token
+/// budget, with no expansions and no access recorded, since reading the past
+/// must not reinforce it.
+fn temporal_response(
+    store: &Store<'_>,
+    input: &MemorySearchInput,
+    query: &crate::temporal::TemporalQuery,
+) -> Result<MemorySearchResponse> {
+    let (found, mut report) = crate::temporal::search(store, input, query)?;
+    let results = found
+        .into_iter()
+        .map(|(memory, score)| MemorySearchResult {
+            memory,
+            score,
+            fts_score: None,
+            vec_score: None,
+            recency_score: None,
+            vitality_score: None,
+            idf_score: None,
+            feedback_adjustment: None,
+            rerank_score: None,
+            search_method: None,
+        })
+        .collect();
+    let outcome = crate::retrieval::trim_by_token_budget(results, input.token_budget, input.detail);
+    let kept: std::collections::HashSet<&str> = outcome
+        .results
+        .iter()
+        .map(|r| r.memory.id.as_str())
+        .collect();
+    report.notes.retain(|n| kept.contains(n.id.as_str()));
+    Ok(MemorySearchResponse {
+        memories: outcome.results,
+        total_candidates: outcome.total_candidates,
+        returned: outcome.returned,
+        trimmed: outcome.trimmed,
+        trimmed_ids: outcome.trimmed_ids,
+        tokens_used: outcome.tokens_used,
+        budget: input.token_budget,
+        timing: outcome.timing,
+        raw_fallback: false,
+        dormant_excluded: 0,
+        bootstrap: None,
+        inferred_window: None,
+        temporal: Some(report),
+        warnings: Vec::new(),
+        warnings_omitted: 0,
+        muted: std::collections::HashSet::new(),
+        related_via_entities: None,
+        related_via_neighbors: None,
+        related_via_co_retrieval: None,
+    })
 }
 
 /// The ids of `hits` a mute in force covers (card #1485): global mutes,

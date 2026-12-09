@@ -86,6 +86,8 @@ fn search(store: &Store<'_>, query: &str) {
             include_raw: false,
             filters: Default::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         },
     )
     .unwrap();

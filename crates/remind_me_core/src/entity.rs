@@ -819,6 +819,7 @@ pub fn supersede_contradicting_facts(
         }
         // Candidates leave dialogs out, and the write itself refuses one in
         // the same step that would commit it (`crate::dialog`).
+        crate::contested::release(store, &triple.id)?;
         memories.set_superseded_by(&triple.id, memory_id, Some(&now))?;
         superseded.push(triple.id);
     }

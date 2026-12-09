@@ -33,6 +33,7 @@ pub mod stats;
 pub mod store;
 pub mod store_kind;
 pub mod sync_state;
+pub mod transfer;
 pub mod vectors;
 pub mod wiki;
 

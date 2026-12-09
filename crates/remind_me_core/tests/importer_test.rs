@@ -463,6 +463,8 @@ fn neighbour_expansion_finally_finds_something() {
             include_raw: false,
             filters: Default::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         },
     )
     .unwrap();

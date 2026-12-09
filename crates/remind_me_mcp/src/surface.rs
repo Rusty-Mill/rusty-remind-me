@@ -183,8 +183,10 @@ const FOR_LISTING: [&str; 12] = [
 /// honours: the filters its newest-first listing applies, and the shaping of
 /// its output. `source`, `offset`, the expansion flags and the ranking options
 /// do nothing there, so they are refused.
-const FOR_WINDOW: [&str; 25] = [
+const FOR_WINDOW: [&str; 27] = [
     "query",
+    "as_of",
+    "valid_at",
     "since",
     "until",
     "time_field",
@@ -237,7 +239,7 @@ fn search(args: &mut Value) -> Result<&'static str, String> {
     }
     // A time window is a search filter: with a blank query the search
     // handler lists that window newest first, keeping every other option.
-    let windowed = ["since", "until"]
+    let windowed = ["since", "until", "as_of", "valid_at"]
         .iter()
         .any(|key| args.get(*key).is_some_and(|v| !v.is_null()));
     if text(args, "query").is_some() {

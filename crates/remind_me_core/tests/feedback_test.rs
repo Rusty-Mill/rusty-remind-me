@@ -596,6 +596,8 @@ fn search_input(query: &str) -> MemorySearchInput {
         include_raw: false,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     }
 }
 
