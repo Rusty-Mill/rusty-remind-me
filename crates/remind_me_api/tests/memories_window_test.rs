@@ -162,14 +162,28 @@ fn memory_type_still_filters_inside_a_window() {
 #[test]
 fn content_max_clips_each_rows_content_and_keeps_the_total() {
     let (server, root) = seeded("mem-window-clip", |store| {
-        row(store, "long", "2026-12-01T10:00:00+00:00", |m| m.content = "é".repeat(50));
-        row(store, "short", "2026-12-01T09:00:00+00:00", |m| m.content = "abc".into());
+        row(store, "long", "2026-12-01T10:00:00+00:00", |m| {
+            m.content = "é".repeat(50)
+        });
+        row(store, "short", "2026-12-01T09:00:00+00:00", |m| {
+            m.content = "abc".into()
+        });
     });
-    let body = authed_get(&server, &format!("/api/memories?{DEC_1}&limit=1&content_max=5")).json();
+    let body = authed_get(
+        &server,
+        &format!("/api/memories?{DEC_1}&limit=1&content_max=5"),
+    )
+    .json();
     assert_eq!(body["total"], 2, "the count is not clipped: {body}");
-    assert_eq!(body["memories"][0]["content"], "ééééé", "cut on characters, not bytes");
+    assert_eq!(
+        body["memories"][0]["content"], "ééééé",
+        "cut on characters, not bytes"
+    );
     let all = authed_get(&server, &format!("/api/memories?{DEC_1}&content_max=5")).json();
-    assert_eq!(all["memories"][1]["content"], "abc", "short content is left alone");
+    assert_eq!(
+        all["memories"][1]["content"], "abc",
+        "short content is left alone"
+    );
     let bad = authed_get(&server, "/api/memories?content_max=x");
     assert_eq!(bad.status, 400);
     std::fs::remove_dir_all(root).unwrap();

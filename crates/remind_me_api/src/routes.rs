@@ -356,7 +356,12 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         None => None,
         Some(v) => match v.parse::<usize>() {
             Ok(n) => Some(n),
-            Err(_) => return err(400, format!("content_max must be a whole number, got {v:?}")),
+            Err(_) => {
+                return err(
+                    400,
+                    format!("content_max must be a whole number, got {v:?}"),
+                )
+            }
         },
     };
     let input = MemoryListInput {
@@ -405,9 +410,13 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
 
 /// Cut each row's `content` to `max` characters, in place.
 fn clip_content(rows: &mut Value, max: usize) {
-    let Some(rows) = rows.as_array_mut() else { return };
+    let Some(rows) = rows.as_array_mut() else {
+        return;
+    };
     for row in rows {
-        let Some(text) = row.get("content").and_then(Value::as_str) else { continue };
+        let Some(text) = row.get("content").and_then(Value::as_str) else {
+            continue;
+        };
         if let Some((end, _)) = text.char_indices().nth(max) {
             row["content"] = Value::String(text[..end].to_string());
         }
