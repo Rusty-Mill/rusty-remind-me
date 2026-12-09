@@ -338,6 +338,8 @@ fn a_superseded_fact_drops_out_of_search() {
             include_raw: false,
             filters: Default::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         },
     )
     .unwrap()

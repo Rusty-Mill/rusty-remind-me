@@ -464,6 +464,17 @@ pub struct MemorySearchInput {
     /// Bounded with an empty `query`, the search lists the window newest-first.
     #[serde(default, flatten)]
     pub window: crate::time_window::TimeWindow,
+    /// Record time: what the store held at this instant (RFC 3339, an age or
+    /// a date phrase). Memories created by then and not yet superseded are
+    /// returned, including ones superseded since. Not `since`/`until`,
+    /// which window by when a row was written or edited.
+    #[serde(default)]
+    pub as_of: Option<String>,
+    /// World time: memories whose validity or `occurred_at` covers this
+    /// instant, superseded ones included and pointed to their replacement.
+    /// Rows with neither fall back to record time and are marked approximate.
+    #[serde(default)]
+    pub valid_at: Option<String>,
 }
 
 impl MemorySearchInput {
@@ -548,6 +559,8 @@ impl Default for MemorySearchInput {
             include_raw: false,
             filters: SearchFilters::default(),
             window: Default::default(),
+            as_of: None,
+            valid_at: None,
         }
     }
 }

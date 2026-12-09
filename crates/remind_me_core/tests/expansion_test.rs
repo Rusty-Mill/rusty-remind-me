@@ -81,6 +81,8 @@ fn search(
         include_raw: false,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     };
     configure(&mut input);
     queries::search_with_expansions(store, &input).unwrap()

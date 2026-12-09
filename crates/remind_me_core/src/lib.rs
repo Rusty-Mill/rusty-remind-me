@@ -122,6 +122,7 @@ pub mod status;
 pub mod store_copy;
 pub mod sync;
 pub mod telemetry;
+pub mod temporal;
 #[doc(hidden)]
 pub mod testing;
 mod text;

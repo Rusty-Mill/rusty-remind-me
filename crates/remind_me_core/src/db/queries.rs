@@ -1609,7 +1609,10 @@ fn raw_fallback(
 /// `input`'s tag, entity, repo and memory_type filters, resolved against the
 /// store. `None` when the entity names nothing this store knows, so no memory
 /// can match. Blank values are unset; an unknown memory_type is an error.
-fn resolve_narrowing(store: &Store<'_>, input: &MemorySearchInput) -> Result<Option<Narrowing>> {
+pub(crate) fn resolve_narrowing(
+    store: &Store<'_>,
+    input: &MemorySearchInput,
+) -> Result<Option<Narrowing>> {
     fn clean(v: &Option<String>) -> Option<&str> {
         v.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
@@ -1824,6 +1827,10 @@ pub fn search_with_expansions(
         None => (input, None),
     };
 
+    if let Some(query) = crate::temporal::TemporalQuery::of(input, Utc::now())? {
+        return temporal_response(store, input, &query);
+    }
+
     // Card #568: the search tool reads its setting here, like date phrases;
     // the ranker itself only follows what it is passed.
     let time_buckets = crate::time_buckets::Mode::from_env();
@@ -1909,6 +1916,7 @@ pub fn search_with_expansions(
         dormant_excluded: outcome.dormant_excluded,
         bootstrap,
         inferred_window,
+        temporal: None,
         warnings: found.warnings,
         warnings_omitted: found.omitted,
         muted: muted_hits(store, input, &memories)?,
@@ -1929,6 +1937,60 @@ pub fn search_with_expansions(
     crate::vitality::record_accesses(store, &ids)?;
 
     Ok(response)
+}
+
+/// A temporal search (card #1724) as a response: a scan, trimmed to the token
+/// budget, with no expansions and no access recorded, since reading the past
+/// must not reinforce it.
+fn temporal_response(
+    store: &Store<'_>,
+    input: &MemorySearchInput,
+    query: &crate::temporal::TemporalQuery,
+) -> Result<MemorySearchResponse> {
+    let (found, mut report) = crate::temporal::search(store, input, query)?;
+    let results = found
+        .into_iter()
+        .map(|(memory, score)| MemorySearchResult {
+            memory,
+            score,
+            fts_score: None,
+            vec_score: None,
+            recency_score: None,
+            vitality_score: None,
+            idf_score: None,
+            feedback_adjustment: None,
+            rerank_score: None,
+            search_method: None,
+        })
+        .collect();
+    let outcome = crate::retrieval::trim_by_token_budget(results, input.token_budget, input.detail);
+    let kept: std::collections::HashSet<&str> = outcome
+        .results
+        .iter()
+        .map(|r| r.memory.id.as_str())
+        .collect();
+    report.notes.retain(|n| kept.contains(n.id.as_str()));
+    Ok(MemorySearchResponse {
+        memories: outcome.results,
+        total_candidates: outcome.total_candidates,
+        returned: outcome.returned,
+        trimmed: outcome.trimmed,
+        trimmed_ids: outcome.trimmed_ids,
+        tokens_used: outcome.tokens_used,
+        budget: input.token_budget,
+        timing: outcome.timing,
+        raw_fallback: false,
+        dormant_excluded: 0,
+        bootstrap: None,
+        inferred_window: None,
+        temporal: Some(report),
+        warnings: Vec::new(),
+        warnings_omitted: 0,
+        muted: std::collections::HashSet::new(),
+        related_via_entities: None,
+        related_via_neighbors: None,
+        related_via_co_retrieval: None,
+    })
 }
 
 /// The ids of `hits` a mute in force covers (card #1485): global mutes,

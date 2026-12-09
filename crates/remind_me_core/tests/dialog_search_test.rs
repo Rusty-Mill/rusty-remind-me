@@ -80,6 +80,8 @@ fn input(query: &str, include_raw: bool, include_sensitive: bool) -> MemorySearc
         include_raw,
         filters: Default::default(),
         window: Default::default(),
+        as_of: None,
+        valid_at: None,
     }
 }
 

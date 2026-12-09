@@ -693,6 +693,8 @@ pub(crate) fn set_superseded_by(
         if let Some(stamp) = updated_at {
             row.updated_at = stamp.to_string();
         }
+        let at = updated_at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+        row.metadata = crate::db::memories::with_superseded_at(&row.metadata, &at);
         Ok(())
     })
 }
@@ -862,7 +864,19 @@ pub(crate) fn apply_edit_to(row: &mut MemoryRow, edit: &MemoryEdit) {
         row.tags = tags_json(tags);
     }
     if let Some(metadata) = &edit.metadata {
+        let stamp = row
+            .metadata_value()
+            .and_then(|m| m.get("superseded_at").cloned());
         row.metadata = metadata.to_string();
+        // An edit rewrites metadata whole; it must not lose or move when the
+        // row stopped being believed, whatever the replacement carries.
+        if let Some(stamp) = stamp.filter(|_| row.superseded_by.is_some()) {
+            row.metadata = crate::db::memories::without_superseded_at(&row.metadata);
+            row.metadata = crate::db::memories::with_superseded_at(
+                &row.metadata,
+                stamp.as_str().unwrap_or_default(),
+            );
+        }
     }
     for (field, value) in [
         (&mut row.subject, &edit.subject),
@@ -894,6 +908,7 @@ pub(crate) fn apply_edit_to(row: &mut MemoryRow, edit: &MemoryEdit) {
     }
     if edit.clear_superseded {
         row.superseded_by = None;
+        row.metadata = crate::db::memories::without_superseded_at(&row.metadata);
     }
     row.updated_at.clone_from(&edit.updated_at);
 }

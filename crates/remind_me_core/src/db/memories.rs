@@ -270,6 +270,32 @@ impl KeywordFilter {
     }
 }
 
+/// `metadata` (stored JSON text) with `superseded_at` set to `at`, unless it
+/// already holds one: the first time a memory stopped being believed is the
+/// answer to "what did we know then", so re-pointing or a later edit never
+/// moves it. Metadata that is not a JSON object is returned unchanged.
+pub(crate) fn with_superseded_at(metadata: &str, at: &str) -> String {
+    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(metadata) else {
+        return metadata.to_string();
+    };
+    if map.contains_key("superseded_at") {
+        return metadata.to_string();
+    }
+    map.insert("superseded_at".into(), Value::String(at.to_string()));
+    Value::Object(map).to_string()
+}
+
+/// `metadata` without `superseded_at`: the memory is believed again.
+pub(crate) fn without_superseded_at(metadata: &str) -> String {
+    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(metadata) else {
+        return metadata.to_string();
+    };
+    if map.remove("superseded_at").is_none() {
+        return metadata.to_string();
+    }
+    Value::Object(map).to_string()
+}
+
 /// Categories holding a session's verbatim record rather than something
 /// distilled from it. A ranked search leaves them out unless asked
 /// (ADR-0029): one long dialog matches almost any query.
@@ -1459,6 +1485,39 @@ pub mod conformance {
         assert_eq!(tombstone.metadata["decision_ref"], "D1");
     }
 
+    pub fn superseding_stamps_superseded_at_once_and_an_edit_keeps_it<S: MemoryStore>(
+        store: &mut S,
+    ) {
+        for id in ["a", "b"] {
+            store.insert(&NewMemory::new(id, "x", NOW)).unwrap();
+        }
+        let meta = |store: &S| get(store, "a").metadata["superseded_at"].clone();
+        store
+            .set_superseded_by("a", "b", Some("2026-02-01T00:00:00Z"))
+            .unwrap();
+        assert_eq!(meta(store), "2026-02-01T00:00:00Z");
+        store
+            .set_superseded_by("a", "b", Some("2026-03-01T00:00:00Z"))
+            .unwrap();
+        assert_eq!(
+            meta(store),
+            "2026-02-01T00:00:00Z",
+            "the first stamp stands"
+        );
+        let edit = MemoryEdit {
+            metadata: Some(serde_json::json!({ "k": 1 })),
+            ..MemoryEdit::at("2026-04-01T00:00:00Z")
+        };
+        store.apply_edit("a", &edit).unwrap();
+        assert_eq!(meta(store), "2026-02-01T00:00:00Z", "an edit keeps it");
+        let clear = MemoryEdit {
+            clear_superseded: true,
+            ..MemoryEdit::at("2026-05-01T00:00:00Z")
+        };
+        store.apply_edit("a", &clear).unwrap();
+        assert!(meta(store).is_null(), "believed again: no stamp");
+    }
+
     pub fn ever_holding_reads_every_type_and_tombstones<S: MemoryStore>(store: &mut S) {
         let row = |id: &str, kind: &str, metadata: serde_json::Value| NewMemory {
             memory_type: kind.to_string(),
@@ -1673,6 +1732,10 @@ macro_rules! memory_conformance {
         #[test]
         fn ever_of_type_keeps_tombstones_and_live_of_type_does_not() {
             conformance::ever_of_type_keeps_tombstones_and_live_of_type_does_not(&mut $make);
+        }
+        #[test]
+        fn superseding_stamps_superseded_at_once_and_an_edit_keeps_it() {
+            conformance::superseding_stamps_superseded_at_once_and_an_edit_keeps_it(&mut $make);
         }
         #[test]
         fn ever_holding_reads_every_type_and_tombstones() {
