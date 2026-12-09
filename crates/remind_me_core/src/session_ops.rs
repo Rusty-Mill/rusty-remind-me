@@ -244,17 +244,19 @@ fn read_session(path: &Path) -> Result<Option<SessionFile>> {
     Ok(read_session_as(path, Some(SessionFormat::Claude))?.map(|(session, _)| session))
 }
 
-/// [`read_session`] for a log of `format` (sniffed when `None`), with the
-/// format it was read as. A log whose format cannot be told is empty.
+/// [`read_session`] for a log of `format` (sniffed when `None`, Claude Code
+/// when the first record does not say), with the format it was read as.
 fn read_session_as(
     path: &Path,
     format: Option<SessionFormat>,
 ) -> Result<Option<(SessionFile, SessionFormat)>> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| StoreError::Invalid(format!("cannot read {}: {e}", path.display())))?;
-    let Some(format) = format.or_else(|| SessionFormat::sniff(&raw)) else {
-        return Ok(None);
-    };
+    // A log that says nothing (a Claude transcript opening with a summary
+    // record) is read as Claude Code's, as it always was.
+    let format = format
+        .or_else(|| SessionFormat::sniff(&raw))
+        .unwrap_or(SessionFormat::Claude);
     let raw = match format {
         SessionFormat::Claude => raw,
         SessionFormat::Codex => session_import::codex_to_transcript(&raw),
@@ -565,6 +567,13 @@ mod tests {
         let bare = json!({"type": "user", "message": {"role": "user", "content": "hi"}});
         std::fs::write(project.join("s-bare.jsonl"), bare.to_string()).unwrap();
         std::fs::write(project.join("s-empty.jsonl"), "{\"type\":\"summary\"}\n").unwrap();
+        // A summary record first, then messages: still a Claude session.
+        let lead = format!(
+            "{}\n{}\n",
+            json!({"type": "summary", "summary": "x"}),
+            json!({"type": "user", "sessionId": "s-lead", "message": {"role": "user", "content": "hello"}})
+        );
+        std::fs::write(project.join("s-lead.jsonl"), lead).unwrap();
         std::fs::write(project.join("s-bad.jsonl"), [0xff, 0xfe]).unwrap();
         std::fs::write(
             project.join("s-win").join("subagents").join("a.jsonl"),
@@ -576,7 +585,7 @@ mod tests {
         let first = import_sessions(&store, &root, None).unwrap();
         assert_eq!(
             (&first["imported"], &first["skipped"], &first["empty"]),
-            (&json!(2), &json!(0), &json!(1))
+            (&json!(3), &json!(0), &json!(1))
         );
         let failed = first["failed"].as_array().unwrap();
         assert_eq!(failed.len(), 1);
@@ -611,7 +620,7 @@ mod tests {
         let again = import_sessions(&store, &root, None).unwrap();
         assert_eq!(
             (&again["imported"], &again["skipped"]),
-            (&json!(0), &json!(2))
+            (&json!(0), &json!(3))
         );
         assert!(import_sessions(&store, &root.join("missing"), None).is_err());
     }
