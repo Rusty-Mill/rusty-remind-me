@@ -208,7 +208,7 @@ function trendChart(snapshots) {
 function statsView() {
   const st = S.mem.stats, v = S.mem.vitality, snaps = S.mem.trend.snapshots || [];
   // Until the first read lands a tile reads "…", not a false 0 (#1731).
-  const tile = (label, value) => h("div", { class: "tile" }, h("span", { class: "lbl" }, label), h("div", { class: "v" }, S.mem.panelsLoaded ? value : "…"));
+  const tile = (label, value) => h("div", { class: "tile" }, h("span", { class: "lbl" }, label), h("div", { class: "v" }, S.mem.have.has("stats") ? value : "…"));
   const panel = (title, ...body) => h("section", { class: "panel", style: "margin-top:14px" }, h("h3", null, title), ...body);
   return h("div", null,
     h("div", { class: "head" }, h("h2", null, "Memory statistics")),

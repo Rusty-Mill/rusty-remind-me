@@ -93,7 +93,7 @@ function railSearch() {
 
 function rail() {
   // The total is the stats' when read, else the shared status's; blank until then.
-  const count = S.mem.stats.total || (S.admin.status ? S.admin.status.memory_count : null);
+  const count = S.mem.have.has("stats") ? S.mem.stats.total : (S.admin.status ? S.admin.status.memory_count : null);
   return h("header", { class: "top" },
     h("a", { class: "brand", href: routeHash("today") }, h("i", { "aria-hidden": "true" }), "remind-me",
       h("small", null, count == null ? "" : plural(count, "memory", "memories")),
