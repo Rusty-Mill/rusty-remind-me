@@ -25,7 +25,7 @@
 - **Markdown Wiki Synthesis**: Topic-based wiki page compilation, queryable topic search, and
   bulk import of Markdown directories (`wiki-import`) — the ingestion path for
   [`dbs export-wiki`](https://github.com/baileyrd/Daily-Backup-System).
-- **Rusty Mill Ecosystem**: Part of the `Rusty Mill` project family; no `rusty_*` crates are wired in as dependencies yet — current dependencies are ordinary crates.io crates (`serde`, `tokio`, `chrono`, `uuid`), plus the workspace's own `rusty_multimodal_db_engine` for the store.
+- **Rusty Mill Ecosystem**: Part of the `Rusty Mill` project family. Monorepo crates (`rusty_tokio`, `rusty_axum`, `rusty_mcp_server` and others) are git dependencies pinned to one `libs-*` tag; see the root `Cargo.toml` and ARCHITECTURE.md § 2.
 
 ---
 

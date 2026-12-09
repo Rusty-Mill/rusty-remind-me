@@ -15,6 +15,7 @@ Dated entries, newest first. One entry per merged pull request.
 - `.gitattributes` keeps the generated files and every `*.sh` LF, so a `core.autocrlf=true` checkout neither breaks a seal nor the script's shebang.
 
 - DOMAIN.md and the expert's hard lines say dialogs are never deleted, by anyone (D80 removed the owner delete D13 allowed; Q62, D1048). ADR-0041 states that the decisions import has no caller restriction and the store match is its safeguard (Q60, D1047).
+- README no longer says no `rusty_*` crates are dependencies (Q6); the DBS audit's seam 6 row names Attest, not Ledger's store, as the third R3 candidate (Q16).
 
 ### Not in this change
 - CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.
