@@ -1,5 +1,6 @@
 //! [`TransferStore`] over the engine's tables.
 
+use super::capture;
 use super::core::{Change, CoreTables};
 use super::feedback::FeedbackRecord;
 use super::promotions::PromotionRecord;
@@ -85,10 +86,15 @@ fn import_revision(tables: &mut EngineTables, row: &Row) -> Result<()> {
         revision_reason: row["revision_reason"].as_str().map(String::from),
         project,
     };
+    // Page bookkeeping, so an abandoned transaction takes the row back; the
+    // result is dropped rather than emitted, as an import is no edit.
+    let _unpublished = tables.note(capture::REVISIONS, &id, Some(&record))?;
     tables.revisions.insert(record).map_err(engine_error)?;
-    // The next generated id must clear every imported one.
-    let floor = revisions::max_id(&tables.revisions);
-    tables.journal.raise_to(revisions::SEQUENCE, floor);
+    tables.confirm_in_page();
+    // The next generated id must clear this one.
+    tables
+        .journal
+        .raise_to(revisions::SEQUENCE, u64::try_from(id).unwrap_or(0));
     Ok(())
 }
 

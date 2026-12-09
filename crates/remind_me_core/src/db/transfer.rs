@@ -377,6 +377,22 @@ pub mod conformance {
         assert!(ids[3] > 12, "{ids:?}");
     }
 
+    /// An import inside a transaction that rolls back leaves nothing behind,
+    /// whichever backend and group.
+    pub fn a_rolled_back_import_leaves_nothing<S: TransferStore + crate::db::backend::Backend>(
+        store: &mut S,
+    ) {
+        for group in Group::ALL {
+            store.begin_transaction().unwrap();
+            for row in rows(group) {
+                store.import_row(group, &row).unwrap();
+            }
+            assert_eq!(exported(store, group).len(), 3.min(rows(group).len()));
+            store.rollback_transaction().unwrap();
+            assert!(exported(store, group).is_empty(), "{group:?} survived");
+        }
+    }
+
     /// A magnitude is a stored real: an integer would export as a float, so
     /// it is refused rather than changed.
     pub fn feedback_refuses_an_integer_magnitude(store: &mut dyn TransferStore) {
@@ -415,6 +431,10 @@ macro_rules! transfer_conformance {
         #[test]
         fn history_ids_continue_after_an_import() {
             conformance::history_ids_continue_after_an_import(&mut $make);
+        }
+        #[test]
+        fn a_rolled_back_import_leaves_nothing() {
+            conformance::a_rolled_back_import_leaves_nothing(&mut $make);
         }
         #[test]
         fn feedback_refuses_an_integer_magnitude() {
