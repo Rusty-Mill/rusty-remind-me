@@ -44,7 +44,7 @@ pub(super) const UNDO_FILE: &str = "node.undo";
 /// An open page: its owner, its writes, and what they replaced.
 pub(super) struct OpenPage {
     owner: ThreadId,
-    changes: Vec<Change>,
+    pub(super) changes: Vec<Change>,
     /// The record each write replaced, oldest first.
     before: Vec<Change>,
     /// Its writes to the tables outside the core, in order.

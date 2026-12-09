@@ -290,18 +290,13 @@ impl EngineTables {
             }
             _ => unreachable!("handled by import_row"),
         };
-        // Durable and undoable, but unpublished: an import is no edit.
-        let batch = super::core::encode(std::slice::from_ref(&change))?;
-        let held = self.staging.silent.len();
-        let silent = batch.changes.iter().map(|c| capture::CapturedChange {
-            table: c.store.clone(),
-            key: c.key.clone(),
-            value: c.value.clone(),
-        });
-        self.staging.silent.extend(silent);
+        // Durable and undoable, but unpublished: an import is no edit. It
+        // is hidden by its place in the batch the page or commit emits.
+        let at = self.page.as_ref().map_or(0, |p| p.changes.len());
+        self.staging.silent.push(at);
         let committed = self.commit(vec![change]);
         if committed.is_err() {
-            self.staging.silent.truncate(held);
+            self.staging.silent.pop();
         }
         committed
     }

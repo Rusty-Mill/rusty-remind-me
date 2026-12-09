@@ -93,9 +93,9 @@ pub(crate) struct Staging {
     depth: u32,
     /// The highest id the sink holds a reservation for, by sequence.
     reserved: std::collections::BTreeMap<String, i64>,
-    /// Imported core writes, each matching one write in the batch: committed and undone like any
+    /// Positions, in the next core batch, of imported writes: committed and undone like any
     /// write, but never handed to the sink, as an import is no edit.
-    pub(super) silent: Vec<CapturedChange>,
+    pub(super) silent: Vec<usize>,
 }
 
 /// `table`'s write of `record` under `key`.
@@ -173,26 +173,22 @@ impl EngineTables {
     /// Hand a core batch to the sink with whatever its page held: called
     /// once the batch is committed.
     pub(crate) fn emit_batch(&mut self, batch: &Batch) -> Result<()> {
-        let mut silent = std::mem::take(&mut self.staging.silent);
+        let silent = std::mem::take(&mut self.staging.silent);
         if self.sink.is_none() {
             return Ok(());
         }
         let core = batch
             .changes
             .iter()
-            .map(|c| CapturedChange {
+            .enumerate()
+            // Imported writes are hidden by position in the batch, so an
+            // ordinary write to the same key, identical or not, still
+            // reaches the sink in its own place.
+            .filter(|(i, _)| !silent.contains(i))
+            .map(|(_, c)| CapturedChange {
                 table: c.store.clone(),
                 key: c.key.clone(),
                 value: c.value.clone(),
-            })
-            // Each imported write hides one write, not every later one to
-            // its key: an edit after the import in the same page is real.
-            .filter(|c| match silent.iter().position(|s| s == c) {
-                Some(i) => {
-                    silent.remove(i);
-                    false
-                }
-                None => true,
             })
             .map(|change| Noted {
                 change,
@@ -610,6 +606,36 @@ mod tests {
         assert!(t.staging.silent.is_empty());
         MemoryStore::insert(&mut t, &NewMemory::new("m", "x", NOW)).unwrap();
         assert!(!rows_after(&log, 0).is_empty(), "edits still published");
+    }
+
+    /// An imported row identical to an earlier ordinary write is hidden by
+    /// position, so the ordinary write still reaches the sink, before the
+    /// delete that follows it.
+    #[test]
+    fn an_identical_ordinary_write_keeps_its_place() {
+        use crate::db::feedback::{FeedbackEvent, FeedbackStore};
+        use crate::db::transfer::{Group, TransferStore};
+        let (mut t, log) = collecting();
+        let event = FeedbackEvent {
+            query_tokens: "q".into(),
+            signal: "helpful".into(),
+            magnitude: 1.0,
+        };
+        t.begin_page().unwrap();
+        FeedbackStore::log_event(&mut t, "f1", "m1", "Q", &event, NOW).unwrap();
+        let mut stored = Vec::new();
+        TransferStore::export_rows(&t, Group::Feedback, &mut |r| Ok(stored.push(r))).unwrap();
+        FeedbackStore::delete_for(&mut t, "m1").unwrap();
+        t.import_row(Group::Feedback, &stored[0]).unwrap();
+        t.finish_page().unwrap();
+        let seen: Vec<bool> = log
+            .lock()
+            .unwrap()
+            .concat()
+            .iter()
+            .map(|c| c.value.is_some())
+            .collect();
+        assert_eq!(seen, [true, false], "put, then delete; the import hidden");
     }
 
     /// An edit of an imported row in the importing page is still handed over.
