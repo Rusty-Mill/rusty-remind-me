@@ -1,5 +1,5 @@
 // The admin session's key lifecycle (#1696), in isolation: the dashboard's
-// logic, fetch layer and state (logic.js, api.js, stores.js) run in a VM
+// logic, fetch layer and state (logic.js, api.js, panels.js, stores.js) run in a VM
 // with a fake localStorage and fetch, without the DOM or a server.
 // Run: node --test crates/remind_me_api/tests/dashboard_js/admin_session.test.js
 "use strict";
@@ -10,7 +10,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const DIR = path.join(__dirname, "../../src/dashboard");
-const SOURCES = ["logic.js", "api.js", "stores.js"].map(f => fs.readFileSync(path.join(DIR, f), "utf8"));
+const SOURCES = ["logic.js", "api.js", "panels.js", "stores.js"].map(f => fs.readFileSync(path.join(DIR, f), "utf8"));
 
 /** A held reply: `release(status, body)` lets the fetch it answers finish. */
 function deferred() {

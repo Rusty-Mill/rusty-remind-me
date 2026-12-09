@@ -193,6 +193,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("sky_logic.js", include_str!("dashboard/sky_logic.js")),
     ("dom.js", include_str!("dashboard/dom.js")),
     ("api.js", include_str!("dashboard/api.js")),
+    ("panels.js", include_str!("dashboard/panels.js")),
     ("stores.js", include_str!("dashboard/stores.js")),
     ("views.js", include_str!("dashboard/views.js")),
     ("item_logic.js", include_str!("dashboard/item_logic.js")),
@@ -350,6 +351,20 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
         Ok(w) => w,
         Err(why) => return err(400, why),
     };
+    // `?content_max=N` clips each row's `content` to N characters: a screen
+    // that shows titles or counts need not download whole dialogs (#1727).
+    let content_max = match req.query_str("content_max") {
+        None => None,
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) => Some(n),
+            Err(_) => {
+                return err(
+                    400,
+                    format!("content_max must be a whole number, got {v:?}"),
+                )
+            }
+        },
+    };
     let input = MemoryListInput {
         // `?project=` (D223): the dashboard's project chip. Case-insensitive,
         // blank is no filter, as ScopeFilter matches it everywhere else.
@@ -376,17 +391,36 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
     match queries::list_memories_in(store, &input, window) {
         Ok(result) => {
             let has_more = result.total > result.offset + result.memories.len();
+            let mut memories = json!(result.memories.iter().map(list_row).collect::<Vec<_>>());
+            if let Some(max) = content_max {
+                clip_content(&mut memories, max);
+            }
             ok(json!({
                 "total": result.total,
                 "count": result.memories.len(),
                 "offset": result.offset,
                 "limit": result.limit,
                 "has_more": has_more,
-                "memories": result.memories.iter().map(list_row).collect::<Vec<_>>(),
+                "memories": memories,
             }))
         }
         Err(StoreError::Invalid(why)) => err(400, why),
         Err(e) => internal_err(e),
+    }
+}
+
+/// Cut each row's `content` to `max` characters, in place.
+fn clip_content(rows: &mut Value, max: usize) {
+    let Some(rows) = rows.as_array_mut() else {
+        return;
+    };
+    for row in rows {
+        let Some(text) = row.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some((end, _)) = text.char_indices().nth(max) {
+            row["content"] = Value::String(text[..end].to_string());
+        }
     }
 }
 

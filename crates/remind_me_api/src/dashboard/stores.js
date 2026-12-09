@@ -18,7 +18,7 @@ const S = {
   version: "",
   modal: null,   // the open form or confirm, {kind, ...}; see forms.js
   keyAsk: null,  // the API-key form, above any modal while a request waits
-  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: true },
+  mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: false, ...newPanelState() },
   browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
   wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null },
   admin: { status: null, error: null, loading: false, exporting: "", exportError: null,
@@ -57,12 +57,6 @@ async function loadMemories() {
   loadSearch();
   await loadMemoryPanels();
   S.mem.loading = false; render();
-}
-
-async function loadMemoryPanels() {
-  for (const [key, path] of [["stats", "/stats"], ["vitality", "/vitality"], ["trend", "/analytics/trend"]]) {
-    try { S.mem[key] = await api(path); } catch (e) { console.error(path, e); }
-  }
 }
 
 let searchTimer = 0;
@@ -146,10 +140,21 @@ async function removeMemory(id) { const o = await api("/memories/" + id, { metho
 
 // --- Wiki -------------------------------------------------------------------
 
+let wikiStatusGen = 0;
+/** Read the compile backlog. Only the newest read may land, so a slow
+ * startup read cannot replace what the Wiki screen loaded after it. */
+async function readWikiStatus() {
+  const gen = ++wikiStatusGen;
+  try {
+    const status = await api("/wiki/status");
+    if (gen === wikiStatusGen) S.wiki.status = status;
+  } catch (e) { console.error("wiki status:", e); }
+}
+
 async function loadWiki() {
   S.wiki.loading = true; render();
   try { S.wiki.pages = (await api("/wiki")).pages || []; } catch (e) { console.error("wiki pages:", e); }
-  try { S.wiki.status = await api("/wiki/status"); } catch (e) { console.error("wiki status:", e); }
+  await readWikiStatus();
   S.wiki.loading = false; render();
   loadCompileRun();
 }
@@ -469,17 +474,29 @@ async function runDigest() {
 // The same project_tool::call remind_me_project makes. Nothing changes a
 // project's stage until someone answers a proposal.
 
-async function loadProjects() {
+async function loadProjects(withProposals = true) {
   const p = S.proj;
   p.loading = true; p.error = null; render();
   try {
     const listed = await api("/projects");
     if (listed.error) p.error = listed.error;
     else { p.byStage = listed.by_stage || {}; p.count = listed.count || 0; p.invalid = listed.invalid || []; }
-    const open = await api("/projects?action=proposals");
-    p.proposals = open.error ? [] : (open.proposals || []);
+    if (withProposals) { // the chips need only the list; the Projects page the proposals
+      const open = await api("/projects?action=proposals");
+      p.proposals = open.error ? [] : (open.proposals || []);
+    }
   } catch (e) { p.error = "Could not load projects: " + e.message; }
   p.loading = false; render();
+}
+
+/** The rail's badges, which show on every screen: the compile backlog and
+ * the overdue count. Two light reads. Today sets the overdue count itself. */
+async function loadBadges() {
+  if (S.view !== "wiki") await readWikiStatus(); // the Wiki screen reads its own
+  if (S.view !== "today") {
+    try { S.rem.overdue = ((await api("/reminders?when=overdue&limit=100")).memories || []).length; } catch (_) { /* a badge is not worth a banner */ }
+  }
+  render();
 }
 
 /** Confirm or reject a proposal, then reload so the lane drops it. */

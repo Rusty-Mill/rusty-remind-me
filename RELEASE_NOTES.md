@@ -2,6 +2,21 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-09 — Dashboard loads faster: Today counts without paging, boot loads only the open screen (Mill Board #1727, #1728, #1731)
+
+### Added
+- `GET /api/memories?content_max=N` clips each row's `content` to N characters (a bad value is a 400), so a screen that shows titles or counts does not download whole dialogs.
+
+### Changed
+- Today reads three windowed lists (today, yesterday, decisions in 48 h) and takes its counts from `total`, instead of paging up to 10 full pages twice. The feed shows the newest 20 rows a day with titles only, then "and N more". Open actions are fetched once without bodies. Today no longer reads `/api/status` itself.
+- Boot loads the open screen's own data once (Search: results, stats, saved searches, entities; Explore: entities; Wiki; Dialogs; Admin: its panels), then the shared set: `/api/status`, the project list, and the rail badges. Other screens load when first shown. The window-focus re-read applies to Wiki only. The rail's memory count comes from the shared status. The proposals list loads with the Projects page, not at boot.
+
+### Fixed
+- Today and the Admin stats show "…" and "Loading…" until their data lands, not zero counters or "nothing new yet / nothing is waiting".
+
+### Tests
+- `memories_window_test` covers `content_max`; `today.test.js` covers the windowed queries and totals; the smoke test checks the loading state and that Today's cold load calls each route once.
+
 ## 2026-12-09 — import-sessions reads Codex sessions (Mill Board #1726, D1033)
 
 ### Added

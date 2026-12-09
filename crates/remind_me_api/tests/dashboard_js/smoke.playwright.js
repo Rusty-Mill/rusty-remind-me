@@ -310,6 +310,34 @@ async function eachScreen(page, visit) {
     await ctx.close();
   }
 
+  // 2b'. While Today's data is in flight it shows loading, never a false
+  // empty answer or a zero counter (#1731); and it asks for each thing once (#1727).
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(key => localStorage.setItem("remind_me_api_key", key), KEY);
+    const page = await ctx.newPage();
+    const calls = [];
+    page.on("request", r => { const u = new URL(r.url()); if (u.pathname.startsWith("/api/")) calls.push(u.pathname + u.search); });
+    await ctx.route("**/api/memories?*", async route => { await new Promise(r => setTimeout(r, 1500)); await route.continue(); });
+    await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+    await page.locator(".strip").waitFor();
+    const text = await page.locator("main").innerText();
+    assert.doesNotMatch(text, /Nothing saved yet today|Nothing is waiting on you|nothing new yet/, "no empty state while loading");
+    assert.match(await page.locator(".strip").innerText(), /…/, "counters read as loading");
+    assert.equal(await page.locator(".strip").getAttribute("aria-busy"), "true");
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator(".strip").getAttribute("aria-busy"), "false");
+    const dup = calls.filter((c, i) => calls.indexOf(c) !== i);
+    assert.deepEqual(dup, [], "every cold-load call is made once");
+    assert.ok(calls.length <= 12, "Today's cold load stays small: " + calls.length + " calls");
+    assert.deepEqual(calls.filter(c => /^\/api\/(stats|vitality|analytics\/trend|entities|dialogs|saved-searches)/.test(c)), [], "no other screen's data is read at boot");
+    // The reminders fold stays open once opened, through the render its load starts.
+    await page.locator("details.fold summary").click();
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator("details.fold").evaluate(d => d.open), true, "All reminders stays open");
+    await ctx.close();
+  }
+
   // 2c. Today is the landing screen, and its numbers are the API's.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -330,7 +358,7 @@ async function eachScreen(page, visit) {
     assert.equal(await cell("Waiting on you"), String(reviews + overdue.length), "waiting on you matches the API");
     assert.equal(await page.locator(".wait-i").count(), reviews + overdue.length);
     const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-    const recent = (await get("/memories?limit=100")).memories.filter(m => Date.parse(m.created_at) >= midnight.getTime()).length;
+    const recent = (await get("/memories?limit=1&since=" + encodeURIComponent(midnight.toISOString()))).total;
     assert.equal(await cell("Captured today"), String(recent), "captured today matches the API");
     assert.match(await page.locator(".health").innerText(), /^Server (healthy|needs attention)/);
     // An overdue reminder's Done clears it.

@@ -35,6 +35,28 @@ function go(view, arg = "") {
   else window.location.hash = hash;
 }
 
+/** What each view reads the first time it is shown (#1728). Views that load
+ * themselves from their render (Timeline, Decisions, Questions, Explore's
+ * sky) and Today and Item (applyRoute) are not listed. Writes refresh
+ * through loadMemories. */
+const VIEW_LOADS = {
+  search: () => { loadSearch(); loadSavedSearches(); loadEntities(); },
+  explore: () => loadEntities(),
+  wiki: () => loadWiki(),
+  sources: () => loadDialogs(),
+  admin: () => { loadSavedSearches(); loadProjects(); loadReminders(); },
+};
+/** The statistics panels a view reads; asked for on every visit, so a failed
+ * read is retried (ensurePanels skips what is loaded). */
+const VIEW_PANELS = { search: ["stats"], admin: PANEL_KEYS };
+const viewsLoaded = new Set();
+function loadViewOnce(view) {
+  if (VIEW_PANELS[view]) ensurePanels(VIEW_PANELS[view]);
+  if (viewsLoaded.has(view) || !VIEW_LOADS[view]) return;
+  viewsLoaded.add(view);
+  VIEW_LOADS[view]();
+}
+
 /** Make `S` match the hash and load what its argument names. */
 function applyRoute() {
   const { view, arg } = parseRoute(window.location.hash);
@@ -45,6 +67,7 @@ function applyRoute() {
   if (view === "sources") { if (arg) openDialog(arg); else closeDialog(); }
   if (view === "item" && arg) loadItem(arg); // always fresh: it may have changed since
   if (view === "today") loadToday();
+  loadViewOnce(view);
   render();
   const main = document.getElementById("main");
   if (main) main.scrollTop = 0;
@@ -73,10 +96,11 @@ function railSearch() {
 }
 
 function rail() {
-  const st = S.mem.stats;
+  // The total is the stats' when read, else the shared status's; blank until then.
+  const count = S.mem.have.has("stats") ? S.mem.stats.total : (S.admin.status ? S.admin.status.memory_count : null);
   return h("header", { class: "top" },
     h("a", { class: "brand", href: routeHash("today") }, h("i", { "aria-hidden": "true" }), "remind-me",
-      h("small", null, plural(st.total || 0, "memory", "memories")),
+      h("small", null, count == null ? "" : plural(count, "memory", "memories")),
       S.mem.loading && h("span", { role: "status", "aria-label": "Loading" }, spinner())),
     h("nav", { class: "views", "aria-label": "Views" }, NAV.map(n =>
       h("a", { href: routeHash(n.id), class: n.quiet ? "quiet" : null, "aria-current": S.view === n.id ? "page" : null }, n.label, tabBadge(n.id)))),
@@ -174,23 +198,27 @@ window.addEventListener("pageshow", e => { if (e.persisted) renderNow(); });
 // they re-read when the tab regains focus; an open compile brief does too,
 // so a batch marked elsewhere does not linger as the current one.
 window.addEventListener("focus", () => {
-  loadWiki();
+  if (S.view === "wiki") loadWiki();
   if (S.modal && S.modal.kind === "compile") compileRun(S.modal, false);
 });
 
-/** Every loader the page starts with; the key page re-runs them. */
-function reloadAll() {
-  loadMemories();
-  loadWiki();
-  loadEntities();
-  loadReminders();
-  loadSavedSearches();
-  loadProjects();
-  loadDialogs();
+/** What every screen shares, read once at boot after the open screen's own
+ * calls: the server status (the rail's count, Today's health line), the
+ * project chips, and the rail's badges. */
+function loadShared() {
   loadServerStatus();
+  loadProjects(false);
+  loadBadges();
+}
+
+/** The key page re-runs every loader the open screen has. */
+function reloadAll() {
+  viewsLoaded.clear();
+  applyRoute();
+  loadShared();
 }
 
 applyRoute();
 render();
 loadVersion();
-reloadAll();
+loadShared();

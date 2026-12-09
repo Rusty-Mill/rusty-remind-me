@@ -16,34 +16,29 @@ test("dayStarts: local midnight today and yesterday", () => {
   assert.deepEqual(T.dayStarts(new Date(2027, 0, 1, 0, 30).getTime()).yesterday, new Date(2026, 11, 31).getTime(), "across a year");
 });
 
-test("windowStart: whichever of yesterday's start and 48 h back is earlier", () => {
-  assert.equal(T.windowStart(NOW), NOW - T.DECISION_WINDOW_MS);
-  const late = at(6, 23, 59);
-  assert.equal(T.windowStart(late), Math.min(at(5, 0), late - T.DECISION_WINDOW_MS));
+test("todayQueries: today, yesterday and 48 h windows, clipped rows, decisions counted only", () => {
+  const q = T.todayQueries(NOW);
+  assert.equal(q.today.since, iso(at(6, 0)));
+  assert.equal(q.today.until, undefined);
+  assert.deepEqual([q.yesterday.since, q.yesterday.until], [iso(at(5, 0)), iso(at(6, 0))]);
+  assert.equal(q.decisions.since, iso(NOW - T.DECISION_WINDOW_MS));
+  assert.equal(q.decisions.memory_type, "decision");
+  assert.equal(q.decisions.limit, "1", "a count needs no rows");
+  assert.equal(q.today.content_max, String(T.TITLE_CHARS));
+  assert.equal(q.today.limit, String(T.FEED_ROWS));
 });
 
-test("pageReachedStart: stops once the oldest on the page is before the start", () => {
-  assert.equal(T.pageReachedStart([], NOW), true, "an empty page ends paging");
-  assert.equal(T.pageReachedStart([mem("a", at(6, 9)), mem("b", at(5, 9))], at(6, 0)), true);
-  assert.equal(T.pageReachedStart([mem("a", at(6, 9)), mem("b", at(6, 1))], at(6, 0)), false);
-});
-
-test("summarizeRecent: counts by local day, decisions in 48 h, feed newest first", () => {
-  const list = [
-    mem("t1", at(6, 9), { memory_type: "decision" }),
-    mem("t2", at(6, 0)),
-    mem("y1", at(5, 23, 59), { memory_type: "action_item" }),
-    mem("y2", at(5, 0), { memory_type: "decision" }),
-    mem("old", at(4, 11), { memory_type: "decision" }),
-    mem("older", at(4, 9), { memory_type: "decision" }),
-    { id: "bad", content: "x", created_at: "not a time" },
-  ];
-  const s = T.summarizeRecent(list, NOW);
-  assert.equal(s.today, 2);
-  assert.equal(s.yesterday, 2);
-  assert.equal(s.decisions48, 3, "48 h back from 10:00 on the 6th is 10:00 on the 4th");
+test("summarizeToday: counts are the totals, the feed is the rows, more is the rest", () => {
+  const page = (total, ...rows) => ({ total, memories: rows });
+  const s = T.summarizeToday({
+    today: page(13000, mem("t1", at(6, 9)), mem("t2", at(6, 1))),
+    yesterday: page(1, mem("y1", at(5, 23))),
+    decisions: page(7),
+  });
+  assert.deepEqual([s.today, s.yesterday, s.decisions48], [13000, 1, 7]);
   assert.deepEqual(s.feed.today.map(t => t.id), ["t1", "t2"]);
-  assert.deepEqual(s.feed.yesterday.map(t => t.id), ["y1", "y2"]);
+  assert.deepEqual(s.feed.yesterday.map(t => t.id), ["y1"]);
+  assert.deepEqual(s.more, { today: 12998, yesterday: 0 });
 });
 
 test("ticketOf: kind, label, swatch, title, writer, surface and time", () => {
