@@ -3,16 +3,26 @@
 # Usage: check_export_seals.sh REPO [MAP]
 # Reads MAP (default docs/handoff/packs.tsv: repo, path, project, template) and,
 # for each row of REPO, recomputes the SHA-256 of every byte before the last
-# line and compares it with the hash that line holds. No remind-me binary needed.
+# line and compares it with the hash that line holds, and checks that the
+# file's header names the row's template and project, so one valid export
+# copied over another fails. A missing map, or one with no row for REPO,
+# fails too. No remind-me binary needed.
 set -euo pipefail
 
 repo="${1:?usage: check_export_seals.sh REPO [MAP]}"
 map="${2:-docs/handoff/packs.tsv}"
 prefix='<!-- remind-me sha256:'
 failed=0
+rows=0
 
-while IFS=$'\t' read -r row_repo path _project _template; do
+if [ ! -r "$map" ]; then
+  echo "$map: cannot read the pack map" >&2; exit 1
+fi
+body="$(tail -n +2 "$map")"
+
+while IFS=$'\t' read -r row_repo path project template; do
   [ "$row_repo" = "$repo" ] || continue
+  rows=$((rows + 1))
   if [ ! -f "$path" ]; then
     echo "$path: missing" >&2; failed=1; continue
   fi
@@ -27,6 +37,14 @@ while IFS=$'\t' read -r row_repo path _project _template; do
   if [ "$sealed" != "$actual" ]; then
     echo "$path: edited after generation; regenerate it from remind-me" >&2; failed=1
   fi
-done < <(tail -n +2 "$map")
+  header="$(sed -n 3p "$path")"
+  case "$header" in
+    *"--template $template --project $project\`"* | *"--template $template --project '$project'\`"*) ;;
+    *) echo "$path: header is not the $template export of $project" >&2; failed=1 ;;
+  esac
+done <<< "$body"
 
+if [ "$rows" -eq 0 ]; then
+  echo "$map: no row for $repo" >&2; failed=1
+fi
 exit "$failed"
