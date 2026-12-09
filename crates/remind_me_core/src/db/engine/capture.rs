@@ -93,9 +93,9 @@ pub(crate) struct Staging {
     depth: u32,
     /// The highest id the sink holds a reservation for, by sequence.
     reserved: std::collections::BTreeMap<String, i64>,
-    /// Imported core rows `(store, key)`: committed and undone like any
+    /// Imported core writes, each matching one write in the batch: committed and undone like any
     /// write, but never handed to the sink, as an import is no edit.
-    pub(super) silent: Vec<(String, Vec<u8>)>,
+    pub(super) silent: Vec<CapturedChange>,
 }
 
 /// `table`'s write of `record` under `key`.
@@ -173,22 +173,32 @@ impl EngineTables {
     /// Hand a core batch to the sink with whatever its page held: called
     /// once the batch is committed.
     pub(crate) fn emit_batch(&mut self, batch: &Batch) -> Result<()> {
-        let silent = std::mem::take(&mut self.staging.silent);
+        let mut silent = std::mem::take(&mut self.staging.silent);
         if self.sink.is_none() {
             return Ok(());
         }
         let core = batch
             .changes
             .iter()
-            .filter(|c| !silent.iter().any(|(s, k)| *s == c.store && *k == c.key))
-            .map(|c| Noted {
-                change: CapturedChange {
-                    table: c.store.clone(),
-                    key: c.key.clone(),
-                    value: c.value.clone(),
-                },
+            .map(|c| CapturedChange {
+                table: c.store.clone(),
+                key: c.key.clone(),
+                value: c.value.clone(),
+            })
+            // Each imported write hides one write, not every later one to
+            // its key: an edit after the import in the same page is real.
+            .filter(|c| match silent.iter().position(|s| s == c) {
+                Some(i) => {
+                    silent.remove(i);
+                    false
+                }
+                None => true,
+            })
+            .map(|change| Noted {
+                change,
                 before: None,
-            });
+            })
+            .collect::<Vec<_>>();
         self.staging.held.extend(core);
         self.flush_unless_held()
     }
@@ -600,6 +610,21 @@ mod tests {
         assert!(t.staging.silent.is_empty());
         MemoryStore::insert(&mut t, &NewMemory::new("m", "x", NOW)).unwrap();
         assert!(!rows_after(&log, 0).is_empty(), "edits still published");
+    }
+
+    /// An edit of an imported row in the importing page is still handed over.
+    #[test]
+    fn an_edit_after_an_import_in_the_same_page_is_handed_over() {
+        use crate::db::sessions::SessionStore;
+        use crate::db::transfer::{conformance, Group, TransferStore};
+        let (mut t, log) = collecting();
+        let row = conformance::rows(Group::Sessions).remove(0);
+        let id = row["session_id"].as_str().unwrap().to_string();
+        t.begin_page().unwrap();
+        t.import_row(Group::Sessions, &row).unwrap();
+        SessionStore::end(&mut t, &id, NOW, None, None).unwrap();
+        t.finish_page().unwrap();
+        assert_eq!(rows_after(&log, 0).len(), 1, "only the end: {log:?}");
     }
 
     #[test]

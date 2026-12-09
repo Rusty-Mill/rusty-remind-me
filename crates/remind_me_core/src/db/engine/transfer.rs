@@ -293,10 +293,11 @@ impl EngineTables {
         // Durable and undoable, but unpublished: an import is no edit.
         let batch = super::core::encode(std::slice::from_ref(&change))?;
         let held = self.staging.silent.len();
-        let silent = batch
-            .changes
-            .iter()
-            .map(|c| (c.store.clone(), c.key.clone()));
+        let silent = batch.changes.iter().map(|c| capture::CapturedChange {
+            table: c.store.clone(),
+            key: c.key.clone(),
+            value: c.value.clone(),
+        });
         self.staging.silent.extend(silent);
         let committed = self.commit(vec![change]);
         if committed.is_err() {
