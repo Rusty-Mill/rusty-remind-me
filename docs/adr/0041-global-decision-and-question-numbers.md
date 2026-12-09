@@ -42,7 +42,9 @@ numbers, held in remind-me (D206). Questions have the same problem.
    ref is a conflict: "global number not issued by the server". A link to a
    global number held only in another project is reported as ambiguous and
    not applied (D187 (2), Q54). Refs of any width parse, so D10000 and up
-   round-trip.
+   round-trip. The import runs as a daemon op that any holder of the daemon
+   token can call, with no caller restriction; this store match is the
+   safeguard (D208 (3), Q60).
 4. **Numbered writes are checked** (D205 (5), D208 (6)). In order: `tag`
    and `source` are normalised. Then the project is resolved through the
    registry (ADR-0027) and stored under its canonical name, and an

@@ -11,6 +11,29 @@ Dated entries, newest first. One entry per merged pull request.
 ### Tests
 - Fixtures are hand-written to the Codex rollout shape (codex-cli 0.4x to 0.5x), not scrubbed real logs: none were reachable from the build session. Replace with real scrubbed ones before relying on a new Codex version. Gemini CLI follows in its own PR.
 
+## 2026-12-08 — DECISIONS.md and OPEN_QUESTIONS.md are generated from remind-me (Mill Board #1712 pilot, D248, D249)
+
+### Changed
+- `docs/handoff/DECISIONS.md` and `docs/handoff/OPEN_QUESTIONS.md` are exports of the remind-me log, rendered on the remindme host through the running store; never hand-edit them. OPEN_QUESTIONS.md now lists the 31 open legacy questions folded into the store.
+- The answered questions moved unedited to `docs/handoff/QUESTIONS-legacy.md`, frozen (D248).
+- The expert and CLAUDE.md record a new question as a remind-me `question` row and regenerate the file, instead of appending to it.
+
+### Added
+- `docs/handoff/packs.tsv`: which repo file is generated from which project and template.
+- CI job `generated pack files are unedited` (`scripts/check_export_seals.sh`): recomputes each listed file's seal and fails on a hand edit, checks that each file's header names its row's template and project, and fails on a missing map or a repo with no row. Store-free.
+- `.gitattributes` keeps the generated files and every `*.sh` LF, so a `core.autocrlf=true` checkout neither breaks a seal nor the script's shebang.
+
+- DOMAIN.md and the expert's hard lines say dialogs are never deleted, by anyone (D80 removed the owner delete D13 allowed; Q62, D1048). ADR-0041 states that the decisions import has no caller restriction and the store match is its safeguard (Q60, D1047).
+- README no longer says no `rusty_*` crates are dependencies (Q6); the DBS audit's seam 6 row names Attest, not Ledger's store, as the third R3 candidate (Q16).
+
+### Fixed
+- The questions export and dashboard link a decision's `answers` entry to a legacy question ref that is not `Q<n>` (Wheelhouse's `PT5`, `Q-MB1`) by exact text in the question's project. Before, such questions could never show as answered.
+- When two questions of one project share such a text ref, a decision naming it answers neither; both stay open. `scripts/check_question_fold.py` reports a ref listed twice in OLD or NEW instead of letting one row hide another.
+- The fold check also reads hand-written Markdown table questions (`| PT5 | … |`, Wheelhouse's format), reports an OLD in which it finds no open question, and prints the count it checked on success.
+
+### Not in this change
+- CI cannot tell whether a file is behind the log; that drift check (`export --check` on a host timer) is a later step of #1712.
+
 ## 2026-12-07 — Monorepo crates move to libs-2026.12.0 (MCP 2026-07-28 and Skills)
 
 ### Changed

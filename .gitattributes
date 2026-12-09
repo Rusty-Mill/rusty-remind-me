@@ -1,0 +1,6 @@
+# Generated decision and question files are sealed over their exact bytes
+# (Mill Board #1712): keep them LF on every checkout.
+docs/handoff/DECISIONS.md text eol=lf
+docs/handoff/OPEN_QUESTIONS.md text eol=lf
+# Shell scripts run on Linux CI and hosts; a CRLF checkout breaks the shebang.
+*.sh text eol=lf

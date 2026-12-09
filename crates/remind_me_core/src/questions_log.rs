@@ -11,6 +11,8 @@
 //! project; a bare legacy `Q49` names Q49 of the decision's own project,
 //! and `"<project> Q49"` another project's.
 
+use std::collections::HashSet;
+
 use crate::db::memories::Memories;
 use crate::db::Store;
 use crate::decision_ref::Log;
@@ -44,11 +46,12 @@ pub fn export(store: &Store<'_>, project: &str) -> crate::db::Result<DecisionsLo
 /// Render `project`'s questions among `questions`, answered by `decisions`.
 pub fn render(project: &str, questions: &[Memory], decisions: &[Memory]) -> DecisionsLog {
     let answering = answering(decisions);
+    let ambiguous = TextRefs::ambiguous(questions);
     let mut rows: Vec<(State, &Memory)> = questions
         .iter()
         .filter(|q| listed(q))
         .filter(|q| in_project(q, project))
-        .map(|q| (state(q, &answering), q))
+        .map(|q| (state(q, &answering, &ambiguous), q))
         .collect();
     rows.sort_by_cached_key(|(state, q)| order_key(state, q));
 
@@ -136,10 +139,10 @@ fn header_line<'m>(project: &str, questions: impl Iterator<Item = &'m Memory>) -
 }
 
 /// `question`'s state against the live decisions in `answering`.
-fn state(question: &Memory, answering: &[&Memory]) -> State {
+fn state(question: &Memory, answering: &[&Memory], ambiguous: &TextRefs) -> State {
     let by: Vec<String> = answering
         .iter()
-        .filter(|d| answers(d, question))
+        .filter(|d| answers(d, question, ambiguous))
         .map(|d| metadata_str(d, Log::Decision.key()).map_or_else(|| code(&d.id), cell))
         .collect();
     if !by.is_empty() {
@@ -151,13 +154,55 @@ fn state(question: &Memory, answering: &[&Memory]) -> State {
     }
 }
 
-/// Whether `decision`'s `answers` names `question`.
-pub(crate) fn answers(decision: &Memory, question: &Memory) -> bool {
-    let Some(held) =
-        metadata_str(question, Log::Question.key()).and_then(|r| Log::Question.parse(r))
+/// Legacy question refs that are not `Q<n>` (Wheelhouse's `PT5`,
+/// `Q-MB1`) held by more than one listed question of one project. Such
+/// refs have no taken-number check, so two questions can share one; a
+/// decision naming it then answers neither, and both stay open.
+#[derive(Debug, Default)]
+pub(crate) struct TextRefs(HashSet<(String, String)>);
+
+impl TextRefs {
+    /// The text refs among `questions` that more than one listed
+    /// question of the same project holds.
+    pub(crate) fn ambiguous(questions: &[Memory]) -> Self {
+        let mut seen = HashSet::new();
+        let mut twice = HashSet::new();
+        for key in questions.iter().filter(|q| listed(q)).filter_map(text_key) {
+            if !seen.insert(key.clone()) {
+                twice.insert(key);
+            }
+        }
+        Self(twice)
+    }
+
+    fn holds(&self, question: &Memory) -> bool {
+        text_key(question).is_some_and(|key| self.0.contains(&key))
+    }
+}
+
+/// `(project, ref)` for a question whose ref is not `Q<n>`, the project
+/// lowercased as [`in_project`] compares it.
+fn text_key(question: &Memory) -> Option<(String, String)> {
+    let stored = metadata_str(question, Log::Question.key())?.trim();
+    if stored.is_empty() || Log::Question.parse(stored).is_some() {
+        return None;
+    }
+    let project = question.project.as_deref().unwrap_or_default();
+    Some((project.trim().to_ascii_lowercase(), stored.to_string()))
+}
+
+/// Whether `decision`'s `answers` names `question`. A numbered ref
+/// (`Q49`, `Q1004`) matches by number; a legacy ref that is not `Q<n>`
+/// matches the same text exactly, in the question's own project, unless
+/// another question there holds it too (`ambiguous`).
+pub(crate) fn answers(decision: &Memory, question: &Memory, ambiguous: &TextRefs) -> bool {
+    let Some(stored) = metadata_str(question, Log::Question.key())
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
     else {
         return false;
     };
+    let held = Log::Question.parse(stored);
     let entries = decision
         .metadata
         .get("answers")
@@ -166,14 +211,17 @@ pub(crate) fn answers(decision: &Memory, question: &Memory) -> bool {
         .flatten()
         .filter_map(serde_json::Value::as_str);
     let own = decision.project.as_deref().unwrap_or_default();
-    let global = held.0 >= Log::Question.start();
+    let global = held
+        .as_ref()
+        .is_some_and(|(n, _)| *n >= Log::Question.start());
     entries.into_iter().any(|entry| {
         let (named, reference) = crate::decision_ref::answer_ref(entry);
         let named = named.unwrap_or(own);
-        if Log::Question.parse(reference) != Some(held.clone()) {
-            return false;
-        }
-        global || in_project(question, named)
+        let same = match &held {
+            Some(h) => Log::Question.parse(reference).as_ref() == Some(h),
+            None => reference.trim() == stored && !ambiguous.holds(question),
+        };
+        same && (global || in_project(question, named))
     })
 }
 

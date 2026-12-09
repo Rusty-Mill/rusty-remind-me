@@ -16,7 +16,7 @@ use crate::db::{Result, Store};
 use crate::decision_ref::Log;
 use crate::decisions_log::{event_day, metadata_str};
 use crate::models::Memory;
-use crate::questions_log::{answering, answers, listed};
+use crate::questions_log::{answering, answers, listed, TextRefs};
 use serde::Serialize;
 
 /// Where a question sits on the screen. Ordered as the screen shows them.
@@ -109,12 +109,13 @@ pub fn view(store: &Store<'_>, query: &ViewQuery) -> Result<QuestionsView> {
 /// [`view`] over `questions` and `decisions` already read.
 pub fn view_of(questions: &[Memory], decisions: &[Memory], query: &ViewQuery) -> QuestionsView {
     let answering = answering(decisions);
+    let ambiguous = TextRefs::ambiguous(questions);
     let mut entries: Vec<QuestionEntry> = questions
         .iter()
         .filter(|q| listed(q))
         .filter(|q| in_project(q, query.project.as_deref()))
         .filter(|q| query.blocking.is_none_or(|want| is_blocking(q) == want))
-        .map(|q| entry(q, &answering))
+        .map(|q| entry(q, &answering, &ambiguous))
         .collect();
     entries.sort_by_cached_key(order_key);
     let mut counts = GroupCounts::default();
@@ -130,17 +131,18 @@ pub fn view_of(questions: &[Memory], decisions: &[Memory], query: &ViewQuery) ->
 /// The questions among `questions` that `decision` answers, as links. The
 /// Decisions screen shows them; sensitive or quarantined ones are left out.
 pub fn answered_by(decision: &Memory, questions: &[Memory]) -> Vec<RefLink> {
+    let ambiguous = TextRefs::ambiguous(questions);
     questions
         .iter()
-        .filter(|q| listed(q) && answers(decision, q))
+        .filter(|q| listed(q) && answers(decision, q, &ambiguous))
         .map(|q| link(q, Log::Question))
         .collect()
 }
 
-fn entry(question: &Memory, answering: &[&Memory]) -> QuestionEntry {
+fn entry(question: &Memory, answering: &[&Memory], ambiguous: &TextRefs) -> QuestionEntry {
     let answered_by: Vec<RefLink> = answering
         .iter()
-        .filter(|d| answers(d, question))
+        .filter(|d| answers(d, question, ambiguous))
         .map(|d| link(d, Log::Decision))
         .collect();
     let group = if !answered_by.is_empty() {
@@ -357,6 +359,60 @@ mod tests {
             answered_by(&named, &questions)[0].reference.as_deref(),
             Some("Q49")
         );
+    }
+
+    #[test]
+    fn a_legacy_ref_that_is_not_numbered_matches_its_exact_text_in_its_project() {
+        let q = |id: &str, project: &str, r: &str| {
+            memory(
+                id,
+                "question",
+                project,
+                json!({ "question_ref": r, "blocking": "n" }),
+            )
+        };
+        let questions = [
+            q("pt5", "Wheelhouse", "PT5"),
+            q("mb1", "Wheelhouse", "Q-MB1"),
+            q("pt50", "Wheelhouse", "PT50"),
+            q("blank", "Wheelhouse", " "),
+        ];
+        let mut d = decision("d", "D1060", &["PT5", "Q-MB1", " "]);
+        d.project = Some("Wheelhouse".into());
+        let other = decision("o", "D9", &["PT5"]);
+        let named = decision("n", "D10", &["Wheelhouse PT5"]);
+        let hits = |dec: &Memory| -> Vec<String> {
+            answered_by(dec, &questions)
+                .iter()
+                .filter_map(|l| l.reference.clone())
+                .collect()
+        };
+        assert_eq!(hits(&d), ["PT5", "Q-MB1"]);
+        assert!(hits(&other).is_empty());
+        assert_eq!(hits(&named), ["PT5"]);
+    }
+
+    #[test]
+    fn a_text_ref_two_questions_share_answers_neither() {
+        let q = |id: &str, r: &str| {
+            memory(
+                id,
+                "question",
+                "Wheelhouse",
+                json!({ "question_ref": r, "blocking": "y" }),
+            )
+        };
+        let questions = [q("first", "PT5"), q("second", "PT5"), q("pt6", "PT6")];
+        let mut d = decision("d", "D1060", &["PT5", "PT6"]);
+        d.project = Some("Wheelhouse".into());
+        let hits: Vec<String> = answered_by(&d, &questions)
+            .iter()
+            .filter_map(|l| l.reference.clone())
+            .collect();
+        assert_eq!(hits, ["PT6"]);
+        let view = view_of(&questions, &[d], &ViewQuery::default());
+        assert_eq!(view.counts.answered, 1);
+        assert_eq!(view.counts.open + view.counts.blocking, 2);
     }
 
     #[test]

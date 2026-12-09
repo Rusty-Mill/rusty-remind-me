@@ -78,7 +78,7 @@ jobs:
   # CI, runner disk) -- see the original workflow's comment before changing it.
   features:
     name: feature ${{ matrix.feature }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     env:
       RUSTFLAGS: -D warnings
       # This workflow strips debug info (CARGO_PROFILE_DEV_DEBUG: 0 above),
@@ -100,7 +100,9 @@ jobs:
           - { feature: local-embed, test: false, clippy: true }
           # rstack-self links libunwind's ptrace API; liblzma-dev is required
           # too (remind_me_core's build.rs asks for -llzma -- its docs/adr/0014).
-          - { feature: stack-dumps, test: true, clippy: true, apt: libunwind-dev liblzma-dev }
+          # Pinned to 24.04: ubuntu-latest became 26.04 (image 20261207), whose
+          # amd64 archive has no GNU libunwind-dev ("Unable to locate package").
+          - { feature: stack-dumps, test: true, clippy: true, apt: libunwind-dev liblzma-dev, os: ubuntu-24.04 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -170,6 +172,18 @@ jobs:
       - name: node --test
         run: node --test crates/remind_me_api/tests/dashboard_js/*.test.js
 
+  export-seals:
+    # Generated DECISIONS.md and OPEN_QUESTIONS.md end with a seal over their
+    # exact bytes (Mill Board #1712, D249); a hand edit breaks it. Store-free.
+    name: generated pack files are unedited
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Recompute each seal listed in docs/handoff/packs.tsv
+        run: scripts/check_export_seals.sh rusty-remind-me
+      - name: Unit tests for the question-fold check
+        run: python3 -I -m unittest discover -s scripts -p 'test_check_question_fold.py' -v
+
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.
   windows:
@@ -209,7 +223,7 @@ jobs:
     # The one check branch protection requires. A failed or cancelled job fails it.
     name: required-gate
     if: always()
-    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, dashboard-js, windows]
+    needs: [fmt, cargo-deny, check, features, combined-features, plugin-version, cloud-capture-hook, dashboard-js, export-seals, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job failed or was cancelled
