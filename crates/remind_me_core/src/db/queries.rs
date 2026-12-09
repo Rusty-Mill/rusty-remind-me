@@ -675,8 +675,11 @@ fn write_update(
         crate::history::capture_revision(store, &input.memory_id, &tracked, None)?;
         Memories::new(store).apply_edit(&input.memory_id, &edit)
     })?;
-    // A memory made sensitive leaves its partners' labels; a dismiss clears both sides.
-    if input.sensitive == Some(true) {
+    // A memory made sensitive or quarantined leaves its partners' labels; a dismiss clears both sides.
+    let hidden = Memories::new(store)
+        .get_live(&input.memory_id)?
+        .is_some_and(|m| !crate::contested::eligible(&m));
+    if hidden {
         crate::contested::release(store, &input.memory_id)?;
     } else if dismiss {
         crate::contested::dismiss(store, &input.memory_id)?;

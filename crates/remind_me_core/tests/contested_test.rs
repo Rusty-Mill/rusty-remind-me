@@ -203,3 +203,31 @@ fn the_brief_lists_contested_rows_up_to_the_cap() {
     assert_eq!(items.len(), contested::BRIEF_CAP);
     assert!(omitted >= 1);
 }
+
+#[test]
+fn quarantining_a_row_releases_its_partner() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (a, b) = pair(&store);
+    let hold = MemoryUpdateInput {
+        metadata: Some(json!({"rationale": "x", "quarantined": true})),
+        ..serde_json::from_value(json!({"memory_id": b})).unwrap()
+    };
+    queries::update_memory_with(&store, &hold, &StructuredFields::default()).unwrap();
+    assert!(!contested::is_contested(&get(&store, &a)));
+}
+
+#[test]
+fn resolving_one_side_as_superseded_releases_the_other() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (a, b) = pair(&store);
+    let c = decision(
+        &store,
+        "Use Valkey for the session store unrelatedly zzz",
+        &[],
+    );
+    remind_me_core::resolve::resolve_memory_superseded_by(&store, &a, "superseded", None, &c)
+        .unwrap();
+    assert!(!contested::partners(&get(&store, &b)).contains(&a));
+}

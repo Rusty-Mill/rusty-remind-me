@@ -139,6 +139,7 @@ fn resolve(
             demotes(outcome),
         )?;
         if let Some(replacement) = superseded_by {
+            crate::contested::release(store, memory_id)?;
             Memories::new(store).set_superseded_by(memory_id, replacement, Some(&now))?;
         }
         Ok::<bool, StoreError>(true)

@@ -936,6 +936,17 @@ impl<'c> Memories<'c> {
         MemoryStore::set_tags_and_metadata(&mut *self.backend.lock()?, id, tags, metadata)
     }
 
+    /// Replace `id`'s metadata as a local edit stamped `now`, so it reaches the
+    /// sync outbox, without the writer-tier quarantine rules (the caller keeps
+    /// the stored quarantine record in `metadata`). For system-owned state.
+    pub fn set_metadata_local(&self, id: &str, metadata: &Value, now: &str) -> Result<()> {
+        let edit = MemoryEdit {
+            metadata: Some(metadata.clone()),
+            ..MemoryEdit::at(now)
+        };
+        MemoryStore::apply_edit(&mut *self.backend.lock()?, id, &edit)
+    }
+
     /// See [`MemoryStore::set_superseded_by`].
     pub fn set_superseded_by(
         &self,

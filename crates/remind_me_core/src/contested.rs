@@ -63,7 +63,9 @@ pub fn rank_factor(memory: &Memory) -> f64 {
     }
 }
 
-fn eligible(m: &Memory) -> bool {
+/// Whether `memory` may carry or be named by a label: not sensitive, not
+/// quarantined.
+pub fn eligible(m: &Memory) -> bool {
     !m.sensitive && !crate::quarantine::is_quarantined(&m.metadata)
 }
 
@@ -78,7 +80,7 @@ fn write(store: &Store<'_>, m: &Memory, key: &str, list: Vec<String>) -> Result<
     } else {
         metadata[key] = json!(list);
     }
-    Memories::new(store).set_tags_and_metadata(&m.id, &m.tags, &metadata)
+    Memories::new(store).set_metadata_local(&m.id, &metadata, &chrono::Utc::now().to_rfc3339())
 }
 
 fn add(list: &mut Vec<String>, id: &str) -> bool {
@@ -97,6 +99,12 @@ pub fn mark<'a>(
     saved_id: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
+    let candidates: Vec<&str> = candidates.into_iter().collect();
+    // All sides or none: a partial write would leave a one-sided label.
+    store.atomically(|store| mark_in(store, saved_id, &candidates))
+}
+
+fn mark_in(store: &Store<'_>, saved_id: &str, candidates: &[&str]) -> Result<()> {
     let repo = Memories::new(store);
     let Some(saved) = repo.get_live(saved_id)?.filter(eligible) else {
         return Ok(());
@@ -104,7 +112,7 @@ pub fn mark<'a>(
     let mut mine = partners(&saved);
     let dismissed = ids(&saved.metadata, DISMISSED_KEY);
     let mut changed = false;
-    for id in candidates {
+    for &id in candidates {
         let Some(other) = repo.get_live(id)?.filter(eligible) else {
             continue;
         };
@@ -129,6 +137,10 @@ pub fn mark<'a>(
 /// visible set (superseded, deleted, made sensitive). Nothing is recorded as
 /// dismissed.
 pub fn release(store: &Store<'_>, id: &str) -> Result<()> {
+    store.atomically(|store| release_in(store, id))
+}
+
+fn release_in(store: &Store<'_>, id: &str) -> Result<()> {
     let repo = Memories::new(store);
     let Some(m) = repo.get_live(id)? else {
         return Ok(());
@@ -144,6 +156,10 @@ pub fn release(store: &Store<'_>, id: &str) -> Result<()> {
 /// Dismiss `id`'s flag: clear both sides and remember the pairs, so they are
 /// not flagged again.
 pub fn dismiss(store: &Store<'_>, id: &str) -> Result<()> {
+    store.atomically(|store| dismiss_in(store, id))
+}
+
+fn dismiss_in(store: &Store<'_>, id: &str) -> Result<()> {
     let repo = Memories::new(store);
     let Some(m) = repo.get_live(id)? else {
         return Ok(());
