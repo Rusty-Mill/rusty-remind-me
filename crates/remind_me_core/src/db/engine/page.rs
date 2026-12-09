@@ -300,6 +300,7 @@ impl EngineTables {
         let Some(page) = self.page.take() else {
             return Err(StoreError::Engine("no page is open".to_string()));
         };
+        self.staging.silent.clear();
         let rolled_back = self.put_back(page.before, page.rows_before);
         if rolled_back.is_err() {
             self.failed = true;

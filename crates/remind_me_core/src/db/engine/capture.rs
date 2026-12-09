@@ -93,6 +93,9 @@ pub(crate) struct Staging {
     depth: u32,
     /// The highest id the sink holds a reservation for, by sequence.
     reserved: std::collections::BTreeMap<String, i64>,
+    /// Imported core rows `(store, key)`: committed and undone like any
+    /// write, but never handed to the sink, as an import is no edit.
+    pub(super) silent: Vec<(String, Vec<u8>)>,
 }
 
 /// `table`'s write of `record` under `key`.
@@ -170,17 +173,22 @@ impl EngineTables {
     /// Hand a core batch to the sink with whatever its page held: called
     /// once the batch is committed.
     pub(crate) fn emit_batch(&mut self, batch: &Batch) -> Result<()> {
+        let silent = std::mem::take(&mut self.staging.silent);
         if self.sink.is_none() {
             return Ok(());
         }
-        let core = batch.changes.iter().map(|c| Noted {
-            change: CapturedChange {
-                table: c.store.clone(),
-                key: c.key.clone(),
-                value: c.value.clone(),
-            },
-            before: None,
-        });
+        let core = batch
+            .changes
+            .iter()
+            .filter(|c| !silent.iter().any(|(s, k)| *s == c.store && *k == c.key))
+            .map(|c| Noted {
+                change: CapturedChange {
+                    table: c.store.clone(),
+                    key: c.key.clone(),
+                    value: c.value.clone(),
+                },
+                before: None,
+            });
         self.staging.held.extend(core);
         self.flush_unless_held()
     }
@@ -272,6 +280,7 @@ impl EngineTables {
     /// Drop every held write: their outcome is settled by reopening.
     pub(crate) fn drop_held(&mut self) {
         self.staging.held.clear();
+        self.staging.silent.clear();
     }
 
     fn flush_unless_held(&mut self) -> Result<()> {
@@ -560,6 +569,37 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(ids.len(), 2, "the replayed id was not reissued: {ids:?}");
+    }
+
+    /// Importing core rows, alone or in a committed page, hands the sink
+    /// nothing, and a later edit of the same table still reaches it.
+    #[test]
+    fn imports_are_not_handed_over() {
+        use crate::db::transfer::{conformance, Group, TransferStore};
+        const CORE: [Group; 8] = [
+            Group::Feedback,
+            Group::Promotions,
+            Group::Associations,
+            Group::Deliveries,
+            Group::Sessions,
+            Group::ChatImports,
+            Group::DbsImports,
+            Group::MempalaceImports,
+        ];
+        let (mut t, log) = collecting();
+        for group in CORE {
+            let rows = conformance::rows(group);
+            t.import_row(group, &rows[0]).unwrap();
+            if let Some(row) = rows.get(1) {
+                t.begin_page().unwrap();
+                t.import_row(group, row).unwrap();
+                t.finish_page().unwrap();
+            }
+        }
+        assert!(rows_after(&log, 0).is_empty(), "imports published: {log:?}");
+        assert!(t.staging.silent.is_empty());
+        MemoryStore::insert(&mut t, &NewMemory::new("m", "x", NOW)).unwrap();
+        assert!(!rows_after(&log, 0).is_empty(), "edits still published");
     }
 
     #[test]

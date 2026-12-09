@@ -290,7 +290,19 @@ impl EngineTables {
             }
             _ => unreachable!("handled by import_row"),
         };
-        self.commit(vec![change])
+        // Durable and undoable, but unpublished: an import is no edit.
+        let batch = super::core::encode(std::slice::from_ref(&change))?;
+        let held = self.staging.silent.len();
+        let silent = batch
+            .changes
+            .iter()
+            .map(|c| (c.store.clone(), c.key.clone()));
+        self.staging.silent.extend(silent);
+        let committed = self.commit(vec![change]);
+        if committed.is_err() {
+            self.staging.silent.truncate(held);
+        }
+        committed
     }
 }
 
