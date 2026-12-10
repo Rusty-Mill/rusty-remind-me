@@ -209,7 +209,12 @@ fn a_sqlite_store_with_unapplied_wal_content_is_refused() {
 #[test]
 fn a_directory_name_with_uri_characters_still_opens() {
     let root = scratch("uri");
-    let odd = root.join("a b?c#d%e");
+    // `?` is not a legal file name character on Windows.
+    let odd = root.join(if cfg!(windows) {
+        "a b#c%d"
+    } else {
+        "a b?c#d%e"
+    });
     std::fs::create_dir(&odd).unwrap();
     let (_, sqlite) = stores(&root);
     std::fs::copy(
