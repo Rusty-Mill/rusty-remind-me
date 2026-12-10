@@ -60,6 +60,11 @@ pub struct Tally {
     pub differing: usize,
 }
 
+/// Stored groups [`compare`] does not read yet, each a finding until it does
+/// (cluster d of the transfer plan). Remove an entry when its group joins
+/// [`Group::ALL`] and the table list above.
+pub const NOT_COMPARED: [&str; 4] = ["wiki", "analytics snapshots", "outbox", "sync state"];
+
 /// What [`compare`] found.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -80,23 +85,33 @@ impl Report {
         [&self.keyword, &self.semantic, &self.hybrid]
     }
 
+    /// Lanes that never ran or only ever found nothing, when the source
+    /// holds memories: a lane that was not exercised is not parity. An empty
+    /// source has nothing to exercise.
+    pub fn lanes_unexercised(&self) -> usize {
+        let held = self.tables.first().is_some_and(|t| t.source > 0);
+        self.tallies()
+            .iter()
+            .filter(|t| held && t.run == t.empty)
+            .count()
+    }
+
     /// Everything that is not parity: the phase gate wants zero.
     pub fn findings(&self) -> usize {
-        let run: usize = self.tallies().iter().map(|t| t.run).sum();
-        let empty: usize = self.tallies().iter().map(|t| t.empty).sum();
-        let blind = usize::from(run > 0 && run == empty);
+        let lanes = self.lanes_unexercised();
         let tables = self
             .tables
             .iter()
             .filter(|t| !t.same || t.source != t.target)
             .count();
         tables
+            + NOT_COMPARED.len()
+            + lanes
             + usize::from(!self.embedding_identity_same)
             + self.vitality_off
             + self.entities_differing
             + self.log_keys_differing
             + self.tallies().iter().map(|t| t.differing).sum::<usize>()
-            + blind
     }
 }
 
@@ -362,7 +377,7 @@ mod tests {
     fn a_faithful_copy_has_zero_findings_and_real_queries() {
         let (source, target, ids) = copied();
         let report = compare(&source.store(), &target.store()).unwrap();
-        assert_eq!(report.findings(), 0, "{report:#?}");
+        assert_eq!(report.findings(), NOT_COMPARED.len(), "{report:#?}");
         assert_eq!(report.tables[0].source, ids.len());
         assert_eq!(report.vitality_checked, ids.len());
         for tally in report.tallies() {
@@ -375,7 +390,7 @@ mod tests {
     fn it_works_in_both_directions() {
         let (source, target, _) = copied();
         let report = compare(&target.store(), &source.store()).unwrap();
-        assert_eq!(report.findings(), 0, "{report:#?}");
+        assert_eq!(report.findings(), NOT_COMPARED.len(), "{report:#?}");
     }
 
     #[test]
@@ -409,20 +424,39 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_pair_has_nothing_to_find_but_a_blind_run_is_a_finding() {
+    fn an_empty_pair_has_nothing_to_find_but_an_unexercised_lane_is_a_finding() {
         let (a, b) = (engine(), sqlite());
-        assert_eq!(compare(&a.store(), &b.store()).unwrap().findings(), 0);
+        assert_eq!(
+            compare(&a.store(), &b.store()).unwrap().findings(),
+            NOT_COMPARED.len()
+        );
 
-        let blind = Report {
+        // A store with memories whose lanes never ran: one finding per lane.
+        let table = |n| TableParity {
+            table: "Memories".into(),
+            source: n,
+            target: n,
+            same: true,
+        };
+        let mut blind = Report {
+            tables: vec![table(1)],
             embedding_identity_same: true,
-            keyword: Tally {
-                run: 2,
-                empty: 2,
-                ..Tally::default()
-            },
             ..Report::default()
         };
-        assert_eq!(blind.findings(), 1);
+        assert_eq!(blind.lanes_unexercised(), 3);
+        blind.keyword.run = 2;
+        blind.keyword.empty = 2;
+        assert_eq!(
+            blind.lanes_unexercised(),
+            3,
+            "all-empty is as blind as none"
+        );
+        blind.tables = vec![table(0)];
+        assert_eq!(
+            blind.lanes_unexercised(),
+            0,
+            "an empty source has nothing to run"
+        );
     }
 
     #[test]

@@ -143,6 +143,27 @@ impl SqliteTables {
         Self::configured(conn)
     }
 
+    /// Open the database in `dir` read only: no create, no WAL or schema
+    /// statements, and any write is refused by SQLite. For the store checks,
+    /// which must not alter the copy they verify.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when there is no store in `dir`.
+    pub fn open_read_only(dir: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+            StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
+        })?;
+        Ok(Self {
+            conn,
+            failed: false,
+            poisoned: false,
+        })
+    }
+
     /// Create a new database in `dir`, refusing one that is already there.
     ///
     /// The refusal is atomic: the file is made with `O_EXCL` semantics

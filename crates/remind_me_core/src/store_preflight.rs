@@ -14,6 +14,7 @@
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store};
 use crate::embedder::{configured_embedder, ConfiguredEmbedder};
+use crate::store_parity::NOT_COMPARED;
 use crate::vectors::embedding_mismatch_info;
 use serde::Serialize;
 
@@ -42,6 +43,11 @@ pub fn run(source: &Store<'_>, target: &Store<'_>) -> Result<Vec<Check>> {
         Check::of(
             "raw row parity",
             (!differing.is_empty()).then(|| format!("differs: {}", differing.join(", "))),
+        ),
+        Check::of(
+            "table coverage",
+            (!NOT_COMPARED.is_empty())
+                .then(|| format!("not compared yet: {}", NOT_COMPARED.join(", "))),
         ),
         Check::of(
             "embedding identity",
@@ -127,7 +133,9 @@ mod tests {
     fn an_empty_pair_with_no_embedder_passes_every_check() {
         let (source, target) = pair();
         let checks = run(&source.store(), &target.store()).unwrap();
-        assert!(checks.iter().all(|c| c.failure.is_none()), "{checks:?}");
+        let failed: Vec<_> = checks.iter().filter(|c| c.failure.is_some()).collect();
+        assert_eq!(failed.len(), 1, "{checks:?}");
+        assert_eq!(failed[0].name, "table coverage");
         assert_eq!(
             identity(&target.store(), ConfiguredEmbedder::Off).unwrap(),
             None

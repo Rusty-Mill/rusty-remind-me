@@ -6,8 +6,8 @@
 //! holding it refuses us. Neither command runs start-up reconciliation, so
 //! neither can clear a vector. Output is counts and names, no ids.
 
-use remind_me_core::db::engine::EngineTables;
-use remind_me_core::db::sqlite::{holds_store, SqliteTables};
+use remind_me_core::db::engine::{self, EngineTables};
+use remind_me_core::db::sqlite::{self, SqliteTables};
 use remind_me_core::db::Database;
 use remind_me_core::{store_parity, store_preflight};
 use std::path::{Path, PathBuf};
@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 pub const USAGE: &str =
     "Usage: rusty-remind-me store <parity|preflight> --source <dir> --target <dir>\n\
 Each dir is an engine directory (memory.engine) or a SQLite store directory\n\
-(memory.sqlite). Use copies or backups, never a live store. Read only; exits 1\n\
-when there is any finding.";
+(memory.sqlite). Use copies or backups, never a live store: SQLite opens read\n\
+only, but the engine may recover its journal or upgrade on open. Exits 1 on any\n\
+finding, and parity names the groups it does not compare yet.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -65,16 +66,22 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-/// Open `dir` without start-up reconciliation. Refuses a directory that does
-/// not exist, so a typo is never read as an empty store.
+/// Open `dir` without start-up reconciliation. The directory must hold
+/// exactly one backend's files: an unrelated or empty directory is refused,
+/// so a typo is never read as an empty store. SQLite opens read only; the
+/// engine has no read-only open and may recover its journal or upgrade an
+/// old layout, so an engine directory must be a disposable copy.
 fn open(dir: &Path) -> Result<Database, Box<dyn std::error::Error>> {
-    if !dir.is_dir() {
-        return Err(format!("{} is not a directory", dir.display()).into());
-    }
-    Ok(if holds_store(dir) {
-        Database::open_unreconciled(Box::new(SqliteTables::open_existing(dir)?))
-    } else {
-        Database::open_unreconciled(Box::new(EngineTables::open(dir)?))
+    let kinds = (sqlite::holds_store(dir), engine::holds_store(dir));
+    Ok(match kinds {
+        (true, false) => Database::open_unreconciled(Box::new(SqliteTables::open_read_only(dir)?)),
+        (false, true) => Database::open_unreconciled(Box::new(EngineTables::open(dir)?)),
+        (false, false) => {
+            return Err(format!("{} holds no engine or SQLite store", dir.display()).into())
+        }
+        (true, true) => {
+            return Err(format!("{} holds both an engine and a SQLite store", dir.display()).into())
+        }
     })
 }
 
@@ -133,6 +140,10 @@ fn render(r: &store_parity::Report) -> String {
             t.run, t.empty, t.order_differs, t.differing
         );
     }
+    out += &format!(
+        "NOT COMPARED yet: {}\n",
+        store_parity::NOT_COMPARED.join(", ")
+    );
     out += &format!("findings: {}\n", r.findings());
     out
 }
@@ -175,6 +186,6 @@ mod tests {
     #[test]
     fn a_missing_directory_is_refused_not_read_as_empty() {
         let err = open(Path::new("/nonexistent/store")).err().unwrap();
-        assert!(err.to_string().contains("not a directory"));
+        assert!(err.to_string().contains("holds no engine or SQLite store"));
     }
 }
