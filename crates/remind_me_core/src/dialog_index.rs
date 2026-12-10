@@ -156,6 +156,9 @@ fn recreate(file: &Path, why: &StoreError) -> Result<SqliteDialogIndex> {
 ///
 /// [`StoreError`] as [`catch_up`] and [`rebuild`].
 pub fn reindex(store: &Store<'_>, full: bool) -> Result<Option<Reindexed>> {
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal());
+    }
     let Some(dir) = store_dir(store) else {
         return Ok(None);
     };

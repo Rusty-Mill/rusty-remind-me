@@ -6,6 +6,7 @@
 #[path = "../src/test_env.rs"]
 mod test_env;
 
+use remind_me_core::daemon::ops::{self, Op, OpReply};
 use remind_me_core::db::queries;
 use remind_me_core::scheduler::start_scheduler_for;
 use remind_me_core::vitality::record_accesses;
@@ -120,6 +121,26 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
     .unwrap_err()
     .to_string();
     assert!(refused.contains("read-only"), "{refused}");
+
+    // Writes outside the main store are refused before any file is touched.
+    let wiki_root = dir.join("wiki");
+    let wiki = remind_me_core::wiki_fs::Wiki::new(&wiki_root);
+    let page = wiki.write_page(&db.store(), "Quokka", "body", None);
+    assert!(page.unwrap_err().to_string().contains("read-only"));
+    assert!(!wiki_root.join("quokka.md").exists(), "no page file");
+    for op in [
+        Op::DialogsReindex { full: true },
+        Op::DialogsRestoreBodies { apply: true },
+        Op::WikiAutoCompile {
+            max_batches: 1,
+            allow_shrink: false,
+        },
+    ] {
+        match ops::execute_on(&db, &op) {
+            OpReply::Err(why) => assert!(why.contains("read-only"), "{why}"),
+            OpReply::Ok(v) => panic!("{op:?} ran on a read-only node: {v}"),
+        }
+    }
 
     // Background workers stand down.
     assert!(start_scheduler_for(&db.store()).is_none());
