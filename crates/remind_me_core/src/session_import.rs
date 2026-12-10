@@ -21,6 +21,8 @@ pub enum SessionFormat {
     Claude,
     /// Codex CLI `sessions/YYYY/MM/DD/rollout-*.jsonl`.
     Codex,
+    /// Antigravity (`agy`) `brain/<session>/.system_generated/logs/transcript_full.jsonl`.
+    Antigravity,
 }
 
 impl SessionFormat {
@@ -29,8 +31,9 @@ impl SessionFormat {
         match name {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "antigravity" => Ok(Self::Antigravity),
             other => Err(format!(
-                "unknown session format {other:?} (claude or codex)"
+                "unknown session format {other:?} (claude, codex or antigravity)"
             )),
         }
     }
@@ -43,6 +46,7 @@ impl SessionFormat {
         match self {
             Self::Claude => None,
             Self::Codex => Some("codex"),
+            Self::Antigravity => Some("antigravity"),
         }
     }
 
@@ -59,13 +63,16 @@ impl SessionFormat {
         if codex || (kind.is_none() && first.get("instructions").is_some()) {
             return Some(Self::Codex);
         }
+        if first.get("step_index").is_some() && first.get("source").is_some() {
+            return Some(Self::Antigravity);
+        }
         first.get("message").is_some().then_some(Self::Claude)
     }
 }
 
-/// Codex session files under `dir`: `rollout-*.jsonl` at any depth, sorted.
-/// An unreadable folder is returned in the second list, not fatal.
-pub fn codex_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+/// Files under `dir` that `keep` accepts, at any depth, sorted. An unreadable
+/// folder is returned in the second list, not fatal.
+fn walk(dir: &Path, keep: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let (mut files, mut failed) = (Vec::new(), Vec::new());
     let mut pending = vec![dir.to_path_buf()];
     while let Some(folder) = pending.pop() {
@@ -79,7 +86,7 @@ pub fn codex_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
         for path in entries.flatten().map(|e| e.path()) {
             if path.is_dir() {
                 pending.push(path);
-            } else if is_rollout(&path) {
+            } else if keep(&path) {
                 files.push(path);
             }
         }
@@ -89,12 +96,40 @@ pub fn codex_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     (files, failed)
 }
 
-fn is_rollout(path: &Path) -> bool {
-    path.extension().is_some_and(|x| x == "jsonl")
-        && path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("rollout-"))
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+}
+
+/// Codex session files under `dir`: `rollout-*.jsonl` at any depth.
+pub fn codex_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    walk(dir, &|p| {
+        p.extension().is_some_and(|x| x == "jsonl") && file_name(p).starts_with("rollout-")
+    })
+}
+
+/// Antigravity session files under `dir`: each session's
+/// `transcript_full.jsonl`, or its compact `transcript.jsonl` when it has no
+/// full one (the same steps, so either keys the same session). The raw
+/// `chunks` slices are never sessions.
+pub fn antigravity_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    walk(dir, &|p| match file_name(p) {
+        "transcript_full.jsonl" => true,
+        "transcript.jsonl" => !p.with_file_name("transcript_full.jsonl").exists(),
+        _ => false,
+    })
+}
+
+/// The session id of an Antigravity log: the `<uuid>` of
+/// `brain/<uuid>/.system_generated/logs/<file>`. The records carry none.
+pub fn antigravity_session_id(path: &Path) -> Option<String> {
+    let logs = path.parent()?;
+    let generated = logs.parent()?;
+    (file_name(logs) == "logs" && file_name(generated) == ".system_generated")
+        .then(|| generated.parent().map(file_name).map(str::to_string))
+        .flatten()
+        .filter(|id| !id.is_empty())
 }
 
 /// Injected context Codex records as user turns: not something the user said.
@@ -156,6 +191,75 @@ pub fn codex_to_transcript(raw: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// An Antigravity log (agy 1.5.x, compact or full) as Claude Code transcript
+/// JSONL, keyed by `session_id` (the records carry none, nor a cwd or branch).
+///
+/// Kept: `USER_INPUT` as the user's turn; `PLANNER_RESPONSE` as the
+/// assistant's, its text and each tool call as a `tool_use` block (a turn of
+/// nothing but calls stays). Dropped: `thinking`, tool results (`GENERIC`),
+/// `SYSTEM_MESSAGE` and `CHECKPOINT` records. The compact log stringifies
+/// every argument value and may cut `tool_calls` to a string; a cut list
+/// yields no calls. A line that is not JSON is skipped.
+pub fn antigravity_to_transcript(raw: &str, session_id: &str) -> String {
+    let mut out = String::new();
+    for record in raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+    {
+        let (role, blocks) = match record["type"].as_str() {
+            Some("USER_INPUT") => ("user", text_block(&record)),
+            Some("PLANNER_RESPONSE") => {
+                let mut blocks = text_block(&record);
+                let calls = record["tool_calls"].as_array().into_iter().flatten();
+                blocks.extend(calls.map(antigravity_call));
+                ("assistant", blocks)
+            }
+            _ => continue,
+        };
+        if blocks.is_empty() {
+            continue;
+        }
+        let line = json!({
+            "type": role,
+            "uuid": format!("{session_id}-{}", record["step_index"]),
+            "sessionId": session_id,
+            "timestamp": record.get("created_at"),
+            "message": {"role": role, "content": blocks},
+        });
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// The record's non-blank `content` as one text block, or none.
+fn text_block(record: &Value) -> Vec<Value> {
+    match record["content"].as_str().map(str::trim) {
+        Some(text) if !text.is_empty() => vec![json!({"type": "text", "text": text})],
+        _ => Vec::new(),
+    }
+}
+
+/// An Antigravity tool call as a `tool_use` block. `CommandLine` and `Path`
+/// are what the shared summary reads as `command` and `file_path`; a compact
+/// log's stringified values are parsed back where they are JSON.
+fn antigravity_call(call: &Value) -> Value {
+    let mut input = serde_json::Map::new();
+    for (key, value) in call["args"].as_object().into_iter().flatten() {
+        let value = match value.as_str().map(serde_json::from_str::<Value>) {
+            Some(Ok(parsed)) => parsed,
+            _ => value.clone(),
+        };
+        let key = match key.as_str() {
+            "CommandLine" => "command",
+            "Path" => "file_path",
+            other => other,
+        };
+        input.insert(key.to_string(), value);
+    }
+    json!({"type": "tool_use", "name": call["name"].as_str().unwrap_or("unknown"), "input": input})
 }
 
 /// The role and Claude-style content blocks of one Codex item, if it is part
@@ -290,8 +394,68 @@ mod tests {
         assert!(jsonl.contains("\"sessionId\":\"old-1\""));
     }
 
+    fn antigravity_log(compact: bool) -> String {
+        [
+            json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-10T10:00:00Z", "content": "fix the build"}),
+            json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-10T10:00:01Z", "model": "m", "thinking": "hmm",
+                "tool_calls": [{"name": "run_command", "args": {
+                    "CommandLine": if compact { "\"cargo build\"" } else { "cargo build" },
+                    "WaitMsBeforeAsync": if compact { json!("5000") } else { json!(5000) }}}]}),
+            json!({"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "ERROR",
+                "created_at": "t", "content": "boom", "error": "boom"}),
+            json!({"step_index": 3, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+                "created_at": "t", "content": "task done"}),
+            json!({"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "t", "tool_calls": "<truncated 9 bytes>", "truncated_fields": ["tool_calls"]}),
+            json!({"step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "t", "content": "Fixed."}),
+        ]
+        .iter()
+        .map(|v| format!("{v}\n"))
+        .collect()
+    }
+
+    #[test]
+    fn antigravity_compact_and_full_give_the_same_turns() {
+        let compact = antigravity_to_transcript(&antigravity_log(true), "sess-1");
+        let full = antigravity_to_transcript(&antigravity_log(false), "sess-1");
+        assert_eq!(compact, full, "stringified args are unquoted");
+        let lines: Vec<Value> = full
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3, "user, call-only turn, final reply");
+        assert_eq!(lines[0]["sessionId"], "sess-1");
+        assert_eq!(lines[0]["message"]["content"][0]["text"], "fix the build");
+        let call = &lines[1]["message"]["content"][0];
+        assert_eq!(
+            (call["name"].as_str(), call["input"]["command"].as_str()),
+            (Some("run_command"), Some("cargo build"))
+        );
+        assert_eq!(lines[2]["message"]["content"][0]["text"], "Fixed.");
+        assert!(!full.contains("hmm") && !full.contains("boom") && !full.contains("task done"));
+    }
+
+    #[test]
+    fn antigravity_session_id_comes_from_the_path() {
+        let p = Path::new(
+            "/h/.gemini/antigravity-cli/brain/7f13/.system_generated/logs/transcript_full.jsonl",
+        );
+        assert_eq!(antigravity_session_id(p).as_deref(), Some("7f13"));
+        assert_eq!(
+            antigravity_session_id(Path::new("/x/transcript.jsonl")),
+            None
+        );
+    }
+
     #[test]
     fn sniff_tells_the_formats_apart() {
+        assert_eq!(
+            SessionFormat::sniff(&antigravity_log(false)),
+            Some(SessionFormat::Antigravity)
+        );
         assert_eq!(SessionFormat::sniff(&rollout()), Some(SessionFormat::Codex));
         let claude = json!({"type": "user", "message": {"role": "user", "content": "hi"}});
         assert_eq!(
@@ -301,5 +465,9 @@ mod tests {
         assert_eq!(SessionFormat::sniff("{\"type\":\"summary\"}"), None);
         assert_eq!(SessionFormat::sniff(""), None);
         assert!(SessionFormat::parse("gemini").is_err());
+        assert_eq!(
+            SessionFormat::parse("antigravity"),
+            Ok(SessionFormat::Antigravity)
+        );
     }
 }

@@ -123,8 +123,10 @@ pub fn capture_messages(
 /// read or stored is reported in `failed` and the walk goes on.
 ///
 /// `format` picks the log format: `Claude` reads `dir/*/*.jsonl`, `Codex`
-/// every `rollout-*.jsonl` under `dir`, and `None` both, each file read as
-/// its first record says. Codex sessions are stamped client `codex`.
+/// every `rollout-*.jsonl` under `dir`, `Antigravity` every session's
+/// transcript under `dir`, and `None` all of them, each file read as its
+/// first record says. Codex and Antigravity sessions are stamped client
+/// `codex` and `antigravity`.
 pub fn import_sessions(
     store: &Store<'_>,
     dir: &Path,
@@ -163,13 +165,21 @@ fn discover(dir: &Path, format: Option<SessionFormat>) -> Result<Discovered> {
     if format != Some(SessionFormat::Codex) {
         found = session_files(dir)?;
     }
-    if format != Some(SessionFormat::Claude) {
-        let (files, failed) = session_import::codex_files(dir);
-        found.files.extend(files);
-        found.failed.extend(failed);
-        found.files.sort();
-        found.files.dedup();
+    let others = [
+        (SessionFormat::Codex, session_import::codex_files(dir)),
+        (
+            SessionFormat::Antigravity,
+            session_import::antigravity_files(dir),
+        ),
+    ];
+    for (kind, (files, failed)) in others {
+        if format.is_none() || format == Some(kind) {
+            found.files.extend(files);
+            found.failed.extend(failed);
+        }
     }
+    found.files.sort();
+    found.files.dedup();
     Ok(found)
 }
 
@@ -260,6 +270,15 @@ fn read_session_as(
     let raw = match format {
         SessionFormat::Claude => raw,
         SessionFormat::Codex => session_import::codex_to_transcript(&raw),
+        SessionFormat::Antigravity => {
+            let id = session_import::antigravity_session_id(path).ok_or_else(|| {
+                StoreError::Invalid(format!(
+                    "cannot tell the session of {} (expected brain/<session>/.system_generated/logs/)",
+                    path.display()
+                ))
+            })?;
+            session_import::antigravity_to_transcript(&raw, &id)
+        }
     };
     let parsed = transcript::parse(&raw);
     if parsed.messages == 0 {
@@ -675,6 +694,53 @@ mod tests {
         );
         // The pin ends with the import: the next write is not stamped codex.
         assert_ne!(crate::sync::configured_client(), "codex");
+    }
+
+    #[test]
+    fn antigravity_sessions_import_once_stamped_antigravity_from_the_full_log() {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let root = std::env::temp_dir().join(format!("rrm_agy_{}", uuid::Uuid::new_v4().simple()));
+        let logs = root
+            .join("brain")
+            .join("7f13-aa")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(logs.join("chunks")).unwrap();
+        let line = |v: Value| format!("{v}\n");
+        let log = [
+            json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "list files"}),
+            json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]}),
+        ]
+        .map(line)
+        .concat();
+        std::fs::write(logs.join("transcript_full.jsonl"), &log).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), &log).unwrap();
+        std::fs::write(logs.join("chunks").join("00000000.jsonl"), &log).unwrap();
+
+        let first = import_sessions(&store, &root, None).unwrap();
+        assert_eq!(
+            (&first["imported"], &first["failed"]),
+            (&json!(1), &json!([]))
+        );
+        let memories = episodes::session_memories(&store, "7f13-aa").unwrap();
+        assert_eq!(memories.len(), 2);
+        assert!(memories
+            .iter()
+            .all(|m| m.client.as_deref() == Some("antigravity")));
+        let dialog = memories
+            .iter()
+            .find(|m| m.metadata["type"] == "dialog")
+            .unwrap();
+        assert!(
+            dialog.content.contains("list files") && dialog.content.contains("tool: run_command")
+        );
+        let again = import_sessions(&store, &root, Some(SessionFormat::Antigravity)).unwrap();
+        assert_eq!(
+            (&again["imported"], &again["skipped"]),
+            (&json!(0), &json!(1))
+        );
     }
 
     #[test]
