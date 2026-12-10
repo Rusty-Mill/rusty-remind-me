@@ -270,6 +270,15 @@ fn read_manifest(package: &Path) -> Result<HashMap<String, ManifestRow>> {
 /// Check the store files in `dir` against `manifest`: the same rows, each
 /// with its canonical hash and an intact blob. The row count.
 fn check(dir: &Path, manifest: &HashMap<String, ManifestRow>) -> Result<u64> {
+    // A damaged index leaves the scan below unchanged: ask SQLite too.
+    let findings = crate::db::sqlite::integrity_findings(&dir.join(DIALOGS_FILE))?;
+    if !findings.is_empty() {
+        return Err(StoreError::Invalid(format!(
+            "{} fails its integrity check: {}",
+            dir.display(),
+            findings.join("; ")
+        )));
+    }
     let store = SqliteDialogs::open_read_only(&dir.join(DIALOGS_FILE))?;
     let blobs = BlobStore::new(dir.join(BLOBS));
     let mut rows = 0_u64;
@@ -454,6 +463,21 @@ mod tests {
         );
         let d2 = log.store().get("d2").unwrap().unwrap();
         assert_eq!(log.body(&d2).unwrap(), "world");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_index_fails_verify_though_the_scan_is_unchanged() {
+        let root = scratch("index");
+        let store = store_with_dialogs(&root);
+        let package = root.join("b.dialogs");
+        create(&store, &package).unwrap();
+        let file = package.join(DIALOGS_FILE);
+        let mut bytes = std::fs::read(&file).unwrap();
+        let at = bytes.len() - 1024;
+        bytes[at..].fill(0xA5);
+        std::fs::write(&file, bytes).unwrap();
+        assert!(verify(&package).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
