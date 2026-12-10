@@ -300,13 +300,16 @@ fn package_artifacts(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage
     )
 }
 
+/// Builds a companion package from its store directory; the row count.
+type PackageFn = fn(&Path, &Path) -> crate::db::Result<u64>;
+
 /// A companion store's package at `{dir}/{stem}.{extension}`: the one shape
 /// dialogs and artifacts share. `source` is its directory, `file` the
 /// SQLite file whose presence says the store exists.
 fn package_companion(
     source: Option<PathBuf>,
     file: &str,
-    (extension, create): (&str, fn(&Path, &Path) -> crate::db::Result<u64>),
+    (extension, create): (&str, PackageFn),
     dir: &Path,
     stem: &str,
 ) -> DialogPackage {
