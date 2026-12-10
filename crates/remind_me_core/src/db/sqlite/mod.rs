@@ -76,9 +76,9 @@ pub fn holds_store(dir: &Path) -> bool {
 
 /// `path` percent-encoded for a `file:` URI: everything but unreserved
 /// characters and `/` is escaped, so `?`, `#` and `%` in a name stay data.
-fn uri_path(path: &Path) -> String {
+fn uri_path(path: &str) -> String {
     let mut out = String::new();
-    for b in path.to_string_lossy().bytes() {
+    for b in path.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
                 out.push(b as char)
@@ -172,6 +172,24 @@ impl SqliteTables {
     pub fn open_read_only(dir: &Path) -> Result<Self> {
         let file = dir.join(FILE);
         let wal = dir.join(format!("{FILE}-wal"));
+        // The WAL check and the URI must name the same file: a symlinked
+        // database would have its WAL beside the target, and a path that is
+        // not UTF-8 cannot be written into the URI without loss.
+        if file
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(StoreError::Invalid(format!(
+                "{} is a symbolic link; verify the real file, so its WAL can be checked",
+                file.display()
+            )));
+        }
+        let Some(file_text) = file.to_str() else {
+            return Err(StoreError::Invalid(format!(
+                "{} is not a UTF-8 path and cannot be opened immutable",
+                dir.display()
+            )));
+        };
         if wal.metadata().is_ok_and(|m| m.len() > 0) {
             return Err(StoreError::Invalid(format!(
                 "{} has unapplied WAL content; verify a checkpointed copy, not a store that was in use",
@@ -181,7 +199,7 @@ impl SqliteTables {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let uri = format!("file:{}?mode=ro&immutable=1", uri_path(&file));
+        let uri = format!("file:{}?mode=ro&immutable=1", uri_path(file_text));
         let conn = Connection::open_with_flags(uri, flags).map_err(|e| {
             StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
         })?;

@@ -220,3 +220,37 @@ fn a_directory_name_with_uri_characters_still_opens() {
     .unwrap();
     assert!(remind_me_core::db::sqlite::SqliteTables::open_read_only(&odd).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_database_file_or_a_non_utf8_path_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = scratch("link");
+    let (_, sqlite) = stores(&root);
+    let linked = root.join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink(
+        sqlite.join("remind_me.sqlite3"),
+        linked.join("remind_me.sqlite3"),
+    )
+    .unwrap();
+    let open = remind_me_core::db::sqlite::SqliteTables::open_read_only;
+    assert!(open(&linked)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("symbolic link"));
+
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    std::fs::create_dir(&odd).unwrap();
+    std::fs::copy(
+        sqlite.join("remind_me.sqlite3"),
+        odd.join("remind_me.sqlite3"),
+    )
+    .unwrap();
+    assert!(open(&odd)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("not a UTF-8 path"));
+}
