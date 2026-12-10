@@ -533,7 +533,8 @@ pub fn build_vitality_report(store: &Store<'_>) -> Result<VitalityReport> {
 /// time (see `effective_vitality_sql`), so the column is a convenience for
 /// reporting rather than something retrieval depends on.
 pub fn record_accesses(store: &Store<'_>, memory_ids: &[String]) -> Result<usize> {
-    if memory_ids.is_empty() {
+    // A read-only node serves reads without reinforcing what it reads.
+    if memory_ids.is_empty() || store.is_read_only() {
         return Ok(0);
     }
 

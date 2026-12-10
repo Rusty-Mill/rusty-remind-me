@@ -299,6 +299,11 @@ impl Wiki {
         log_note: Option<&str>,
         expect: Option<&Expect>,
     ) -> Result<std::result::Result<WikiWriteOutcome, WikiDeleteOutcome>> {
+        // The page files are outside the store's fence: refuse before the
+        // first file is touched, not after the index write fails.
+        if store.is_read_only() {
+            return Err(crate::db::node_mode::refusal());
+        }
         let slug = slugify(title);
         if RESERVED_SLUGS.contains(&slug.as_str()) {
             return Ok(Err(WikiDeleteOutcome::Reserved));
@@ -369,6 +374,9 @@ impl Wiki {
 
     /// Delete a page's file and its index rows.
     pub fn delete_page(&self, store: &Store<'_>, title_or_slug: &str) -> Result<WikiDeleteOutcome> {
+        if store.is_read_only() {
+            return Err(crate::db::node_mode::refusal());
+        }
         let slug = slugify(title_or_slug);
         if RESERVED_SLUGS.contains(&slug.as_str()) {
             return Ok(WikiDeleteOutcome::Reserved);
@@ -389,6 +397,9 @@ impl Wiki {
 
     /// Regenerate `index.md` from the current pages.
     pub fn rebuild_index(&self, store: &Store<'_>) -> Result<String> {
+        if store.is_read_only() {
+            return Err(crate::db::node_mode::refusal());
+        }
         let rows = WikiIndex::new(store).summaries_by_title()?;
 
         let mut lines = vec![

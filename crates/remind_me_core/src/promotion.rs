@@ -1083,6 +1083,9 @@ impl NudgeHandle {
 /// webhook (#56) convention. Also `None` for an in-memory database, which
 /// lives only as long as its `Database`.
 pub fn start_nudge_for(store: &Store<'_>) -> Option<NudgeHandle> {
+    if store.is_read_only() {
+        return None;
+    }
     let interval = nudge_interval()?;
     Some(start_nudge(store.secondary_source()?, interval))
 }

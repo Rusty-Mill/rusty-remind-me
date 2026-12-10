@@ -78,6 +78,9 @@ pub struct SqliteTables {
     /// Set when a savepoint inside an open transaction could not be put
     /// back: that transaction may hold half of it, so it must not commit.
     poisoned: bool,
+    /// Set by [`SqliteTables::open_existing_read_only`]: the connection
+    /// refuses every write.
+    read_only: bool,
 }
 
 impl SqliteTables {
@@ -185,6 +188,55 @@ impl SqliteTables {
         Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
     }
 
+    /// The existing database in `dir`, opened so that **nothing on disk
+    /// changes** (read-only node mode, [`crate::db::node_mode`]): the file
+    /// is opened `READ_ONLY` and `immutable=1`, so SQLite takes no lock and
+    /// creates no `-wal`, `-shm` or journal file, and sets no journal mode.
+    /// `query_only` is set on top. The schema is verified, not created.
+    ///
+    /// Immutable means SQLite assumes nothing else changes the file while it
+    /// is open, so this is for a copy or a cleanly closed store, never one
+    /// another process has open. It refuses (touching nothing) when a
+    /// `-wal`, `-shm` or `-journal` file stands beside the database: those
+    /// mean a live, crashed or uncheckpointed store, whose newest rows the
+    /// file alone does not hold.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when there is no store, a sidecar exists, or
+    /// the schema is incomplete; [`StoreError::Engine`] otherwise.
+    pub fn open_existing_read_only(dir: &Path) -> Result<Self> {
+        let file = dir.join(FILE);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = file.clone().into_os_string();
+            sidecar.push(suffix);
+            if Path::new(&sidecar).exists() {
+                return Err(StoreError::Invalid(format!(
+                    "{} exists beside the store: it is open, crashed or not checkpointed, and \
+                     a read-only node will not read it without changing it. Stop the writer \
+                     or use a backup copy",
+                    Path::new(&sidecar).display()
+                )));
+            }
+        }
+        let uri = format!("file:{}?immutable=1", uri_path(&file));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(uri, flags).map_err(|e| {
+            StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
+        })?;
+        conn.execute_batch("PRAGMA query_only = ON;")
+            .map_err(sqlite_error)?;
+        verify_schema(&conn)?;
+        Ok(Self {
+            conn,
+            failed: false,
+            poisoned: false,
+            read_only: true,
+        })
+    }
+
     fn with_schema(conn: Connection) -> Result<Self> {
         for schema in SCHEMAS {
             conn.execute_batch(schema).map_err(sqlite_error)?;
@@ -193,6 +245,7 @@ impl SqliteTables {
             conn,
             failed: false,
             poisoned: false,
+            read_only: false,
         })
     }
 
@@ -273,6 +326,10 @@ impl SqliteTables {
 /// `BEGIN IMMEDIATE`, so a second writer waits and readers in other
 /// connections see it whole or not at all.
 impl Backend for SqliteTables {
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Narrow reads; see [`SqliteTables::observe_for_refine`].
     fn refine_observation(
         &self,
@@ -512,9 +569,47 @@ fn held_error(e: rusqlite::Error) -> StoreError {
     ))
 }
 
+/// `path` as the path part of a `file:` URI: `%`, `?` and `#` escaped.
+fn uri_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23")
+}
+
+/// Every object the schema creates exists in `conn`: the check a read-only
+/// open makes in place of creating them. `CREATE ... IF NOT EXISTS` is not a
+/// no-op on a fenced connection for virtual tables and triggers, so the
+/// expected names come from the same schema run on a scratch database.
+fn verify_schema(conn: &Connection) -> Result<()> {
+    const NAMES: &str = "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'";
+    let names = |c: &Connection| -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = c.prepare(NAMES).map_err(sqlite_error)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
+    };
+    let scratch = SqliteTables::open_in_memory()?;
+    let missing: Vec<String> = names(&scratch.conn)?
+        .difference(&names(conn)?)
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "the SQLite store lacks {} and a read-only node cannot create them: open it once \
+         writable (without REMIND_ME_READ_ONLY)",
+        missing.join(", ")
+    )))
+}
+
 /// A SQLite failure as the store's error. `Engine` names the storage
 /// backend that failed; adding a variant would change the public enum.
 pub(crate) fn sqlite_error(e: rusqlite::Error) -> StoreError {
+    if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly)) {
+        return super::node_mode::refusal();
+    }
     StoreError::Engine(format!("sqlite: {e}"))
 }
 

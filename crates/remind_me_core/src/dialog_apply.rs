@@ -205,6 +205,9 @@ fn append_batch(
     batch: &[Append],
     applied: &mut Applied,
 ) -> Result<()> {
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal());
+    }
     let memories = Memories::new(store);
     let mut log = DialogLog::new(
         SqliteDialogs::open(dir)?,

@@ -107,6 +107,12 @@ impl<'a> Store<'a> {
         ))
     }
 
+    /// Whether this node is read-only: every write is refused, so callers
+    /// that only write on the side (access recording, workers) skip it.
+    pub fn is_read_only(&self) -> bool {
+        self.backend.read_only()
+    }
+
     /// The database file this store stands beside, or `None` in memory.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
