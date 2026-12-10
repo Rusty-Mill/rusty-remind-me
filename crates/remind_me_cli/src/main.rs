@@ -6,6 +6,7 @@ mod copy_store;
 mod daemon;
 mod session;
 mod store_cmd;
+mod store_compare;
 
 use daemon::Store;
 use remind_me_api::ApiServer;
@@ -1518,8 +1519,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             "store" => match store_cmd::parse(&args[2..]) {
-                Ok(parsed) if store_cmd::run(&parsed)? == 0 => {}
-                Ok(_) => std::process::exit(1),
+                Ok(verb) => {
+                    if store_cmd::run(&verb, &db_path)? {
+                        std::process::exit(1);
+                    }
+                }
                 Err(message) => {
                     eprintln!("{message}");
                     std::process::exit(1);
@@ -2181,7 +2185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             cmd => {
-                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, research, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, import-claude-export, context, brief, impact-export, export, decisions", cmd);
+                eprintln!("Unknown subcommand: {}. Available: configure, daemon, api, remote, admin, server, search, add, list, get, entity, entity-duplicates, wiki-write, wiki-read, wiki-import, wiki-compile, topics, artifacts, research, routing, stats, dialogs, resolve, session, capture-transcript, import-sessions, import-claude-export, context, brief, impact-export, export, decisions, store", cmd);
                 std::process::exit(1);
             }
         }

@@ -144,6 +144,12 @@ pub trait Backend:
     /// The backend's error naming what could not be copied.
     fn backup_to(&self, dest: &Path) -> Result<()>;
 
+    /// The extension of a backup directory this backend writes, so a
+    /// listing and a restore tell the stores apart: `engine` or `sqlite`.
+    fn backup_extension(&self) -> &'static str {
+        "engine"
+    }
+
     /// What the refinement flag reads (D104), in one call:
     /// - `settled_captures`: how many distinct `capture_id`s
     ///   [`CurationStore::undecomposed`] lists rows for (sessions, not rows);

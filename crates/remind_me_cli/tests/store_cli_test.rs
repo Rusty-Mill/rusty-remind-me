@@ -1,260 +1,106 @@
-//! `store parity` and `store preflight` on a real engine directory and a real
-//! SQLite directory, run through the binary.
+//! `store check`, `store restore` and `store verify` end to end (R4 plan,
+//! phase A): a SQLite node is backed up, checked, restored as a new node and
+//! damaged, and the exit status follows the findings.
 
-use remind_me_core::db::engine::EngineTables;
+use remind_me_core::db::memories::{Memories, NewMemory};
 use remind_me_core::db::sqlite::SqliteTables;
-use remind_me_core::db::vectors::Vectors;
-use remind_me_core::db::{queries, Database};
-use remind_me_core::models::MemoryAddInput;
-use remind_me_core::store_copy;
+use remind_me_core::db::{store_kind::sqlite_dir, Database};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rrm-store-cli-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// An engine directory with memories and vectors, and a SQLite copy of it.
-fn stores(root: &Path) -> (PathBuf, PathBuf) {
-    let (engine_dir, sqlite_dir) = (root.join("memory.engine"), root.join("memory.sqlite"));
-    let source = Database::open_unreconciled(Box::new(EngineTables::open(&engine_dir).unwrap()));
-    let target = Database::open_unreconciled(Box::new(SqliteTables::create(&sqlite_dir).unwrap()));
-    for text in ["storage engines compared", "latency budget for servers"] {
-        let store = source.store();
-        let id = queries::add_memory(
-            &store,
-            MemoryAddInput {
-                content: text.into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .id;
-        Vectors::new(&store)
-            .put(&id, 0, &1.0f32.to_le_bytes().repeat(4))
-            .unwrap();
-    }
-    store_copy::copy(&source.store(), &target.store()).unwrap();
-    (engine_dir, sqlite_dir)
-}
-
-fn store(args: &[&str], root: &Path) -> Output {
+fn store(db: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rusty-remind-me"))
         .arg("store")
         .args(args)
-        .env("REMIND_ME_DB_PATH", root.join("never.db"))
+        .env("REMIND_ME_DB_PATH", db)
         .env("REMIND_ME_DAEMON", "0")
-        .env_remove("REMIND_ME_EMBEDDING_BACKEND")
         .output()
         .expect("the CLI binary should be runnable")
 }
 
-fn text(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
+/// A SQLite node with one memory, backed up; the backup's path.
+fn backed_up_node(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let db = root.join("memory.db");
+    let live = Database::create_sqlite(&db).expect("create");
+    let row = NewMemory::new("m1".to_string(), "text".to_string(), "2026-12-01T00:00:00Z");
+    Memories::new(&live.store()).insert(&row).expect("insert");
+    drop(live);
+    let live = Database::open_backend(
+        Box::new(SqliteTables::open_existing(&sqlite_dir(&db)).expect("open")),
+        Some(db.clone()),
+    )
+    .expect("database");
+    let outcome = remind_me_core::backup::create_backup(&live.store(), "cli").expect("backup");
+    let receipt = root.join("receipt.json");
+    std::fs::write(&receipt, serde_json::to_string(&outcome).expect("json")).expect("receipt");
+    (db, PathBuf::from(outcome.path), receipt)
 }
 
 #[test]
-fn a_faithful_copy_has_zero_findings() {
-    let root = scratch("ok");
-    let (engine, sqlite) = stores(&root);
-    let (e, s) = (engine.to_str().unwrap(), sqlite.to_str().unwrap());
-    let parity = store(&["parity", "--source", e, "--target", s], &root);
-    let findings = format!(
-        "findings: {}",
-        remind_me_core::store_parity::NOT_COMPARED.len()
-    );
-    assert!(text(&parity).contains(&findings), "{}", text(&parity));
-    assert!(!text(&parity).contains("DIFF"), "{}", text(&parity));
-    // Both directions.
-    let back = store(&["parity", "--source", s, "--target", e], &root);
-    assert!(text(&back).contains(&findings), "{}", text(&back));
-    // Vectors are stored and no embedder is configured: preflight fails on identity only.
-    let pre = store(&["preflight", "--source", e, "--target", s], &root);
-    let out = text(&pre);
-    assert!(out.contains("pass  raw row parity"), "{out}");
-    assert!(out.contains("FAIL  embedding identity"), "{out}");
-    assert!(out.contains("pass  table coverage"), "{out}");
-    assert_eq!(pre.status.code(), Some(1));
-    assert!(
-        !root.join("never.db").exists(),
-        "the node's own store must not be touched"
-    );
-}
+fn check_restore_and_verify_follow_the_files() {
+    let root = std::env::temp_dir().join(format!("rrm-store-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("scratch dir");
+    let (db, backup, receipt) = backed_up_node(&root);
+    let backup_arg = backup.to_str().expect("utf-8");
 
-#[test]
-fn a_changed_target_exits_one_and_names_the_table() {
-    let root = scratch("diff");
-    let (engine, sqlite) = stores(&root);
-    {
-        let target =
-            Database::open_unreconciled(Box::new(SqliteTables::open_existing(&sqlite).unwrap()));
-        Vectors::new(&target.store())
-            .put("stray", 0, &[0, 0, 0, 0])
-            .unwrap();
-    }
-    let out = store(
+    let verified = store(&db, &["verify", backup_arg]);
+    assert!(verified.status.success(), "{verified:?}");
+    let checked = store(&db, &["check", "--backup", backup_arg]);
+    assert!(checked.status.success(), "{checked:?}");
+
+    // The receipt says no companions were written: a main-only backup is
+    // valid, and a package that shows up anyway fails the check.
+    let receipt_arg = receipt.to_str().expect("utf-8");
+    let with_receipt = ["check", "--backup", backup_arg, "--receipt", receipt_arg];
+    let ok = store(&db, &with_receipt);
+    assert!(ok.status.success(), "{ok:?}");
+    std::fs::create_dir(backup.with_extension("dialogs")).expect("stray package");
+    assert_eq!(store(&db, &with_receipt).status.code(), Some(1));
+    std::fs::remove_dir(backup.with_extension("dialogs")).expect("remove");
+
+    let into = root.join("restored");
+    let restored = store(
+        &db,
         &[
-            "parity",
-            "--source",
-            engine.to_str().unwrap(),
-            "--target",
-            sqlite.to_str().unwrap(),
+            "restore",
+            backup_arg,
+            "--into",
+            into.to_str().expect("utf-8"),
         ],
-        &root,
     );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out).contains("DIFF  VecChunks"), "{}", text(&out));
-}
-
-#[test]
-fn a_missing_directory_or_bad_usage_exits_nonzero_and_creates_nothing() {
-    let root = scratch("bad");
-    let gone = root.join("typo");
-    let out = store(
-        &[
-            "parity",
-            "--source",
-            gone.to_str().unwrap(),
-            "--target",
-            gone.to_str().unwrap(),
-        ],
-        &root,
-    );
-    assert!(!out.status.success());
-    let out = store(
-        &[
-            "parity",
-            "--source",
-            gone.to_str().unwrap(),
-            "--target",
-            root.to_str().unwrap(),
-        ],
-        &root,
-    );
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("holds no engine or SQLite store"));
-    assert!(!gone.exists());
-    // An existing but empty directory is no store either, and stays empty.
-    let empty = root.join("empty");
-    std::fs::create_dir(&empty).unwrap();
-    let out = store(
-        &[
-            "parity",
-            "--source",
-            empty.to_str().unwrap(),
-            "--target",
-            root.to_str().unwrap(),
-        ],
-        &root,
-    );
-    assert!(!out.status.success());
-    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
-}
-
-/// Every file under `dir` with its size and modified time.
-fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    let mut all: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| {
-            let e = e.unwrap();
-            let m = e.metadata().unwrap();
-            (e.path(), m.len(), m.modified().unwrap())
-        })
-        .collect();
-    all.sort();
-    all
-}
-
-#[test]
-fn the_sqlite_side_is_opened_immutable_and_its_directory_is_left_as_it_was() {
-    let root = scratch("ro");
-    let (engine, sqlite) = stores(&root);
-    let before = listing(&sqlite);
-    let args = [
-        "parity",
-        "--source",
-        engine.to_str().unwrap(),
-        "--target",
-        sqlite.to_str().unwrap(),
-    ];
-    store(&args, &root);
-    store(&["preflight", args[1], args[2], args[3], args[4]], &root);
-    assert_eq!(
-        listing(&sqlite),
-        before,
-        "no sidecar created, nothing modified"
-    );
-
-    let db = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite).unwrap();
-    let store = Database::open_unreconciled(Box::new(db));
-    assert!(Vectors::new(&store.store())
-        .put("m", 0, &[0, 0, 0, 0])
-        .is_err());
-}
-
-#[test]
-fn a_sqlite_store_with_unapplied_wal_content_is_refused() {
-    let root = scratch("wal");
-    let (_, sqlite) = stores(&root);
-    std::fs::write(sqlite.join("remind_me.sqlite3-wal"), b"pending").unwrap();
-    let err = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite)
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("unapplied WAL"), "{err}");
-}
-
-#[test]
-fn a_directory_name_with_uri_characters_still_opens() {
-    let root = scratch("uri");
-    // `?` is not a legal file name character on Windows.
-    let odd = root.join(if cfg!(windows) {
-        "a b#c%d"
+    // Restore needs a rename that refuses to replace: only these targets.
+    let can_restore = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if can_restore {
+        assert!(restored.status.success(), "{restored:?}");
+        assert!(String::from_utf8_lossy(&restored.stdout).contains("\"memories\": 1"));
+        assert!(into.join("memory.sqlite").is_dir());
     } else {
-        "a b?c#d%e"
-    });
-    std::fs::create_dir(&odd).unwrap();
-    let (_, sqlite) = stores(&root);
-    std::fs::copy(
-        sqlite.join("remind_me.sqlite3"),
-        odd.join("remind_me.sqlite3"),
-    )
-    .unwrap();
-    assert!(remind_me_core::db::sqlite::SqliteTables::open_read_only(&odd).is_ok());
-}
+        assert_eq!(restored.status.code(), Some(1), "refused, not half done");
+        assert!(!into.exists());
+    }
+    let again = store(
+        &db,
+        &[
+            "restore",
+            backup_arg,
+            "--into",
+            into.to_str().expect("utf-8"),
+        ],
+    );
+    assert_eq!(again.status.code(), Some(1), "never over an existing node");
 
-#[cfg(unix)]
-#[test]
-fn a_symlinked_database_file_or_a_non_utf8_path_is_refused() {
-    use std::os::unix::ffi::OsStrExt;
-    let root = scratch("link");
-    let (_, sqlite) = stores(&root);
-    let linked = root.join("linked");
-    std::fs::create_dir(&linked).unwrap();
-    std::os::unix::fs::symlink(
-        sqlite.join("remind_me.sqlite3"),
-        linked.join("remind_me.sqlite3"),
-    )
-    .unwrap();
-    let open = remind_me_core::db::sqlite::SqliteTables::open_read_only;
-    assert!(open(&linked)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("symbolic link"));
-
-    let odd = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
-    std::fs::create_dir(&odd).unwrap();
-    std::fs::copy(
-        sqlite.join("remind_me.sqlite3"),
-        odd.join("remind_me.sqlite3"),
-    )
-    .unwrap();
-    assert!(open(&odd)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("not a UTF-8 path"));
+    let file = backup.join("remind_me.sqlite3");
+    let mut bytes = std::fs::read(&file).expect("read");
+    let mid = bytes.len() / 2;
+    bytes[mid..mid + 2048].fill(0xA5);
+    std::fs::write(&file, bytes).expect("damage");
+    let damaged = store(&db, &["check", "--backup", backup_arg]);
+    assert_eq!(damaged.status.code(), Some(1), "{damaged:?}");
+    assert_eq!(store(&db, &["verify", backup_arg]).status.code(), Some(1));
+    assert_eq!(store(&db, &["bogus"]).status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&root);
 }

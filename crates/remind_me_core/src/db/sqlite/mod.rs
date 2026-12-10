@@ -67,7 +67,7 @@ const SCHEMAS: &[&str] = &[
 ];
 
 /// The database file inside a SQLite backend's directory.
-const FILE: &str = "remind_me.sqlite3";
+pub const FILE: &str = "remind_me.sqlite3";
 
 /// Whether `dir` holds a SQLite backend's database file.
 pub fn holds_store(dir: &Path) -> bool {
@@ -451,9 +451,69 @@ impl Backend for SqliteTables {
         let file = dest.join(FILE);
         self.conn
             .execute("VACUUM INTO ?1", [file.to_string_lossy()])
-            .map(drop)
-            .map_err(sqlite_error)
+            .map_err(sqlite_error)?;
+        // Flushed, then read back: a backup nobody checked is not one.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| StoreError::Engine(format!("sqlite: {}: {e}", file.display())))?;
+        let findings = integrity_findings(&file)?;
+        if findings.is_empty() {
+            return Ok(());
+        }
+        Err(StoreError::Engine(format!(
+            "sqlite: the backup {} failed its check: {}",
+            file.display(),
+            findings.join("; ")
+        )))
     }
+
+    fn backup_extension(&self) -> &'static str {
+        "sqlite"
+    }
+}
+
+/// What SQLite's own checks say about the database file `file`, read-only:
+/// every `integrity_check` row other than `ok`, and every
+/// `foreign_key_check` violation. Empty when the file is sound.
+///
+/// # Errors
+///
+/// [`StoreError::Engine`] if the file cannot be opened or read (a running
+/// daemon holds it exclusively: check a backup instead).
+pub fn integrity_findings(file: &Path) -> Result<Vec<String>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(file, flags).map_err(sqlite_error)?;
+    let mut findings: Vec<String> = all(&conn, "PRAGMA integrity_check", [], |r| r.get(0))?;
+    findings.retain(|row| row != "ok");
+    let violations: Vec<(String, i64)> = all(&conn, "PRAGMA foreign_key_check", [], |r| {
+        Ok((r.get(0)?, r.get(2).unwrap_or(0)))
+    })?;
+    findings.extend(
+        violations
+            .into_iter()
+            .map(|(table, _)| format!("foreign key violation in {table}")),
+    );
+    Ok(findings)
+}
+
+/// How many memories the database file `file` holds, read-only.
+///
+/// # Errors
+///
+/// [`StoreError::Engine`] if the file cannot be opened or has no
+/// `memories` table.
+pub fn memory_count(file: &Path) -> Result<u64> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(file, flags)
+        .and_then(|c| c.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get::<_, i64>(0)))
+        .map(|n| n.try_into().unwrap_or(0))
+        .map_err(sqlite_error)
 }
 
 /// Statement helpers shared by every adapter, so each port method is its

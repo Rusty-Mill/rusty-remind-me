@@ -1,150 +1,148 @@
-//! `rusty-remind-me store parity|preflight --source <dir> --target <dir>`
-//! (R4, card #1756): read-only checks that a copied store matches its source.
+//! `rusty-remind-me store`: check, restore and verify the SQLite store (R4).
 //!
-//! Point both at copies or backups, never at a live store directory: an
-//! engine directory is opened as the engine opens it, and a running node
-//! holding it refuses us. Neither command runs start-up reconciliation, so
-//! neither can clear a vector. Output is counts and names, no ids.
+//! None of these opens the store as a node does (that runs housekeeping
+//! that writes), and none touches a running daemon: they read files and
+//! write only a new directory. Exit status is 1 on any finding.
 
-use remind_me_core::db::engine::{self, EngineTables};
-use remind_me_core::db::sqlite::{self, SqliteTables};
-use remind_me_core::db::Database;
-use remind_me_core::{store_parity, store_preflight};
+use crate::store_compare::{self, Kind};
+use remind_me_core::{artifact_backup, dialog_backup, store_tools};
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str =
-    "Usage: rusty-remind-me store <parity|preflight> --source <dir> --target <dir>\n\
-Each dir is an engine directory (memory.engine) or a SQLite store directory\n\
-(memory.sqlite). Use copies or backups, never a live store: SQLite opens read\n\
-only, but the engine may recover its journal or upgrade on open. Exits 1 on any\n\
-finding, and parity names any group it does not compare.";
+pub const USAGE: &str = "Usage:\n\
+  rusty-remind-me store check [--backup DIR [--receipt FILE]]\n\
+      SQLite integrity and foreign-key checks on the main, dialog and artifact\n\
+      files, and every body re-hashed. Default: the configured node (stop the\n\
+      daemon first, it holds the file). --backup DIR checks a backup and its sibling packages.\n\
+      --receipt FILE is the JSON `admin backup` printed for that backup: with it a\n\
+      package the run wrote that is missing, or one it did not write, fails. Without\n\
+      it only packages present are checked, so green is not proof of full-node coverage.\n\
+  rusty-remind-me store restore BACKUP --into DIR [--receipt FILE]\n\
+      Restore a `.sqlite` backup and the `.dialogs` and `.artifacts` packages\n\
+      beside it as a new node directory DIR (it must not exist), then check it.\n\
+  rusty-remind-me store verify PACKAGE\n\
+      Check a `.dialogs`, `.artifacts` or `.sqlite` backup without restoring it.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A parsed `store` command.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Verb {
-    Parity,
-    Preflight,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Args {
-    pub verb: Verb,
-    pub source: PathBuf,
-    pub target: PathBuf,
+    Check {
+        backup: Option<(PathBuf, Option<PathBuf>)>,
+    },
+    Restore {
+        backup: PathBuf,
+        into: PathBuf,
+        receipt: Option<PathBuf>,
+    },
+    Verify {
+        package: PathBuf,
+    },
+    Compare(store_compare::Args),
 }
 
 /// Parse the arguments after `store`.
-pub fn parse(args: &[String]) -> Result<Args, String> {
-    let fail = |why: String| format!("Error: {why}\n{USAGE}");
-    let verb = match args.first().map(String::as_str) {
-        Some("parity") => Verb::Parity,
-        Some("preflight") => Verb::Preflight,
-        other => return Err(fail(format!("unknown store command {other:?}"))),
-    };
-    let (mut source, mut target) = (None, None);
-    let mut rest = args[1..].iter();
-    while let Some(flag) = rest.next() {
-        let slot = match flag.as_str() {
-            "--source" => &mut source,
-            "--target" => &mut target,
-            other => return Err(fail(format!("unknown argument {other:?}"))),
-        };
-        let value = rest
-            .next()
-            .ok_or_else(|| fail(format!("{flag} expects a value")))?;
-        *slot = Some(PathBuf::from(value));
+pub fn parse(args: &[String]) -> Result<Verb, String> {
+    let usage = || USAGE.to_string();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["check"] => Ok(Verb::Check { backup: None }),
+        ["check", "--backup", dir] => Ok(Verb::Check {
+            backup: Some((dir.into(), None)),
+        }),
+        ["check", "--backup", dir, "--receipt", receipt] => Ok(Verb::Check {
+            backup: Some((dir.into(), Some(receipt.into()))),
+        }),
+        ["restore", backup, "--into", into] => Ok(Verb::Restore {
+            backup: backup.into(),
+            into: into.into(),
+            receipt: None,
+        }),
+        ["restore", backup, "--into", into, "--receipt", receipt] => Ok(Verb::Restore {
+            backup: backup.into(),
+            into: into.into(),
+            receipt: Some(receipt.into()),
+        }),
+        ["verify", package] => Ok(Verb::Verify {
+            package: package.into(),
+        }),
+        [kind @ ("parity" | "preflight"), "--source", source, "--target", target] => {
+            let kind = if *kind == "parity" {
+                Kind::Parity
+            } else {
+                Kind::Preflight
+            };
+            store_compare::Args::new(kind, source, target)
+                .map(Verb::Compare)
+                .map_err(|e| format!("Error: {e}\n{USAGE}"))
+        }
+        _ => Err(usage()),
     }
-    let (Some(source), Some(target)) = (source, target) else {
-        return Err(fail("--source and --target are required".into()));
-    };
-    if source == target {
-        return Err(fail("--source and --target are the same directory".into()));
-    }
-    Ok(Args {
-        verb,
-        source,
-        target,
-    })
 }
 
-/// Open `dir` without start-up reconciliation. The directory must hold
-/// exactly one backend's files: an unrelated or empty directory is refused,
-/// so a typo is never read as an empty store. SQLite opens read only; the
-/// engine has no read-only open and may recover its journal or upgrade an
-/// old layout, so an engine directory must be a disposable copy.
-fn open(dir: &Path) -> Result<Database, Box<dyn std::error::Error>> {
-    let kinds = (sqlite::holds_store(dir), engine::holds_store(dir));
-    Ok(match kinds {
-        (true, false) => Database::open_unreconciled(Box::new(SqliteTables::open_read_only(dir)?)),
-        (false, true) => Database::open_unreconciled(Box::new(EngineTables::open(dir)?)),
-        (false, false) => {
-            return Err(format!("{} holds no engine or SQLite store", dir.display()).into())
+/// Run `verb`, print its JSON report and return whether it found a problem.
+pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let (report, failed) = match verb {
+        // Parity and preflight print text, not JSON.
+        Verb::Compare(args) => return store_compare::run(args),
+        Verb::Check { backup: None } => {
+            let report = store_tools::check(db_path)?;
+            let failed = report.findings() > 0;
+            (serde_json::to_value(report)?, failed)
         }
-        (true, true) => {
-            return Err(format!("{} holds both an engine and a SQLite store", dir.display()).into())
+        Verb::Check {
+            backup: Some((dir, receipt)),
+        } => {
+            let report = store_tools::check_backup(dir, read_receipt(receipt)?.as_ref())?;
+            let failed = report.findings() > 0;
+            (serde_json::to_value(report)?, failed)
         }
-    })
+        Verb::Restore {
+            backup,
+            into,
+            receipt,
+        } => {
+            let restored = store_tools::restore(backup, into, read_receipt(receipt)?.as_ref())?;
+            let failed = restored.check.findings() > 0;
+            (serde_json::to_value(restored)?, failed)
+        }
+        Verb::Verify { package } => (verify(package)?, false),
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(failed)
 }
 
-/// Run the command, printing its report. The count of findings.
-pub fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
-    let (source, target) = (open(&args.source)?, open(&args.target)?);
-    let (source, target) = (source.store(), target.store());
-    match args.verb {
-        Verb::Preflight => {
-            let checks = store_preflight::run(&source, &target)?;
-            for check in &checks {
-                match &check.failure {
-                    None => println!("pass  {}", check.name),
-                    Some(why) => println!("FAIL  {}: {why}", check.name),
-                }
+/// The outcome `admin backup` printed, from `path`.
+fn read_receipt(
+    path: &Option<PathBuf>,
+) -> Result<Option<remind_me_core::backup::BackupOutcome>, Box<dyn std::error::Error>> {
+    let Some(path) = path else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let receipt = serde_json::from_str(&text)
+        .map_err(|e| format!("{}: not an `admin backup` outcome: {e}", path.display()))?;
+    Ok(Some(receipt))
+}
+
+/// Verify a package by its extension; a mismatch is an error (exit 1).
+fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let ext = package.extension().and_then(|e| e.to_str());
+    let rows = match ext {
+        Some(dialog_backup::EXTENSION) => dialog_backup::verify(package)?,
+        Some(artifact_backup::EXTENSION) => artifact_backup::verify(package)?,
+        Some("sqlite") => {
+            let report = store_tools::check_backup(package, None)?;
+            if report.findings() > 0 {
+                return Err(format!("{report:?}").into());
             }
-            Ok(checks.iter().filter(|c| c.failure.is_some()).count())
+            report.store.rows
         }
-        Verb::Parity => {
-            let report = store_parity::compare(&source, &target)?;
-            print!("{}", render(&report));
-            Ok(report.findings())
+        _ => {
+            return Err(format!(
+                "{}: not a .dialogs, .artifacts or .sqlite backup",
+                package.display()
+            )
+            .into())
         }
-    }
-}
-
-fn render(r: &store_parity::Report) -> String {
-    let mut out = String::new();
-    for t in &r.tables {
-        let mark = if t.same && t.source == t.target {
-            "same"
-        } else {
-            "DIFF"
-        };
-        out += &format!("{mark}  {}: {} / {}\n", t.table, t.source, t.target);
-    }
-    let yes = |same: bool| if same { "same" } else { "DIFF" };
-    out += &format!("{}  embedding identity\n", yes(r.embedding_identity_same));
-    out += &format!(
-        "vitality: {} checked, {} off by more than {:e}\n",
-        r.vitality_checked,
-        r.vitality_off,
-        store_parity::VITALITY_TOLERANCE
-    );
-    out += &format!(
-        "entities: {} checked, {} differ; log keys differing: {}\n",
-        r.entities_checked, r.entities_differing, r.log_keys_differing
-    );
-    for (name, t) in [
-        ("keyword", &r.keyword),
-        ("semantic", &r.semantic),
-        ("hybrid", &r.hybrid),
-    ] {
-        out += &format!(
-            "{name}: {} run, {} empty, {} reordered, {} differing\n",
-            t.run, t.empty, t.order_differs, t.differing
-        );
-    }
-    if !store_parity::NOT_COMPARED.is_empty() {
-        out += &format!("NOT COMPARED: {}\n", store_parity::NOT_COMPARED.join(", "));
-    }
-    out += &format!("findings: {}\n", r.findings());
-    out
+    };
+    Ok(serde_json::json!({ "package": package, "rows": rows }))
 }
 
 #[cfg(test)]
@@ -156,35 +154,67 @@ mod tests {
     }
 
     #[test]
-    fn both_verbs_parse_with_both_directories() {
-        let a = parse(&args(&["parity", "--source", "e", "--target", "s"])).unwrap();
-        assert_eq!(a.verb, Verb::Parity);
-        assert_eq!((a.source, a.target), ("e".into(), "s".into()));
-        let a = parse(&args(&["preflight", "--target", "s", "--source", "e"])).unwrap();
-        assert_eq!(a.verb, Verb::Preflight);
-    }
-
-    #[test]
-    fn a_missing_flag_value_stray_argument_or_same_directory_is_refused() {
-        for (list, want) in [
-            (&["parity", "--source", "e"][..], "required"),
-            (&["parity", "--source"], "expects a value"),
-            (&["parity", "x"], "unknown argument"),
-            (&["copy"], "unknown store command"),
-            (&[], "unknown store command"),
-            (
-                &["parity", "--source", "d", "--target", "d"],
-                "same directory",
-            ),
+    fn the_verbs_parse_and_anything_else_prints_the_usage() {
+        assert_eq!(parse(&args(&["check"])), Ok(Verb::Check { backup: None }));
+        assert_eq!(
+            parse(&args(&["check", "--backup", "b.sqlite"])),
+            Ok(Verb::Check {
+                backup: Some(("b.sqlite".into(), None))
+            })
+        );
+        assert_eq!(
+            parse(&args(&["restore", "b.sqlite", "--into", "n"])),
+            Ok(Verb::Restore {
+                backup: "b.sqlite".into(),
+                into: "n".into(),
+                receipt: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "restore",
+                "b",
+                "--into",
+                "n",
+                "--receipt",
+                "r.json"
+            ])),
+            Ok(Verb::Restore {
+                backup: "b".into(),
+                into: "n".into(),
+                receipt: Some("r.json".into())
+            })
+        );
+        assert_eq!(
+            parse(&args(&["check", "--backup", "b", "--receipt", "r.json"])),
+            Ok(Verb::Check {
+                backup: Some(("b".into(), Some("r.json".into())))
+            })
+        );
+        assert_eq!(
+            parse(&args(&["verify", "b.dialogs"])),
+            Ok(Verb::Verify {
+                package: "b.dialogs".into()
+            })
+        );
+        assert!(matches!(
+            parse(&args(&["preflight", "--source", "a", "--target", "b"])),
+            Ok(Verb::Compare(a)) if a.kind == Kind::Preflight
+        ));
+        for bad in [
+            &[][..],
+            &["restore", "b"],
+            &["restore", "b", "--to", "n"],
+            &["check", "x"],
+            &["parity"],
+            &["parity", "--source", "d", "--target", "d"],
         ] {
-            let err = parse(&args(list)).unwrap_err();
-            assert!(err.contains(want), "{list:?}: {err}");
+            assert!(parse(&args(bad)).unwrap_err().contains("Usage"), "{bad:?}");
         }
     }
 
     #[test]
-    fn a_missing_directory_is_refused_not_read_as_empty() {
-        let err = open(Path::new("/nonexistent/store")).err().unwrap();
-        assert!(err.to_string().contains("holds no engine or SQLite store"));
+    fn an_unknown_package_kind_is_refused() {
+        assert!(verify(Path::new("b.zip")).is_err());
     }
 }
