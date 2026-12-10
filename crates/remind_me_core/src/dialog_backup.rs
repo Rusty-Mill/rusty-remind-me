@@ -151,7 +151,7 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<()> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-fn rename_new(_from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename_new(_from: &Path, to: &Path) -> Result<()> {
     Err(unsupported(to))
 }
 
