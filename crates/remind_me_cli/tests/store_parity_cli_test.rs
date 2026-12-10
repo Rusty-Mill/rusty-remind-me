@@ -42,7 +42,14 @@ fn stores(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn store(args: &[&str], root: &Path) -> Output {
+    // The binary's temp directory is private to the test, so what it leaves
+    // behind can be counted.
+    let tmp = root.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     Command::new(env!("CARGO_BIN_EXE_rusty-remind-me"))
+        .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
         .arg("store")
         .args(args)
         .env("REMIND_ME_DB_PATH", root.join("never.db"))
@@ -172,7 +179,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 fn the_sqlite_side_is_opened_immutable_and_its_directory_is_left_as_it_was() {
     let root = scratch("ro");
     let (engine, sqlite) = stores(&root);
-    let before = listing(&sqlite);
+    let (before, engine_before) = (listing(&sqlite), listing(&engine));
     let args = [
         "parity",
         "--source",
@@ -186,6 +193,16 @@ fn the_sqlite_side_is_opened_immutable_and_its_directory_is_left_as_it_was() {
         listing(&sqlite),
         before,
         "no sidecar created, nothing modified"
+    );
+    assert_eq!(
+        listing(&engine),
+        engine_before,
+        "the engine directory is copied, never opened"
+    );
+    assert_eq!(
+        std::fs::read_dir(root.join("tmp")).unwrap().count(),
+        0,
+        "scratch copies are removed"
     );
 
     let db = remind_me_core::db::sqlite::SqliteTables::open_existing_read_only(&sqlite).unwrap();

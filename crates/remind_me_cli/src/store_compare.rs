@@ -1,10 +1,10 @@
 //! `rusty-remind-me store parity|preflight --source <dir> --target <dir>`
 //! (R4, card #1756): read-only checks that a copied store matches its source.
 //!
-//! Point both at copies or backups, never at a live store directory. SQLite
-//! opens immutable; the engine has no read-only open and may recover its
-//! journal or upgrade an old layout, so an engine directory must be a
-//! disposable copy. Neither command runs start-up reconciliation, so
+//! Point both at backups, never at a live store directory. SQLite opens
+//! immutable. The engine has no read-only open, so an engine directory is
+//! copied to the temp directory and the copy is opened: the supplied
+//! directory is only read. Neither command runs start-up reconciliation, so
 //! neither can clear a vector. Output is counts and names, no ids.
 
 use remind_me_core::db::engine::{self, EngineTables};
@@ -40,31 +40,87 @@ impl Args {
     }
 }
 
+/// A store opened for comparison. An engine directory is opened from a
+/// private copy in the temp directory, because the engine has no read-only
+/// open (it recovers its journal and upgrades old layouts), so the supplied
+/// directory is never opened and stays as it was.
+struct Opened {
+    /// Declared first, so it drops, and unmaps the copy, before `scratch`.
+    db: Database,
+    scratch: Option<Scratch>,
+}
+
+/// A directory removed on drop.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Open `dir` without start-up reconciliation. The directory must hold
 /// exactly one backend's files: an unrelated or empty directory is refused,
-/// so a typo is never read as an empty store. SQLite opens read only; the
-/// engine has no read-only open and may recover its journal or upgrade an
-/// old layout, so an engine directory must be a disposable copy.
-fn open(dir: &Path) -> Result<Database, Box<dyn std::error::Error>> {
+/// so a typo is never read as an empty store. SQLite opens immutable; an
+/// engine directory is copied first (see [`Opened`]), so it must be
+/// quiescent: a backup, or a store no process is writing.
+fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
     let kinds = (sqlite::holds_store(dir), engine::holds_store(dir));
-    Ok(match kinds {
-        (true, false) => {
-            Database::open_unreconciled(Box::new(SqliteTables::open_existing_read_only(dir)?))
+    match kinds {
+        (true, false) => Ok(Opened {
+            db: Database::open_unreconciled(Box::new(SqliteTables::open_existing_read_only(dir)?)),
+            scratch: None,
+        }),
+        (false, true) => {
+            let scratch = Scratch(scratch_dir());
+            copy_dir(dir, &scratch.0).map_err(|e| format!("copying {}: {e}", dir.display()))?;
+            let tables = EngineTables::open(&scratch.0)?;
+            Ok(Opened {
+                db: Database::open_unreconciled(Box::new(tables)),
+                scratch: Some(scratch),
+            })
         }
-        (false, true) => Database::open_unreconciled(Box::new(EngineTables::open(dir)?)),
-        (false, false) => {
-            return Err(format!("{} holds no engine or SQLite store", dir.display()).into())
-        }
+        (false, false) => Err(format!("{} holds no engine or SQLite store", dir.display()).into()),
         (true, true) => {
-            return Err(format!("{} holds both an engine and a SQLite store", dir.display()).into())
+            Err(format!("{} holds both an engine and a SQLite store", dir.display()).into())
         }
-    })
+    }
+}
+
+/// A fresh path under the temp directory, unique per process and call.
+fn scratch_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("rrm-store-compare-{}-{n}", std::process::id()))
+}
+
+/// Copy the files of `from` into the new directory `to`, reading `from`
+/// only. Subdirectories are copied too; links are refused rather than
+/// followed out of the tree.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else if kind.is_file() {
+            std::fs::copy(&src, &dst)?;
+        } else {
+            return Err(std::io::Error::other(format!(
+                "{} is a link or special file",
+                src.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Run the command, printing its report. Whether there was a finding.
 pub fn run(args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
     let (source, target) = (open(&args.source)?, open(&args.target)?);
-    let (source, target) = (source.store(), target.store());
+    let (source, target) = (source.db.store(), target.db.store());
     match args.kind {
         Kind::Preflight => {
             let checks = store_preflight::run(&source, &target)?;
