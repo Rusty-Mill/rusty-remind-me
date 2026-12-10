@@ -17,7 +17,7 @@
 
 use crate::db::entities::Entities;
 use crate::db::memories::Memories;
-use crate::db::transfer::{Group, Transfer};
+use crate::db::transfer::Group;
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store};
 use crate::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
@@ -326,6 +326,7 @@ mod tests {
     use super::*;
     use crate::db::engine::EngineTables;
     use crate::db::sqlite::SqliteTables;
+    use crate::db::transfer::Transfer;
     use crate::db::{queries, Database};
     use crate::models::MemoryAddInput;
     use crate::store_copy;
