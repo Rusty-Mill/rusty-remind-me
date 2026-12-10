@@ -74,21 +74,6 @@ pub fn holds_store(dir: &Path) -> bool {
     dir.join(FILE).is_file()
 }
 
-/// `path` percent-encoded for a `file:` URI: everything but unreserved
-/// characters and `/` is escaped, so `?`, `#` and `%` in a name stay data.
-fn uri_path(path: &str) -> String {
-    let mut out = String::new();
-    for b in path.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 /// Every table group's rows in one SQLite database.
 pub struct SqliteTables {
     conn: Connection,
@@ -161,58 +146,6 @@ impl SqliteTables {
         Self::configured(conn)
     }
 
-    /// Open the database in `dir` immutable: SQLite writes nothing at all,
-    /// not even `-wal` or `-shm` sidecars, and sees only the main file. A
-    /// store with pending WAL content would be read as it was before that
-    /// content, so one is refused; check out a checkpointed copy (a backup
-    /// made with `VACUUM INTO` is). For the store checks, which must not
-    /// alter the copy they verify.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Invalid`] when there is no store in `dir`, or it holds
-    /// a non-empty `-wal` file.
-    pub fn open_read_only(dir: &Path) -> Result<Self> {
-        let file = dir.join(FILE);
-        let wal = dir.join(format!("{FILE}-wal"));
-        // The WAL check and the URI must name the same file: a symlinked
-        // database would have its WAL beside the target, and a path that is
-        // not UTF-8 cannot be written into the URI without loss.
-        if file
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
-        {
-            return Err(StoreError::Invalid(format!(
-                "{} is a symbolic link; verify the real file, so its WAL can be checked",
-                file.display()
-            )));
-        }
-        let Some(file_text) = file.to_str() else {
-            return Err(StoreError::Invalid(format!(
-                "{} is not a UTF-8 path and cannot be opened immutable",
-                dir.display()
-            )));
-        };
-        if wal.metadata().is_ok_and(|m| m.len() > 0) {
-            return Err(StoreError::Invalid(format!(
-                "{} has unapplied WAL content; verify a checkpointed copy, not a store that was in use",
-                dir.display()
-            )));
-        }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let uri = format!("file:{}?mode=ro&immutable=1", uri_path(file_text));
-        let conn = Connection::open_with_flags(uri, flags).map_err(|e| {
-            StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
-        })?;
-        Ok(Self {
-            conn,
-            failed: false,
-            poisoned: false,
-        })
-    }
-
     /// Create a new database in `dir`, refusing one that is already there.
     ///
     /// The refusal is atomic: the file is made with `O_EXCL` semantics
@@ -279,6 +212,24 @@ impl SqliteTables {
     /// the schema is incomplete; [`StoreError::Engine`] otherwise.
     pub fn open_existing_read_only(dir: &Path) -> Result<Self> {
         let file = dir.join(FILE);
+        // The sidecar checks and the URI must name the same file: a
+        // symlinked database has its sidecars beside the target, and a path
+        // that is not UTF-8 cannot be written into the URI without loss.
+        if file
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(StoreError::Invalid(format!(
+                "{} is a symbolic link; open the real file, so its sidecars can be checked",
+                file.display()
+            )));
+        }
+        if file.to_str().is_none() {
+            return Err(StoreError::Invalid(format!(
+                "{} is not a UTF-8 path and cannot be opened immutable",
+                dir.display()
+            )));
+        }
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut sidecar = file.clone().into_os_string();
             sidecar.push(suffix);

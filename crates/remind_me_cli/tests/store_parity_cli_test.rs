@@ -188,7 +188,7 @@ fn the_sqlite_side_is_opened_immutable_and_its_directory_is_left_as_it_was() {
         "no sidecar created, nothing modified"
     );
 
-    let db = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite).unwrap();
+    let db = remind_me_core::db::sqlite::SqliteTables::open_existing_read_only(&sqlite).unwrap();
     let store = Database::open_unreconciled(Box::new(db));
     assert!(Vectors::new(&store.store())
         .put("m", 0, &[0, 0, 0, 0])
@@ -200,10 +200,10 @@ fn a_sqlite_store_with_unapplied_wal_content_is_refused() {
     let root = scratch("wal");
     let (_, sqlite) = stores(&root);
     std::fs::write(sqlite.join("remind_me.sqlite3-wal"), b"pending").unwrap();
-    let err = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite)
+    let err = remind_me_core::db::sqlite::SqliteTables::open_existing_read_only(&sqlite)
         .err()
         .unwrap();
-    assert!(err.to_string().contains("unapplied WAL"), "{err}");
+    assert!(err.to_string().contains("exists beside the store"), "{err}");
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn a_directory_name_with_uri_characters_still_opens() {
         odd.join("remind_me.sqlite3"),
     )
     .unwrap();
-    assert!(remind_me_core::db::sqlite::SqliteTables::open_read_only(&odd).is_ok());
+    assert!(remind_me_core::db::sqlite::SqliteTables::open_existing_read_only(&odd).is_ok());
 }
 
 #[cfg(unix)]
@@ -238,7 +238,7 @@ fn a_symlinked_database_file_or_a_non_utf8_path_is_refused() {
         linked.join("remind_me.sqlite3"),
     )
     .unwrap();
-    let open = remind_me_core::db::sqlite::SqliteTables::open_read_only;
+    let open = remind_me_core::db::sqlite::SqliteTables::open_existing_read_only;
     assert!(open(&linked)
         .err()
         .unwrap()

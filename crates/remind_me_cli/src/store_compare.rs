@@ -48,7 +48,9 @@ impl Args {
 fn open(dir: &Path) -> Result<Database, Box<dyn std::error::Error>> {
     let kinds = (sqlite::holds_store(dir), engine::holds_store(dir));
     Ok(match kinds {
-        (true, false) => Database::open_unreconciled(Box::new(SqliteTables::open_read_only(dir)?)),
+        (true, false) => {
+            Database::open_unreconciled(Box::new(SqliteTables::open_existing_read_only(dir)?))
+        }
         (false, true) => Database::open_unreconciled(Box::new(EngineTables::open(dir)?)),
         (false, false) => {
             return Err(format!("{} holds no engine or SQLite store", dir.display()).into())
