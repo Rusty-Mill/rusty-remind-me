@@ -50,6 +50,9 @@ impl CompactorHandle {
 ///
 /// A message when the thread cannot be spawned.
 pub fn start_compactor(db: Arc<Database>) -> Result<Option<CompactorHandle>, String> {
+    if db.store().is_read_only() {
+        return Ok(None);
+    }
     let Some(interval) = compact_interval() else {
         return Ok(None);
     };

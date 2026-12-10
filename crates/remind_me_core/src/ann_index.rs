@@ -99,6 +99,9 @@ mod backend {
     ///
     /// Explicit: nothing calls this from a search path.
     pub fn build(store: &Store<'_>) -> Result<usize, String> {
+        if store.is_read_only() {
+            return Err(crate::db::node_mode::refusal().to_string());
+        }
         let Some(path) = index_path(store) else {
             return Err(
                 "this database is in-memory, so there is nowhere to persist an index".into(),

@@ -438,6 +438,9 @@ pub fn require(store: &Store<'_>, list: &BoardList, name: &str) -> Result<String
 /// thread. `None` when [`URL_ENV`] is unset, the store is in memory, or the
 /// config is incomplete (reported).
 pub fn start_refresher_for(store: &Store<'_>) -> Option<RefresherHandle> {
+    if store.is_read_only() {
+        return None;
+    }
     let path = cache_path(store)?;
     let board = match HttpBoard::from_env() {
         Ok(board) => board?,

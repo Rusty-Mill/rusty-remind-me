@@ -20,6 +20,7 @@ pub mod history;
 pub mod imports;
 pub mod legacy_sqlite;
 pub mod memories;
+pub mod node_mode;
 pub mod outbox;
 pub mod promotions;
 pub mod queries;
@@ -293,7 +294,18 @@ impl Database {
         }
         // After a strip, shadow and off would read stub text (D229).
         crate::dialog_strip::refuse_unless_primary(path)?;
-        if store_kind::StoreKind::from_env()? == store_kind::StoreKind::Sqlite {
+        let kind = store_kind::StoreKind::from_env()?;
+        if node_mode::from_env()? {
+            return match kind {
+                store_kind::StoreKind::Sqlite => Self::open_sqlite_read_only(path),
+                store_kind::StoreKind::Engine => Err(StoreError::Invalid(format!(
+                    "{} needs {}=sqlite: the engine cannot be opened without writing",
+                    node_mode::ENV,
+                    store_kind::ENV
+                ))),
+            };
+        }
+        if kind == store_kind::StoreKind::Sqlite {
             return Self::open_sqlite(path);
         }
         let dir = engine_dir(path);
@@ -320,6 +332,17 @@ impl Database {
     fn open_sqlite(path: &Path) -> Result<Self> {
         Self::open_backend(
             Box::new(sqlite::SqliteTables::open_existing(
+                &store_kind::sqlite_dir(path),
+            )?),
+            Some(path.to_path_buf()),
+        )
+    }
+
+    /// The existing SQLite store beside `path`, read-only: no row, schema or
+    /// start-up reconciliation is written, and every write is refused.
+    fn open_sqlite_read_only(path: &Path) -> Result<Self> {
+        Self::open_backend(
+            Box::new(sqlite::SqliteTables::open_existing_read_only(
                 &store_kind::sqlite_dir(path),
             )?),
             Some(path.to_path_buf()),
@@ -353,6 +376,12 @@ impl Database {
             backend: Arc::new(BackendLock::new(backend)),
             path,
         };
+        // A read-only node writes nothing at open: not the sync flag, the
+        // outbox prune, the embedding identity (which would clear vectors
+        // on a mismatch) or the tombstones.
+        if db.backend.read_only() {
+            return Ok(db);
+        }
         // Every outbox write is gated on the `sync_enabled` flag: align it
         // with this process's configuration before anything touches the
         // outbox, as every open always has.
@@ -387,6 +416,9 @@ impl Database {
     /// tables `EngineTables::compact_needed` picks). How many were
     /// compacted.
     pub fn compact_store(&self) -> Result<usize> {
+        if self.backend.read_only() {
+            return Ok(0);
+        }
         self.backend.lock()?.compact()
     }
 

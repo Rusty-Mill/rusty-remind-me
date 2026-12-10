@@ -131,6 +131,10 @@ pub fn store(
     let Some(root) = archive_root() else {
         return Ok(None);
     };
+    // The raw copies are files outside the main store's fence.
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal().into());
+    }
 
     let path = BlobStore::new(root).put_keyed(hash, raw)?;
 
@@ -179,6 +183,10 @@ pub fn replace(
 ) -> Result<Option<PathBuf>, ArchiveError> {
     if !is_enabled() {
         return Ok(None);
+    }
+    // The raw copies are files outside the main store's fence.
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal().into());
     }
     let archives = Archives::new(store);
     let previous = archives.blob_of(import_id)?;
@@ -463,6 +471,9 @@ struct Retained {
 /// rather than an error, so a pruned import degrades exactly like one imported
 /// before retention was switched on.
 pub fn prune(store: &Store<'_>, dry_run: bool) -> Result<PruneReport, ArchiveError> {
+    if !dry_run && store.is_read_only() {
+        return Err(crate::db::node_mode::refusal().into());
+    }
     let max_age_days = env_u64(ARCHIVE_MAX_AGE_DAYS_ENV);
     let max_bytes = env_u64(ARCHIVE_MAX_BYTES_ENV);
 

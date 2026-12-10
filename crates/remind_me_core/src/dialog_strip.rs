@@ -274,6 +274,9 @@ pub fn apply(db: &Database, approved: &str) -> std::result::Result<Applied, Appl
         return Err(ApplyError::Refused(Refused::NotPrimary));
     }
     let store = db.store();
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal().into());
+    }
     let (report, rows) = plan_rows(&store)?;
     if report.findings() > 0 {
         return Err(ApplyError::Refused(Refused::Findings(report.findings())));
@@ -564,6 +567,9 @@ impl Restored {
 /// read or write fails (that batch is rolled back).
 pub fn restore(db: &Database, apply: bool) -> Result<Restored> {
     let store = db.store();
+    if apply && store.is_read_only() {
+        return Err(crate::db::node_mode::refusal());
+    }
     let dir = store_dir(&store)?;
     let dialogs = SqliteDialogs::open_read_only(&dir.join(DIALOGS_FILE))?;
     let blobs = BlobStore::new(dir.join("blobs"));

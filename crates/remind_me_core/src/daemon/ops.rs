@@ -327,6 +327,22 @@ pub enum TopicAction {
     Retire { topic: String },
 }
 
+/// Whether `op` writes outside the main store, or only exists to.
+fn writes_beyond_the_store(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::WikiWrite { .. }
+            | Op::WikiImport { .. }
+            | Op::WikiAutoCompile { .. }
+            | Op::ResearchDistill { dry_run: false, .. }
+            | Op::TopicsName { .. }
+            | Op::DialogsReindex { .. }
+            | Op::DialogsBackfillApply { .. }
+            | Op::DialogsStripApply { .. }
+            | Op::DialogsRestoreBodies { apply: true }
+    )
+}
+
 /// Run an operation against `db`. Every operation but four runs under one
 /// store handle; [`Op::WikiAutoCompile`], [`Op::TopicsName`] and
 /// [`Op::RoutingEval`] take the database, so the handle, which holds the
@@ -334,6 +350,12 @@ pub enum TopicAction {
 /// [`Op::DialogsBackfill`] with an export folder reads that folder before
 /// it takes the handle.
 pub fn execute_on(db: &Database, op: &Op) -> OpReply {
+    // Ops that write outside the main store (wiki files, the dialog files)
+    // or spend a model on a write that cannot land: refused up front on a
+    // read-only node, before any work starts.
+    if db.store().is_read_only() && writes_beyond_the_store(op) {
+        return OpReply::Err(crate::db::node_mode::refusal().to_string());
+    }
     let result = match op {
         Op::WikiAutoCompile {
             max_batches,
