@@ -45,9 +45,9 @@ impl Args {
 /// open (it recovers its journal and upgrades old layouts), so the supplied
 /// directory is never opened and stays as it was.
 struct Opened {
-    /// Declared first, so it drops, and unmaps the copy, before `scratch`.
+    /// Declared first, so it drops, and unmaps the copy, before `_scratch`.
     db: Database,
-    scratch: Option<Scratch>,
+    _scratch: Option<Scratch>,
 }
 
 /// A directory removed on drop.
@@ -69,7 +69,7 @@ fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
     match kinds {
         (true, false) => Ok(Opened {
             db: Database::open_unreconciled(Box::new(SqliteTables::open_existing_read_only(dir)?)),
-            scratch: None,
+            _scratch: None,
         }),
         (false, true) => {
             let scratch = Scratch(scratch_dir());
@@ -77,7 +77,7 @@ fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
             let tables = EngineTables::open(&scratch.0)?;
             Ok(Opened {
                 db: Database::open_unreconciled(Box::new(tables)),
-                scratch: Some(scratch),
+                _scratch: Some(scratch),
             })
         }
         (false, false) => Err(format!("{} holds no engine or SQLite store", dir.display()).into()),
