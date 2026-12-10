@@ -1,0 +1,455 @@
+//! `store parity`: does a copied store answer as its source does? (R4, card
+//! #1756, phase D gate "zero findings".)
+//!
+//! Read only, over two stores opened without start-up reconciliation
+//! ([`crate::db::Database::open_unreconciled`]). It compares
+//! - per table and group: row counts and a hash of every row, so vectors
+//!   match bit for bit;
+//! - every memory's effective vitality, within [`VITALITY_TOLERANCE`];
+//! - each entity's linked memories, and the decision and question log keys;
+//! - the same keyword, semantic and hybrid queries on both sides, read from
+//!   the source's own memories so each is known to hit (the semantic query
+//!   is a stored vector, so no embedder is needed).
+//!
+//! A query whose top ids differ is a finding; the same ids in another order
+//! is reported only, as the dialog probe does. The report holds counts and
+//! table names, never ids or query text: it is safe to share.
+
+use crate::db::entities::Entities;
+use crate::db::memories::Memories;
+use crate::db::transfer::Group;
+use crate::db::vectors::Vectors;
+use crate::db::{Result, Store};
+use crate::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
+use crate::models::{Memory, MemorySearchInput};
+use crate::store_copy::{group_hashes, same_stored, stored_hashes};
+use crate::testing::{self, Table};
+use serde::Serialize;
+use std::collections::HashSet;
+
+/// How far two effective vitalities may differ (plan: 1e-9).
+pub const VITALITY_TOLERANCE: f64 = 1e-9;
+/// Memories each kind of query is drawn from, spread over the id order.
+pub const QUERIES: usize = 20;
+/// Ids compared per query.
+pub const TOP: usize = 10;
+/// Memories read per batch when comparing vitality.
+const BATCH: usize = 500;
+/// The log keys whose holders are compared (D208).
+const LOG_KEYS: [&str; 2] = ["decision_ref", "question_ref"];
+
+/// One table or group on both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TableParity {
+    pub table: String,
+    pub source: usize,
+    pub target: usize,
+    /// Every row matches (by hash; for memories, by every stored column).
+    pub same: bool,
+}
+
+/// One kind of query across the sample.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Tally {
+    pub run: usize,
+    /// Both sides found nothing: a query that shows no parity.
+    pub empty: usize,
+    /// Same ids, other order: reported only.
+    pub order_differs: usize,
+    /// Different ids: a finding.
+    pub differing: usize,
+}
+
+/// What [`compare`] found.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub tables: Vec<TableParity>,
+    pub embedding_identity_same: bool,
+    pub vitality_checked: usize,
+    pub vitality_off: usize,
+    pub entities_checked: usize,
+    pub entities_differing: usize,
+    pub log_keys_differing: usize,
+    pub keyword: Tally,
+    pub semantic: Tally,
+    pub hybrid: Tally,
+}
+
+impl Report {
+    fn tallies(&self) -> [&Tally; 3] {
+        [&self.keyword, &self.semantic, &self.hybrid]
+    }
+
+    /// Everything that is not parity: the phase gate wants zero.
+    pub fn findings(&self) -> usize {
+        let run: usize = self.tallies().iter().map(|t| t.run).sum();
+        let empty: usize = self.tallies().iter().map(|t| t.empty).sum();
+        let blind = usize::from(run > 0 && run == empty);
+        let tables = self
+            .tables
+            .iter()
+            .filter(|t| !t.same || t.source != t.target)
+            .count();
+        tables
+            + usize::from(!self.embedding_identity_same)
+            + self.vitality_off
+            + self.entities_differing
+            + self.log_keys_differing
+            + self.tallies().iter().map(|t| t.differing).sum::<usize>()
+            + blind
+    }
+}
+
+/// Compare `source` and `target`.
+///
+/// # Errors
+///
+/// A port's error while reading either side.
+pub fn compare(source: &Store<'_>, target: &Store<'_>) -> Result<Report> {
+    let mut report = Report {
+        tables: tables(source, target)?,
+        embedding_identity_same: Vectors::new(source).meta()? == Vectors::new(target).meta()?,
+        ..Report::default()
+    };
+    vitality(source, target, &mut report)?;
+    entities(source, target, &mut report)?;
+    for key in LOG_KEYS {
+        let ids = |s| -> Result<Vec<String>> {
+            Ok(Memories::new(s)
+                .ever_holding(key)?
+                .into_iter()
+                .map(|m| m.id)
+                .collect())
+        };
+        report.log_keys_differing += usize::from(ids(source)? != ids(target)?);
+    }
+    queries(source, target, &mut report)?;
+    Ok(report)
+}
+
+fn tables(source: &Store<'_>, target: &Store<'_>) -> Result<Vec<TableParity>> {
+    let ids = (testing::memory_ids(source)?, testing::memory_ids(target)?);
+    let mut same = ids.0 == ids.1;
+    for id in &ids.0 {
+        same = same && same_stored(source, target, id)?;
+    }
+    let mut out = vec![TableParity {
+        table: "Memories".into(),
+        source: ids.0.len(),
+        target: ids.1.len(),
+        same,
+    }];
+    for table in [
+        Table::Entities,
+        Table::MemoryEntities,
+        Table::EntityRelations,
+        Table::VecChunks,
+        Table::MemoryReferences,
+    ] {
+        out.push(pair(
+            format!("{table:?}"),
+            stored_hashes(source, table)?,
+            stored_hashes(target, table)?,
+        ));
+    }
+    for group in Group::ALL {
+        out.push(pair(
+            format!("{group:?}"),
+            group_hashes(source, group)?,
+            group_hashes(target, group)?,
+        ));
+    }
+    Ok(out)
+}
+
+fn pair(table: String, source: Vec<String>, target: Vec<String>) -> TableParity {
+    TableParity {
+        table,
+        source: source.len(),
+        target: target.len(),
+        same: source == target,
+    }
+}
+
+/// Effective vitality of every memory, as of one instant.
+fn vitality(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Result<()> {
+    let now = chrono::Utc::now();
+    for batch in testing::memory_ids(source)?.chunks(BATCH) {
+        let from = Memories::new(source).get_many(batch)?;
+        let to = Memories::new(target).get_many(batch)?;
+        for memory in &from {
+            report.vitality_checked += 1;
+            let v = |m: &Memory| crate::vitality::effective_vitality(m, now);
+            let matched = to.iter().find(|m| m.id == memory.id);
+            if !matched.is_some_and(|m| (v(m) - v(memory)).abs() <= VITALITY_TOLERANCE) {
+                report.vitality_off += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each entity's linked memories.
+fn entities(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Result<()> {
+    for entity in Entities::new(source).all()? {
+        report.entities_checked += 1;
+        let linked = |s| Memories::new(s).linked_ids(&entity.id);
+        report.entities_differing += usize::from(linked(source)? != linked(target)?);
+    }
+    Ok(())
+}
+
+/// What a query asked and what it found, on one side.
+type Top = Vec<String>;
+
+fn queries(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Result<()> {
+    for memory in sample(source)? {
+        if let Some(query) = keyword_of(&memory.content) {
+            let both = |s: &Store<'_>| search(s, &query, None);
+            tally(&mut report.keyword, both(source)?, both(target)?);
+        }
+        let chunks = Vectors::new(source).chunks_for(&memory.id)?;
+        let Some(first) = chunks.first() else {
+            continue;
+        };
+        let vector = crate::vectors::le_bytes_to_f32(&first.embedding);
+        let near = |s: &Store<'_>| -> Result<Top> {
+            Ok(
+                crate::vectors::nearest_admitted(s, &vector, TOP, None, &|_| true)?
+                    .into_iter()
+                    .map(|(m, _)| m.id)
+                    .collect(),
+            )
+        };
+        tally(&mut report.semantic, near(source)?, near(target)?);
+        let replay = Replay(vector);
+        let query = keyword_of(&memory.content).unwrap_or_else(|| "memory".into());
+        let both = |s: &Store<'_>| search(s, &query, Some(&replay));
+        tally(&mut report.hybrid, both(source)?, both(target)?);
+    }
+    Ok(())
+}
+
+/// Live, ordinary memories spread over the id order, at most [`QUERIES`].
+/// Sensitive, held and tombstoned rows are never a query.
+fn sample(source: &Store<'_>) -> Result<Vec<Memory>> {
+    let mut live: Vec<Memory> = Memories::new(source)
+        .all_live()?
+        .into_iter()
+        .filter(|m| !m.sensitive && !crate::quarantine::is_quarantined(&m.metadata))
+        .collect();
+    live.sort_by(|a, b| a.id.cmp(&b.id));
+    let step = live.len().div_ceil(QUERIES).max(1);
+    Ok(live.into_iter().step_by(step).collect())
+}
+
+/// The first three words of four letters or more.
+fn keyword_of(content: &str) -> Option<String> {
+    let words: Vec<String> = crate::fts::query_phrases(content)
+        .into_iter()
+        .filter(|w| w.chars().count() >= 4)
+        .take(3)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn search(store: &Store<'_>, query: &str, embedder: Option<&dyn Embedder>) -> Result<Top> {
+    let input = MemorySearchInput {
+        query: query.into(),
+        limit: TOP,
+        ..MemorySearchInput::default()
+    };
+    Ok(
+        crate::db::queries::search_memories_with_embedder(store, &input, embedder)?
+            .into_iter()
+            .map(|r| r.memory.id)
+            .collect(),
+    )
+}
+
+fn tally(into: &mut Tally, source: Top, target: Top) {
+    into.run += 1;
+    into.empty += usize::from(source.is_empty() && target.is_empty());
+    let set = |t: &Top| t.iter().cloned().collect::<HashSet<_>>();
+    if set(&source) != set(&target) {
+        into.differing += 1;
+    } else if source != target {
+        into.order_differs += 1;
+    }
+}
+
+/// An embedder that answers every text with one stored vector, so a hybrid
+/// query runs the same on both sides with no model.
+struct Replay(Vec<f32>);
+
+impl Embedder for Replay {
+    fn embed(
+        &self,
+        texts: &[String],
+        _role: EmbedRole,
+    ) -> std::result::Result<Vec<Vec<f32>>, EmbedError> {
+        Ok(texts.iter().map(|_| self.0.clone()).collect())
+    }
+
+    fn dim(&self) -> usize {
+        self.0.len()
+    }
+
+    fn identity(&self) -> EmbeddingIdentity {
+        EmbeddingIdentity {
+            backend: "replay".into(),
+            model: "stored-vector".into(),
+            dim: self.0.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::engine::EngineTables;
+    use crate::db::sqlite::SqliteTables;
+    use crate::db::{queries, Database};
+    use crate::models::MemoryAddInput;
+    use crate::store_copy;
+
+    fn engine() -> Database {
+        Database::open_backend(Box::new(EngineTables::open_temporary().unwrap()), None).unwrap()
+    }
+
+    fn sqlite() -> Database {
+        Database::open_backend(Box::new(SqliteTables::open_in_memory().unwrap()), None).unwrap()
+    }
+
+    fn vector(seed: f32) -> Vec<u8> {
+        let v = [seed, 1.0 - seed, 0.5, 0.25];
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().flat_map(|x| (x / norm).to_le_bytes()).collect()
+    }
+
+    /// Memories that share words, each with a chunk vector.
+    fn seeded(db: &Database) -> Vec<String> {
+        let store = db.store();
+        let texts = [
+            "rusty mill decision about storage engines",
+            "storage engines compared by recall and latency",
+            "latency budget for the memory server",
+            "memory server deployment on the homelab host",
+        ];
+        let mut ids = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let input = MemoryAddInput {
+                content: (*text).into(),
+                ..Default::default()
+            };
+            let id = queries::add_memory(&store, input).unwrap().id;
+            Vectors::new(&store)
+                .put(&id, 0, &vector(i as f32 / 5.0))
+                .unwrap();
+            ids.push(id);
+        }
+        ids
+    }
+
+    fn copied() -> (Database, Database, Vec<String>) {
+        let (source, target) = (engine(), sqlite());
+        let ids = seeded(&source);
+        store_copy::copy(&source.store(), &target.store()).unwrap();
+        (source, target, ids)
+    }
+
+    #[test]
+    fn a_faithful_copy_has_zero_findings_and_real_queries() {
+        let (source, target, ids) = copied();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        assert_eq!(report.findings(), 0, "{report:#?}");
+        assert_eq!(report.tables[0].source, ids.len());
+        assert_eq!(report.vitality_checked, ids.len());
+        for tally in report.tallies() {
+            assert_eq!(tally.run, ids.len());
+            assert_eq!(tally.empty, 0, "every query hits its own memory");
+        }
+    }
+
+    #[test]
+    fn it_works_in_both_directions() {
+        let (source, target, _) = copied();
+        let report = compare(&target.store(), &source.store()).unwrap();
+        assert_eq!(report.findings(), 0, "{report:#?}");
+    }
+
+    #[test]
+    fn a_changed_vector_row_or_vitality_is_a_finding() {
+        let (source, target, ids) = copied();
+        Vectors::new(&target.store())
+            .put(&ids[0], 0, &vector(0.9))
+            .unwrap();
+        testing::set_memory_column(&target.store(), &ids[1], "base_weight", 99.0).unwrap();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        let named = |t: &str| report.tables.iter().find(|x| x.table == t).unwrap();
+        assert!(!named("VecChunks").same);
+        assert!(!named("Memories").same);
+        assert!(report.vitality_off >= 1, "{report:#?}");
+        assert!(report.findings() >= 3);
+    }
+
+    #[test]
+    fn a_missing_memory_and_a_changed_identity_are_findings() {
+        let (source, target, ids) = copied();
+        Memories::new(&target.store())
+            .delete_live(&ids[2], None)
+            .unwrap();
+        Vectors::new(&target.store())
+            .set_meta("model", "other", "2026-12-09T00:00:00+00:00")
+            .unwrap();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        assert!(report.tables[0].source != report.tables[0].target);
+        assert!(!report.embedding_identity_same);
+        assert!(report.findings() >= 2);
+    }
+
+    #[test]
+    fn an_empty_pair_has_nothing_to_find_but_a_blind_run_is_a_finding() {
+        let (a, b) = (engine(), sqlite());
+        assert_eq!(compare(&a.store(), &b.store()).unwrap().findings(), 0);
+
+        let blind = Report {
+            embedding_identity_same: true,
+            keyword: Tally {
+                run: 2,
+                empty: 2,
+                ..Tally::default()
+            },
+            ..Report::default()
+        };
+        assert_eq!(blind.findings(), 1);
+    }
+
+    #[test]
+    fn the_report_names_no_id_or_text() {
+        let (source, target, ids) = copied();
+        let json =
+            serde_json::to_string(&compare(&source.store(), &target.store()).unwrap()).unwrap();
+        assert!(ids.iter().all(|id| !json.contains(id.as_str())));
+        assert!(!json.contains("storage"));
+    }
+
+    #[test]
+    fn a_sensitive_memory_is_never_a_query() {
+        let source = engine();
+        let ids = seeded(&source);
+        testing::set_memory_column(&source.store(), &ids[0], "sensitive", 1).unwrap();
+        let sampled = sample(&source.store()).unwrap();
+        assert_eq!(sampled.len(), ids.len() - 1);
+        assert!(sampled.iter().all(|m| m.id != ids[0]));
+    }
+
+    #[test]
+    fn keywords_need_words_of_four_letters() {
+        assert_eq!(keyword_of("a to of it"), None);
+        assert_eq!(
+            keyword_of("the quick brown fox jumps").as_deref(),
+            Some("quick brown jumps")
+        );
+    }
+}

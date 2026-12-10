@@ -69,6 +69,11 @@ const SCHEMAS: &[&str] = &[
 /// The database file inside a SQLite backend's directory.
 const FILE: &str = "remind_me.sqlite3";
 
+/// Whether `dir` holds a SQLite backend's database file.
+pub fn holds_store(dir: &Path) -> bool {
+    dir.join(FILE).is_file()
+}
+
 /// Every table group's rows in one SQLite database.
 pub struct SqliteTables {
     conn: Connection,

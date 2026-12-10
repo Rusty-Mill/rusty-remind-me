@@ -5,6 +5,7 @@ mod test_env;
 mod copy_store;
 mod daemon;
 mod session;
+mod store_cmd;
 
 use daemon::Store;
 use remind_me_api::ApiServer;
@@ -1513,6 +1514,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(parsed) => copy_store::run(&parsed)?,
                 Err(message) => {
                     eprintln!("{}", message);
+                    std::process::exit(1);
+                }
+            },
+            "store" => match store_cmd::parse(&args[2..]) {
+                Ok(parsed) if store_cmd::run(&parsed)? == 0 => {}
+                Ok(_) => std::process::exit(1),
+                Err(message) => {
+                    eprintln!("{message}");
                     std::process::exit(1);
                 }
             },
