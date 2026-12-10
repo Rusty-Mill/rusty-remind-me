@@ -680,7 +680,21 @@ fn claim_row(topic: &TopicName, predicate: Predicate, object: &str, meta: &Claim
 /// is new. A topic claim or evidence memory is refused: it describes the
 /// tree, it is not knowledge in it.
 pub fn assign(store: &Store<'_>, memory_id: &str, topic: &TopicName) -> Result<bool> {
-    let current = tree(store)?;
+    let memory = Memories::new(store)
+        .get_live(memory_id)?
+        .ok_or(StoreError::NotFound)?;
+    assign_in(store, &tree(store)?, &memory, topic)
+}
+
+/// [`assign`] for a caller placing one memory under several topics: it reads
+/// the tree and the memory once (`tree` rebuilds from every claim) and passes
+/// them to each call.
+pub(crate) fn assign_in(
+    store: &Store<'_>,
+    current: &TopicTree,
+    memory: &Memory,
+    topic: &TopicName,
+) -> Result<bool> {
     let found = current
         .get(topic)
         .ok_or_else(|| StoreError::Invalid(format!("'{topic}' is not a valid topic")))?;
@@ -690,15 +704,13 @@ pub fn assign(store: &Store<'_>, memory_id: &str, topic: &TopicName) -> Result<b
             found.status.as_str()
         )));
     }
-    let memory = Memories::new(store)
-        .get_live(memory_id)?
-        .ok_or(StoreError::NotFound)?;
     if memory.source == SOURCE {
         return Err(StoreError::Invalid(format!(
-            "memory {memory_id} records the topic tree and cannot be a member"
+            "memory {} records the topic tree and cannot be a member",
+            memory.id
         )));
     }
-    crate::entity::link_memory_entity(store, memory_id, &found.entity_id)
+    crate::entity::link_memory_entity(store, &memory.id, &found.entity_id)
 }
 
 /// Take `memory_id` out of `topic`. Whether it was a member.
