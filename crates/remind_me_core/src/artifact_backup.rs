@@ -158,6 +158,15 @@ fn read_manifest(package: &Path) -> Result<HashMap<String, ManifestRow>> {
 /// Check the store files in `dir` against `manifest`: the same rows, each
 /// with its hash and an intact blob. The row count.
 fn check(dir: &Path, manifest: &HashMap<String, ManifestRow>) -> Result<u64> {
+    // A damaged index leaves the scan below unchanged: ask SQLite too.
+    let findings = crate::db::sqlite::integrity_findings(&dir.join(ARTIFACTS_FILE))?;
+    if !findings.is_empty() {
+        return Err(StoreError::Invalid(format!(
+            "{} fails its integrity check: {}",
+            dir.display(),
+            findings.join("; ")
+        )));
+    }
     let store = SqliteArtifacts::open_read_only(dir)?;
     let blobs = BlobStore::new(dir.join(BLOBS));
     let mut rows = 0_u64;
@@ -346,6 +355,21 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("manifest"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_index_fails_verify_though_the_scan_is_unchanged() {
+        let root = scratch("index");
+        let store = store_with_artifacts(&root);
+        let package = root.join("b.artifacts");
+        create(&store, &package).unwrap();
+        let file = package.join(ARTIFACTS_FILE);
+        let mut bytes = std::fs::read(&file).unwrap();
+        let at = bytes.len() - 1024;
+        bytes[at..].fill(0xA5);
+        std::fs::write(&file, bytes).unwrap();
+        assert!(verify(&package).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

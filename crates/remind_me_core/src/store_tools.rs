@@ -110,6 +110,38 @@ pub fn check_main(dir: &Path) -> Result<FileCheck> {
     Ok(out)
 }
 
+/// Check the backup directory `backup` and the `.dialogs` and `.artifacts`
+/// packages beside it: the main file by SQLite's checks, each package by its
+/// manifest (rows and bodies re-hashed). A package that is absent is `None`.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] if `backup` holds no store.
+pub fn check_backup(backup: &Path) -> Result<StoreReport> {
+    let package = |extension: &str, verify: fn(&Path) -> Result<u64>| {
+        let path = backup.with_extension(extension);
+        path.is_dir().then(|| {
+            let mut out = FileCheck::default();
+            match verify(&path) {
+                Ok(rows) => out.rows = rows,
+                Err(e) => out.add(format!("{}: {e}", path.display())),
+            }
+            out
+        })
+    };
+    Ok(StoreReport {
+        store: check_main(backup)?,
+        dialogs: package(
+            crate::dialog_backup::EXTENSION,
+            crate::dialog_backup::verify,
+        ),
+        artifacts: package(
+            crate::artifact_backup::EXTENSION,
+            crate::artifact_backup::verify,
+        ),
+    })
+}
+
 fn check_dialogs(dir: &Path) -> FileCheck {
     let file = dir.join(DIALOGS_FILE);
     let mut out = FileCheck::default();
@@ -250,6 +282,11 @@ fn restore_into(backup: &Path, into: &Path) -> Result<Restored> {
         })
         .transpose()?;
     let check = check(&db)?;
+    if check.findings() > 0 {
+        return Err(StoreError::Invalid(format!(
+            "the restored node fails its check: {check:?}"
+        )));
+    }
     Ok(Restored {
         db,
         memories: copied.rows,
@@ -388,6 +425,18 @@ mod tests {
         assert_eq!(restored.dialogs, Some(2));
         assert_eq!(restored.artifacts, Some(1));
         assert_eq!(restored.check.findings(), 0, "{:?}", restored.check);
+        let report = check_backup(&backup).unwrap();
+        assert_eq!(report.findings(), 0, "{report:?}");
+        assert_eq!(report.dialogs.unwrap().rows, 2);
+        assert_eq!(report.artifacts.unwrap().rows, 1);
+        // A package that goes bad is a finding of the backup check, and a
+        // restore of it fails and leaves nothing.
+        let blob = BlobStore::new(backup.with_extension("dialogs").join("blobs"))
+            .path(&content_key(b"hello"));
+        std::fs::remove_file(blob).unwrap();
+        assert_eq!(check_backup(&backup).unwrap().findings(), 1);
+        let again = root.join("again");
+        assert!(restore(&backup, &again).is_err() && !again.exists());
         assert!(restore(&backup, &into).is_err(), "never over a node");
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -11,7 +11,7 @@ pub const USAGE: &str = "Usage:\n\
   rusty-remind-me store check [--backup DIR]\n\
       SQLite integrity and foreign-key checks on the main, dialog and artifact\n\
       files, and every body re-hashed. Default: the configured node (stop the\n\
-      daemon first, it holds the file). --backup DIR checks one backup directory.\n\
+      daemon first, it holds the file). --backup DIR checks a backup and its sibling packages.\n\
   rusty-remind-me store restore BACKUP --into DIR\n\
       Restore a `.sqlite` backup and the `.dialogs` and `.artifacts` packages\n\
       beside it as a new node directory DIR (it must not exist), then check it.\n\
@@ -55,8 +55,8 @@ pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Erro
             (serde_json::to_value(report)?, failed)
         }
         Verb::Check { backup: Some(dir) } => {
-            let report = store_tools::check_main(dir)?;
-            let failed = report.finding_count > 0;
+            let report = store_tools::check_backup(dir)?;
+            let failed = report.findings() > 0;
             (serde_json::to_value(report)?, failed)
         }
         Verb::Restore { backup, into } => {
@@ -77,11 +77,11 @@ fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error
         Some(dialog_backup::EXTENSION) => dialog_backup::verify(package)?,
         Some(artifact_backup::EXTENSION) => artifact_backup::verify(package)?,
         Some("sqlite") => {
-            let report = store_tools::check_main(package)?;
-            if report.finding_count > 0 {
-                return Err(report.findings.join("; ").into());
+            let report = store_tools::check_backup(package)?;
+            if report.findings() > 0 {
+                return Err(format!("{report:?}").into());
             }
-            report.rows
+            report.store.rows
         }
         _ => {
             return Err(format!(
