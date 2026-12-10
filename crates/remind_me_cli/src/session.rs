@@ -24,9 +24,9 @@ Usage:
                   [--reason stop|precompact|end] [--json]
   rusty-remind-me capture-transcript --format messages --session-id ID [--cwd DIR]
                   [--reason R]   (stdin: a JSON array of {role, text})
-  rusty-remind-me import-sessions DIR [--format claude|codex]
-                  (a Claude Code `projects` folder or a Codex `sessions` folder;
-                  both are read, each file as its first record says, unless --format)
+  rusty-remind-me import-sessions DIR [--format claude|codex|antigravity]
+                  (a Claude Code `projects`, Codex `sessions` or Antigravity `brain`
+                  folder; all are read, each file as its first record says, unless --format)
   rusty-remind-me import-claude-export PATH   (claude.ai export: conversations.json
                   or the unzipped export folder)
   rusty-remind-me context [--cwd DIR] [--project P] [--branch B] [--prompt TEXT]

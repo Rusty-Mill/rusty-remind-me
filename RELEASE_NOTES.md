@@ -2,6 +2,15 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-10 — import-sessions reads Antigravity CLI sessions (Mill Board #1726)
+
+### Added
+- `import-sessions DIR [--format claude|codex|antigravity]` also reads Antigravity (`agy`) logs: each session's `brain/<session>/.system_generated/logs/transcript_full.jsonl` (the compact `transcript.jsonl` only when there is no full one; the `chunks` slices are never read). The session id is the `<session>` folder, because the records carry none, nor a cwd or branch, so these sessions have no project. User turns, assistant text and tool calls become the same dialog rows (a call-only turn stays); thinking, tool results, system messages and checkpoints are dropped. Compact logs' stringified arguments are parsed back. Stamped client `antigravity` in every registry state. Re-running imports nothing new; a session that grew is not refreshed.
+- Named `antigravity`, not `gemini-cli`: the machine checked has no legacy Gemini CLI sessions, so that format is not adapted.
+
+### Tests
+- Fixtures are hand-written from a record-shape report of agy 1.5.27 (the scrubbed real fixtures stayed on the owner's machine). `~/.gemini/antigravity-cli/history.jsonl` is not read.
+
 ## 2026-12-09 — Dashboard loads faster: Today counts without paging, boot loads only the open screen (Mill Board #1727, #1728, #1731)
 
 ### Added
