@@ -1,16 +1,20 @@
 //! [`TransferStore`] over the engine's tables.
 
+use super::analytics::{self, SnapshotRecord};
 use super::archives::{ArchiveRecord, SpanRecord};
 use super::capture;
 use super::core::{Change, CoreTables};
 use super::feedback::FeedbackRecord;
 use super::imports::{ChatImportRecord, DbsImportRecord, MempalaceImportRecord};
+use super::outbox::{self, FlagRecord, OutboxRecord, SendRecord};
 use super::promotions::PromotionRecord;
 use super::related::AssociationRecord;
 use super::reminders::DeliveryRecord;
 use super::revisions::{self, RevisionRecord};
 use super::saved_searches::{SavedSearchRow, SeenRow};
 use super::sessions::SessionRow;
+use super::sync_log::SyncLogRecord;
+use super::wiki::{LinkRecord, MetaRecord, PageRecord};
 use super::{core_ref, engine_error, engine_id, micros, pair_engine_id, EngineTables};
 use crate::db::transfer::{int, key_of, text, validate, Group, Row, TransferStore};
 use crate::db::{Result, StoreError};
@@ -134,7 +138,7 @@ macro_rules! put_noted {
         hold($tables, $capture, id, &record)?;
         $tables.$table.insert(record).map_err(engine_error)?;
         $tables.confirm_in_page();
-        Ok(())
+        Ok::<(), StoreError>(())
     }};
 }
 
@@ -155,6 +159,14 @@ impl TransferStore for EngineTables {
             Group::MempalaceImports => rows_of(&core.mempalace_imports, group)?,
             Group::ImportArchives => rows_of(&self.archives, group)?,
             Group::ImportArchiveSpans => rows_of(&self.spans, group)?,
+            Group::WikiPages => rows_of(&self.wiki_pages, group)?,
+            Group::WikiLinks => rows_of(&self.wiki_links, group)?,
+            Group::WikiMeta => rows_of(&self.wiki_meta, group)?,
+            Group::Snapshots => rows_of(&self.snapshots, group)?,
+            Group::Outbox => rows_of(&core.outbox, group)?,
+            Group::Sends => rows_of(&core.sends, group)?,
+            Group::SyncLog => rows_of(&self.sync_log, group)?,
+            Group::SyncFlags => rows_of(&core.flags, group)?,
         };
         rows.into_iter().try_for_each(visit)
     }
@@ -218,9 +230,97 @@ impl TransferStore for EngineTables {
                     row
                 )
             }
+            Group::WikiPages => {
+                let id = engine_id(t("slug")?);
+                let mut row = row.clone();
+                row.insert("updated_us".into(), micros(t("updated_at")?).into());
+                put_noted!(
+                    self,
+                    group,
+                    wiki_pages,
+                    capture::WIKI_PAGES,
+                    PageRecord,
+                    id,
+                    &row
+                )?;
+                // The search index is derived: kept with the page, and
+                // rebuilt from the pages when a rollback takes it back.
+                self.wiki_search
+                    .upsert(t("slug")?.to_string(), [t("title")?, t("content")?]);
+                Ok(())
+            }
+            Group::WikiLinks => {
+                let id = pair_engine_id(t("src_slug")?, t("dst_slug")?);
+                put_noted!(
+                    self,
+                    group,
+                    wiki_links,
+                    capture::WIKI_LINKS,
+                    LinkRecord,
+                    id,
+                    row
+                )
+            }
+            Group::WikiMeta => {
+                put_noted!(
+                    self,
+                    group,
+                    wiki_meta,
+                    capture::WIKI_META,
+                    MetaRecord,
+                    engine_id(t("key")?),
+                    row
+                )
+            }
+            Group::SyncLog => {
+                put_noted!(
+                    self,
+                    group,
+                    sync_log,
+                    capture::SYNC_LOG,
+                    SyncLogRecord,
+                    engine_id(t("remote_id")?),
+                    row
+                )
+            }
+            Group::Snapshots => import_snapshot(self, row),
+            Group::Outbox => import_outbox(self, row),
             _ => self.import_core(group, row),
         }
     }
+}
+
+/// Store a snapshot row with the id it came with; the next id issued
+/// clears it. Nothing is emitted: an import is not a capture.
+fn import_snapshot(tables: &mut EngineTables, row: &Row) -> Result<()> {
+    let id = int(row, "id")?;
+    if tables.snapshots.get(id).is_some() {
+        return Err(already(Group::Snapshots));
+    }
+    let record = serde_json::from_value::<SnapshotRecord>(Value::Object(row.clone()))
+        .map_err(engine_error)?;
+    let _unpublished = tables.note(capture::SNAPSHOTS, &id, Some(&record))?;
+    tables.snapshots.insert(record).map_err(engine_error)?;
+    tables.confirm_in_page();
+    tables
+        .journal
+        .raise_to(analytics::SEQUENCE, u64::try_from(id).unwrap_or(0));
+    Ok(())
+}
+
+/// Store an outbox entry with the id it came with, as one committed change
+/// like the other core tables, and raise the sequence past it.
+fn import_outbox(tables: &mut EngineTables, row: &Row) -> Result<()> {
+    let id = int(row, "id")?;
+    if core_ref(tables)?.outbox.get(id).is_some() {
+        return Err(already(Group::Outbox));
+    }
+    let record = record_of::<OutboxRecord>(row, engine_id(&id.to_string()))?;
+    tables.commit_unpublished(Change::Outbox(id, Some(record)))?;
+    tables
+        .journal
+        .raise_to(outbox::SEQUENCE, u64::try_from(id).unwrap_or(0));
+    Ok(())
 }
 
 impl EngineTables {
@@ -262,9 +362,17 @@ impl EngineTables {
                 let id = engine_id(t("drawer_id")?);
                 (id, core.mempalace_imports.get(id).is_some())
             }
+            Group::Sends => {
+                let id = pair_engine_id(t("remote_id")?, &int(row, "outbox_id")?.to_string());
+                (id, core.sends.get(id).is_some())
+            }
+            Group::SyncFlags => {
+                let id = engine_id(t("key")?);
+                (id, core.flags.get(id).is_some())
+            }
             _ => unreachable!("handled by import_row"),
         };
-        if held {
+        if held && group != Group::SyncFlags {
             return Err(already(group));
         }
         let change = match group {
@@ -288,10 +396,17 @@ impl EngineTables {
             Group::MempalaceImports => {
                 Change::MempalaceImport(id, Some(record_of::<MempalaceImportRecord>(row, id)?))
             }
+            Group::Sends => Change::Send(id, Some(record_of::<SendRecord>(row, id)?)),
+            Group::SyncFlags => Change::Flag(id, Some(record_of::<FlagRecord>(row, id)?)),
             _ => unreachable!("handled by import_row"),
         };
-        // Durable and undoable, but unpublished: an import is no edit. It
-        // is hidden by its place in the batch the page or commit emits.
+        self.commit_unpublished(change)
+    }
+
+    /// Commit `change`, durable and undoable but unpublished: an import is
+    /// no edit. It is hidden by its place in the batch the page or commit
+    /// emits.
+    fn commit_unpublished(&mut self, change: Change) -> Result<()> {
         let at = self.page.as_ref().map_or(0, |p| p.changes.len());
         self.staging.silent.push(at);
         let committed = self.commit(vec![change]);
