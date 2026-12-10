@@ -3,6 +3,9 @@
 //!
 //! One test function, because it sets process-wide environment variables.
 
+#[path = "../src/test_env.rs"]
+mod test_env;
+
 use remind_me_core::db::queries;
 use remind_me_core::scheduler::start_scheduler_for;
 use remind_me_core::vitality::record_accesses;
@@ -93,8 +96,8 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
     let before = snapshot(&file);
     assert!(!before.is_empty());
 
-    std::env::set_var("REMIND_ME_STORE", "sqlite");
-    std::env::set_var("REMIND_ME_READ_ONLY", "1");
+    test_env::set_var("REMIND_ME_STORE", "sqlite");
+    test_env::set_var("REMIND_ME_READ_ONLY", "1");
     let db = Database::open(&path).unwrap();
     assert!(db.store().is_read_only());
 
@@ -128,18 +131,18 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
     assert_eq!(snapshot(&file), before, "no row changed");
 
     // The engine cannot be fenced: refused, not opened writable.
-    std::env::set_var("REMIND_ME_STORE", "engine");
+    test_env::set_var("REMIND_ME_STORE", "engine");
     let engine = Database::open(&path).err().unwrap().to_string();
     assert!(engine.contains("sqlite"), "{engine}");
 
     // A missing store is an error, never an empty node.
-    std::env::set_var("REMIND_ME_STORE", "sqlite");
+    test_env::set_var("REMIND_ME_STORE", "sqlite");
     let missing = dir.join("other.db");
     assert!(Database::open(&missing).is_err());
     assert!(!dir.join("other.sqlite").exists());
 
     // A misspelt fence is refused, not read as off.
-    std::env::set_var("REMIND_ME_READ_ONLY", "yes");
+    test_env::set_var("REMIND_ME_READ_ONLY", "yes");
     assert!(Database::open(&path).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
