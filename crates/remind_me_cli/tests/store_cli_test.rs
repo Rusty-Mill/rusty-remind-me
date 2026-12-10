@@ -57,9 +57,19 @@ fn check_restore_and_verify_follow_the_files() {
             into.to_str().expect("utf-8"),
         ],
     );
-    assert!(restored.status.success(), "{restored:?}");
-    assert!(String::from_utf8_lossy(&restored.stdout).contains("\"memories\": 1"));
-    assert!(into.join("memory.sqlite").is_dir());
+    // Restore needs a rename that refuses to replace: only these targets.
+    let can_restore = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if can_restore {
+        assert!(restored.status.success(), "{restored:?}");
+        assert!(String::from_utf8_lossy(&restored.stdout).contains("\"memories\": 1"));
+        assert!(into.join("memory.sqlite").is_dir());
+    } else {
+        assert_eq!(restored.status.code(), Some(1), "refused, not half done");
+        assert!(!into.exists());
+    }
     let again = store(
         &db,
         &[
