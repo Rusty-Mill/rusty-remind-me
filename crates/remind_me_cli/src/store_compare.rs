@@ -50,8 +50,35 @@ struct Opened {
     _scratch: Option<Scratch>,
 }
 
-/// A directory removed on drop.
+/// A directory this process created, removed on drop. Cleanup is armed only
+/// once exclusive creation succeeds, so an occupied path is never removed.
 struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Create `dir`, which must not exist, readable by this user only (0700
+    /// on Unix, checked after). Elsewhere the per-user temp directory's
+    /// inherited ACL applies.
+    fn create(dir: PathBuf) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            let scratch = Self(dir);
+            let mode = std::fs::metadata(&scratch.0)?.permissions().mode() & 0o777;
+            if mode != 0o700 {
+                return Err(std::io::Error::other(format!(
+                    "scratch created with mode {mode:o}, not 700"
+                )));
+            }
+            Ok(scratch)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -72,7 +99,8 @@ fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
             _scratch: None,
         }),
         (false, true) => {
-            let scratch = Scratch(scratch_dir());
+            let scratch = Scratch::create(scratch_dir())
+                .map_err(|e| format!("creating a private scratch directory: {e}"))?;
             copy_dir(dir, &scratch.0).map_err(|e| format!("copying {}: {e}", dir.display()))?;
             let tables = EngineTables::open(&scratch.0)?;
             Ok(Opened {
@@ -94,16 +122,16 @@ fn scratch_dir() -> PathBuf {
     std::env::temp_dir().join(format!("rrm-store-compare-{}-{n}", std::process::id()))
 }
 
-/// Copy the files of `from` into the new directory `to`, reading `from`
+/// Copy the files of `from` into the existing directory `to`, reading `from`
 /// only. Subdirectories are copied too; links are refused rather than
 /// followed out of the tree.
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
+            std::fs::create_dir(&dst)?;
             copy_dir(&src, &dst)?;
         } else if kind.is_file() {
             std::fs::copy(&src, &dst)?;
@@ -181,6 +209,28 @@ fn render(r: &store_parity::Report) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_occupied_scratch_path_is_refused_and_left_intact() {
+        let dir = std::env::temp_dir().join(format!("rrm-collide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"x").unwrap();
+        assert!(super::Scratch::create(dir.clone()).is_err());
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_is_owner_only_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rrm-private-{}", std::process::id()));
+        let scratch = super::Scratch::create(dir.clone()).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        drop(scratch);
+        assert!(!dir.exists());
+    }
+
     use super::*;
 
     #[test]
