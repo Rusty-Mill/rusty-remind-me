@@ -163,7 +163,7 @@ fn canonical<T: serde::de::DeserializeOwned + serde::Serialize>(text: &str) -> b
 
 /// Whether memory `id` holds the same value in every stored column on both
 /// sides.
-fn same_stored(a: &Store<'_>, b: &Store<'_>, id: &str) -> Result<bool> {
+pub(crate) fn same_stored(a: &Store<'_>, b: &Store<'_>, id: &str) -> Result<bool> {
     for column in MEMORY_COLUMNS {
         if testing::memory_column(a, id, column)? != testing::memory_column(b, id, column)? {
             return Ok(false);
@@ -206,7 +206,7 @@ fn copy_groups(source: &Store<'_>, target: &Store<'_>, done: &mut Copied) -> Res
 }
 
 /// Rows of `group` as sorted hashes of their stored columns.
-fn group_hashes(store: &Store<'_>, group: Group) -> Result<Vec<String>> {
+pub(crate) fn group_hashes(store: &Store<'_>, group: Group) -> Result<Vec<String>> {
     let mut hashes = Vec::new();
     Transfer::new(store).export_rows(group, &mut |row| {
         let sorted: BTreeMap<&String, &Value> = row.iter().collect();
@@ -304,7 +304,7 @@ pub fn parity(source: &Store<'_>, target: &Store<'_>) -> Result<Differences> {
     Ok(Differences(differ))
 }
 
-fn stored_hashes(store: &Store<'_>, table: Table) -> Result<Vec<String>> {
+pub(crate) fn stored_hashes(store: &Store<'_>, table: Table) -> Result<Vec<String>> {
     let mut hashes = Vec::new();
     testing::each_stored_row(store, table, |row| {
         let sorted: BTreeMap<&String, &Value> = row.iter().collect();

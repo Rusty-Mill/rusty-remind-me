@@ -399,6 +399,19 @@ impl Database {
         Ok(db)
     }
 
+    /// A database over `backend` with none of [`Database::open_backend`]'s
+    /// start-up writes: no flag alignment, no outbox prune, no tombstone
+    /// sweep and no embedding reconciliation, which clears every vector on
+    /// an identity mismatch. For the read-only store checks (`store parity`,
+    /// `store preflight`), which must see a store as it is.
+    pub fn open_unreconciled(backend: Box<dyn Backend>) -> Self {
+        Self {
+            lock: Mutex::new(()),
+            backend: Arc::new(BackendLock::new(backend)),
+            path: None,
+        }
+    }
+
     /// Compact whatever the backend has to reclaim (on the engine, the
     /// tables `EngineTables::compact_needed` picks). How many were
     /// compacted.

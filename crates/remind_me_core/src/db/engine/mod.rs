@@ -106,6 +106,11 @@ pub struct EngineTables {
     _temporary: Option<TemporaryDir>,
 }
 
+/// Whether `dir` holds an engine store: its journal file is there.
+pub fn holds_store(dir: &Path) -> bool {
+    dir.join(JOURNAL_FILE).is_file()
+}
+
 impl EngineTables {
     /// Open the tables in `dir`, creating any that do not exist yet.
     ///

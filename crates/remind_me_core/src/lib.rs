@@ -121,6 +121,8 @@ pub mod staleness;
 pub mod stats;
 pub mod status;
 pub mod store_copy;
+pub mod store_parity;
+pub mod store_preflight;
 pub mod store_tools;
 pub mod sync;
 pub mod telemetry;

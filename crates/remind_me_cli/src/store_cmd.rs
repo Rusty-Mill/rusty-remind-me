@@ -4,6 +4,7 @@
 //! that writes), and none touches a running daemon: they read files and
 //! write only a new directory. Exit status is 1 on any finding.
 
+use crate::store_compare::{self, Kind};
 use remind_me_core::{artifact_backup, dialog_backup, store_tools};
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,7 @@ pub enum Verb {
     Verify {
         package: PathBuf,
     },
+    Compare(store_compare::Args),
 }
 
 /// Parse the arguments after `store`.
@@ -62,6 +64,16 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
         ["verify", package] => Ok(Verb::Verify {
             package: package.into(),
         }),
+        [kind @ ("parity" | "preflight"), "--source", source, "--target", target] => {
+            let kind = if *kind == "parity" {
+                Kind::Parity
+            } else {
+                Kind::Preflight
+            };
+            store_compare::Args::new(kind, source, target)
+                .map(Verb::Compare)
+                .map_err(|e| format!("Error: {e}\n{USAGE}"))
+        }
         _ => Err(usage()),
     }
 }
@@ -69,6 +81,8 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
 /// Run `verb`, print its JSON report and return whether it found a problem.
 pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     let (report, failed) = match verb {
+        // Parity and preflight print text, not JSON.
+        Verb::Compare(args) => return store_compare::run(args),
         Verb::Check { backup: None } => {
             let report = store_tools::check(db_path)?;
             let failed = report.findings() > 0;
@@ -183,12 +197,17 @@ mod tests {
                 package: "b.dialogs".into()
             })
         );
+        assert!(matches!(
+            parse(&args(&["preflight", "--source", "a", "--target", "b"])),
+            Ok(Verb::Compare(a)) if a.kind == Kind::Preflight
+        ));
         for bad in [
             &[][..],
             &["restore", "b"],
             &["restore", "b", "--to", "n"],
             &["check", "x"],
             &["parity"],
+            &["parity", "--source", "d", "--target", "d"],
         ] {
             assert!(parse(&args(bad)).unwrap_err().contains("Usage"), "{bad:?}");
         }

@@ -69,6 +69,11 @@ const SCHEMAS: &[&str] = &[
 /// The database file inside a SQLite backend's directory.
 pub const FILE: &str = "remind_me.sqlite3";
 
+/// Whether `dir` holds a SQLite backend's database file.
+pub fn holds_store(dir: &Path) -> bool {
+    dir.join(FILE).is_file()
+}
+
 /// Every table group's rows in one SQLite database.
 pub struct SqliteTables {
     conn: Connection,
@@ -207,6 +212,24 @@ impl SqliteTables {
     /// the schema is incomplete; [`StoreError::Engine`] otherwise.
     pub fn open_existing_read_only(dir: &Path) -> Result<Self> {
         let file = dir.join(FILE);
+        // The sidecar checks and the URI must name the same file: a
+        // symlinked database has its sidecars beside the target, and a path
+        // that is not UTF-8 cannot be written into the URI without loss.
+        if file
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(StoreError::Invalid(format!(
+                "{} is a symbolic link; open the real file, so its sidecars can be checked",
+                file.display()
+            )));
+        }
+        if file.to_str().is_none() {
+            return Err(StoreError::Invalid(format!(
+                "{} is not a UTF-8 path and cannot be opened immutable",
+                dir.display()
+            )));
+        }
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut sidecar = file.clone().into_os_string();
             sidecar.push(suffix);
