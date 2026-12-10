@@ -774,6 +774,9 @@ impl WatcherHandle {
 /// switch in `REMIND_ME_WATCH_DIRS`, and a watcher with no directories is not
 /// a feature to run.
 pub fn start_watcher_for(store: &Store<'_>) -> Option<WatcherHandle> {
+    if store.is_read_only() {
+        return None;
+    }
     let watcher = Watcher::from_env()?;
     Some(start_watcher(watcher, store.secondary_source()?))
 }

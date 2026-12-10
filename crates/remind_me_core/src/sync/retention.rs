@@ -47,6 +47,9 @@ impl Drop for PrunerHandle {
 /// `None` for an in-memory store, which nothing outlives, and for a store
 /// that never synced, whose outbox stays empty.
 pub fn start_pruner_for(store: &Store<'_>) -> Option<PrunerHandle> {
+    if store.is_read_only() {
+        return None;
+    }
     if !super::store_syncs(store).unwrap_or(true) {
         return None;
     }

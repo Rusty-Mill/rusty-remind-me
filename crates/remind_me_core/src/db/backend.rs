@@ -166,6 +166,12 @@ pub trait Backend:
         super::curation::observe_by_parts(self, settled_before, run_category)
     }
 
+    /// Whether this backend refuses every write (read-only node mode,
+    /// [`super::node_mode`]). Fixed for the backend's life.
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// This backend's raw rows, for `crate::testing`'s helpers (D42).
     /// `None`, the default, makes those helpers refuse.
     #[doc(hidden)]
@@ -209,6 +215,8 @@ pub struct BackendLock {
     gate: Mutex<Gate>,
     /// Signalled when a transaction closes.
     closed: Condvar,
+    /// [`Backend::read_only`], read once so callers need not take the lock.
+    read_only: bool,
 }
 
 /// Who holds the transaction gate, and whether the lock has failed closed.
@@ -222,10 +230,16 @@ struct Gate {
 impl BackendLock {
     pub fn new(backend: Box<dyn Backend>) -> Self {
         Self {
+            read_only: backend.read_only(),
             backend: Mutex::new(backend),
             gate: Mutex::new(Gate::default()),
             closed: Condvar::new(),
         }
+    }
+
+    /// Whether the backend refuses every write (read-only node mode).
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The backend, once no other thread holds a transaction open.

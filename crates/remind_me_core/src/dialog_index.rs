@@ -171,6 +171,9 @@ pub fn reindex(store: &Store<'_>, full: bool) -> Result<Option<Reindexed>> {
 /// with no dialog store, in [`Mode::Off`], or if the thread cannot be spawned
 /// (reported). Never blocks the caller.
 pub fn start_for(store: &Store<'_>) -> Option<std::thread::JoinHandle<()>> {
+    if store.is_read_only() {
+        return None;
+    }
     if crate::dialog_shadow::mode() == Mode::Off {
         return None;
     }

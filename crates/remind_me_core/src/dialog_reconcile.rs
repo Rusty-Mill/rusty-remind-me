@@ -469,6 +469,9 @@ fn summary(path: &Path, report: &Report, millis: u128) -> String {
 /// `None` for a database with no dialog store, or if the thread cannot be
 /// spawned (reported). Never blocks the caller.
 pub fn start_for(store: &Store<'_>) -> Option<std::thread::JoinHandle<()>> {
+    if store.is_read_only() {
+        return None;
+    }
     let file = store_file(store)?;
     let source = store.secondary_source()?;
     let spawned = std::thread::Builder::new()

@@ -78,6 +78,9 @@ pub struct SqliteTables {
     /// Set when a savepoint inside an open transaction could not be put
     /// back: that transaction may hold half of it, so it must not commit.
     poisoned: bool,
+    /// Set by [`SqliteTables::open_existing_read_only`]: the connection
+    /// refuses every write.
+    read_only: bool,
 }
 
 impl SqliteTables {
@@ -185,6 +188,38 @@ impl SqliteTables {
         Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
     }
 
+    /// [`Self::open_existing`], then fenced: `query_only` is set before the
+    /// schema is checked, so nothing can write through this connection
+    /// (read-only node mode, [`crate::db::node_mode`]). The schema must
+    /// already be complete, since it cannot be created.
+    ///
+    /// # Errors
+    ///
+    /// As [`SqliteTables::open_existing`], or [`StoreError::Engine`] if the
+    /// store's schema is incomplete.
+    pub fn open_existing_read_only(dir: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+            StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
+        })?;
+        conn.busy_timeout(std::time::Duration::ZERO)
+            .map_err(sqlite_error)?;
+        conn.execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; \
+             BEGIN EXCLUSIVE; COMMIT; PRAGMA query_only = ON;",
+        )
+        .map_err(held_error)?;
+        verify_schema(&conn)?;
+        Ok(Self {
+            conn,
+            failed: false,
+            poisoned: false,
+            read_only: true,
+        })
+    }
+
     fn with_schema(conn: Connection) -> Result<Self> {
         for schema in SCHEMAS {
             conn.execute_batch(schema).map_err(sqlite_error)?;
@@ -193,6 +228,7 @@ impl SqliteTables {
             conn,
             failed: false,
             poisoned: false,
+            read_only: false,
         })
     }
 
@@ -273,6 +309,10 @@ impl SqliteTables {
 /// `BEGIN IMMEDIATE`, so a second writer waits and readers in other
 /// connections see it whole or not at all.
 impl Backend for SqliteTables {
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Narrow reads; see [`SqliteTables::observe_for_refine`].
     fn refine_observation(
         &self,
@@ -452,9 +492,39 @@ fn held_error(e: rusqlite::Error) -> StoreError {
     ))
 }
 
+/// Every object the schema creates exists in `conn`: the check a read-only
+/// open makes in place of creating them. `CREATE ... IF NOT EXISTS` is not a
+/// no-op on a fenced connection for virtual tables and triggers, so the
+/// expected names come from the same schema run on a scratch database.
+fn verify_schema(conn: &Connection) -> Result<()> {
+    const NAMES: &str = "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'";
+    let names = |c: &Connection| -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = c.prepare(NAMES).map_err(sqlite_error)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
+    };
+    let scratch = SqliteTables::open_in_memory()?;
+    let missing: Vec<String> = names(&scratch.conn)?
+        .difference(&names(conn)?)
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::Invalid(format!(
+        "the SQLite store lacks {} and a read-only node cannot create them: open it once \
+         writable (without REMIND_ME_READ_ONLY)",
+        missing.join(", ")
+    )))
+}
+
 /// A SQLite failure as the store's error. `Engine` names the storage
 /// backend that failed; adding a variant would change the public enum.
 pub(crate) fn sqlite_error(e: rusqlite::Error) -> StoreError {
+    if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly)) {
+        return super::node_mode::refusal();
+    }
     StoreError::Engine(format!("sqlite: {e}"))
 }
 

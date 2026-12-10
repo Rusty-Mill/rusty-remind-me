@@ -288,6 +288,9 @@ impl SchedulerHandle {
 /// Returns `None` for an in-memory database: it lives only as long as its
 /// `Database`, so there is nothing a background thread could outlive it on.
 pub fn start_scheduler_for(store: &Store<'_>) -> Option<SchedulerHandle> {
+    if store.is_read_only() {
+        return None;
+    }
     Some(start_scheduler(store.secondary_source()?))
 }
 
