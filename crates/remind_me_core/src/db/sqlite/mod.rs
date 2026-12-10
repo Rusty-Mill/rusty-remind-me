@@ -188,29 +188,46 @@ impl SqliteTables {
         Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
     }
 
-    /// [`Self::open_existing`], then fenced: `query_only` is set before the
-    /// schema is checked, so nothing can write through this connection
-    /// (read-only node mode, [`crate::db::node_mode`]). The schema must
-    /// already be complete, since it cannot be created.
+    /// The existing database in `dir`, opened so that **nothing on disk
+    /// changes** (read-only node mode, [`crate::db::node_mode`]): the file
+    /// is opened `READ_ONLY` and `immutable=1`, so SQLite takes no lock and
+    /// creates no `-wal`, `-shm` or journal file, and sets no journal mode.
+    /// `query_only` is set on top. The schema is verified, not created.
+    ///
+    /// Immutable means SQLite assumes nothing else changes the file while it
+    /// is open, so this is for a copy or a cleanly closed store, never one
+    /// another process has open. It refuses (touching nothing) when a
+    /// `-wal`, `-shm` or `-journal` file stands beside the database: those
+    /// mean a live, crashed or uncheckpointed store, whose newest rows the
+    /// file alone does not hold.
     ///
     /// # Errors
     ///
-    /// As [`SqliteTables::open_existing`], or [`StoreError::Engine`] if the
-    /// store's schema is incomplete.
+    /// [`StoreError::Invalid`] when there is no store, a sidecar exists, or
+    /// the schema is incomplete; [`StoreError::Engine`] otherwise.
     pub fn open_existing_read_only(dir: &Path) -> Result<Self> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        let file = dir.join(FILE);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = file.clone().into_os_string();
+            sidecar.push(suffix);
+            if Path::new(&sidecar).exists() {
+                return Err(StoreError::Invalid(format!(
+                    "{} exists beside the store: it is open, crashed or not checkpointed, and \
+                     a read-only node will not read it without changing it. Stop the writer \
+                     or use a backup copy",
+                    Path::new(&sidecar).display()
+                )));
+            }
+        }
+        let uri = format!("file:{}?immutable=1", uri_path(&file));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+        let conn = Connection::open_with_flags(uri, flags).map_err(|e| {
             StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
         })?;
-        conn.busy_timeout(std::time::Duration::ZERO)
+        conn.execute_batch("PRAGMA query_only = ON;")
             .map_err(sqlite_error)?;
-        conn.execute_batch(
-            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; \
-             BEGIN EXCLUSIVE; COMMIT; PRAGMA query_only = ON;",
-        )
-        .map_err(held_error)?;
         verify_schema(&conn)?;
         Ok(Self {
             conn,
@@ -490,6 +507,14 @@ fn held_error(e: rusqlite::Error) -> StoreError {
         "sqlite: {e}. Another rusty-remind-me process holds this node's store, usually the \
          store daemon; `rusty-remind-me daemon stop` releases it"
     ))
+}
+
+/// `path` as the path part of a `file:` URI: `%`, `?` and `#` escaped.
+fn uri_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23")
 }
 
 /// Every object the schema creates exists in `conn`: the check a read-only

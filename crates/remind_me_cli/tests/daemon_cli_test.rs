@@ -277,3 +277,94 @@ fn the_dashboard_api_is_relayed_to_the_daemon() {
     let _ = api.wait();
     assert!(store.dir().join("remind_me.db.daemon.json").exists());
 }
+
+/// Every file under `dir`: relative name, size and a hash of its bytes.
+fn fingerprint(dir: &Path) -> Vec<String> {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, root, out);
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            out.push(format!("{name} {} {:x}", bytes.len(), hasher.finish()));
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// A real daemon on a fenced SQLite store (R4 write fence): reads answer,
+/// writes are refused, and the store directory is byte-identical afterwards.
+#[test]
+fn a_read_only_daemon_serves_reads_and_leaves_the_store_untouched() {
+    let store = Scratch::new("read-only");
+    {
+        let db = remind_me_core::Database::create_sqlite(&store.db).unwrap();
+        remind_me_core::db::queries::add_memory(
+            &db.store(),
+            remind_me_core::MemoryAddInput {
+                content: "quokka sighting at the lake".into(),
+                category: "fact".into(),
+                source: "manual".into(),
+                metadata: json!({}),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let store_dir = store.dir().join("remind_me.sqlite");
+    let before = fingerprint(&store_dir);
+    assert!(!before.iter().any(|f| f.contains("-wal")), "{before:?}");
+
+    let fenced = |args: &[&str]| {
+        store
+            .command(true)
+            .env("REMIND_ME_STORE", "sqlite")
+            .env("REMIND_ME_READ_ONLY", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let found = fenced(&["search", "quokka", "--json"]);
+    assert!(
+        found.status.success(),
+        "{}",
+        String::from_utf8_lossy(&found.stderr)
+    );
+    assert!(String::from_utf8_lossy(&found.stdout).contains("quokka"));
+    assert!(store.daemon_status().is_some(), "a daemon is serving");
+
+    for refused in [
+        &["add", "never lands"][..],
+        &["wiki-write", "p", "Page", "never lands"][..],
+    ] {
+        let out = fenced(refused);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{refused:?} succeeded");
+        assert!(stderr.contains("read-only"), "{refused:?}: {stderr}");
+    }
+    // Give any (wrongly started) background worker a chance to write.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    assert_eq!(store.run_ok(false, &["daemon", "stop"]).trim(), "stopped");
+    assert_eq!(
+        fingerprint(&store_dir),
+        before,
+        "the store directory changed under a read-only daemon"
+    );
+    let siblings: Vec<_> = std::fs::read_dir(store.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("wiki") || n.contains("blobs") || n.contains("archive"))
+        .collect();
+    assert!(siblings.is_empty(), "side stores created: {siblings:?}");
+}

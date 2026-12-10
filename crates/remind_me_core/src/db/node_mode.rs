@@ -3,24 +3,31 @@
 //! `REMIND_ME_READ_ONLY=1` makes a node serve reads only, so a copy of a
 //! store can answer queries without diverging from its source.
 //!
-//! What is fenced, and how well it is checked:
+//! The exact guarantee, and how each part is checked:
 //!
-//! - **Main store (SQLite only): enforced by the connection**
-//!   (`PRAGMA query_only`), so no main-store write can land. Tested.
-//! - **Access recording, start-up reconciliation and the background
-//!   workers** stand down instead of failing. Tested for the scheduler,
-//!   nudge, pruner and watcher; the rest are guarded the same way, untested.
-//! - **Writers outside the main store** (wiki page files, the dialog and
-//!   artifact files, the dialog index) are **code-level guards**, one per
-//!   writer, not a fence: a new writer must add its own check. Tested: wiki
-//!   write, three daemon ops, the dialog-store append, raw-archive writes.
-//!   Guarded but not exercised by a test: dialog index reindex, the dialog
-//!   apply batch, strip apply, clip import, archive prune, ANN index build.
-//!   Not guarded: files that are not node state (an explicit export path,
-//!   the connector token file).
-//! - **Not tested:** a daemon process run end to end under the fence.
+//! - **Opening changes nothing on disk.** The store file is opened
+//!   `READ_ONLY` with `immutable=1`: no lock, no journal mode change, no
+//!   `-wal`, `-shm` or journal file. A store with such a sidecar beside it
+//!   (live, crashed or not checkpointed) is refused untouched. Immutable
+//!   means the file must not change while open: use a copy or a cleanly
+//!   closed store, never one another process holds. Tested byte for byte on
+//!   WAL and rollback-journal stores, and through a real daemon process.
+//! - **Main-store writes are refused** by the connection (`query_only`).
+//! - **Access recording, start-up reconciliation and background workers**
+//!   stand down. Checked end to end by the daemon test (no change after the
+//!   workers' first interval) and for the scheduler, nudge, pruner and
+//!   watcher directly.
+//! - **Writers outside the main store** (wiki page files, dialog and
+//!   artifact files, the dialog index, the raw archive) are per-writer code
+//!   guards, not a fence: a new writer must add its own. Tested: wiki write,
+//!   three daemon ops, dialog-store append, archive writes. Guarded, not
+//!   tested on their own: dialog index reindex, dialog apply batch, strip
+//!   apply, clip import, archive prune, ANN build.
+//! - **Unguarded on purpose:** files that are not node state (an explicit
+//!   export path, the connector token file).
 //!
-//! The engine cannot be opened without writing, so it is refused.
+//! SQLite only: the engine cannot be opened without writing, so it is
+//! refused.
 
 use super::{Result, StoreError};
 

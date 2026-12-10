@@ -45,7 +45,13 @@ fn search(db: &Database, query: &str) -> usize {
 
 /// Every row of every readable table, as text: equal snapshots mean no write.
 fn snapshot(file: &std::path::Path) -> Vec<String> {
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    // Immutable, so looking never creates a `-wal` or `-shm` of its own.
+    let uri = format!("file:{}?immutable=1", file.display());
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .unwrap();
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .unwrap()
@@ -76,6 +82,29 @@ fn snapshot(file: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// Every file under `dir`: relative name, size and a hash of its bytes.
+fn fingerprint(dir: &std::path::Path) -> Vec<String> {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, root, out);
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            out.push(format!("{name} {} {:x}", bytes.len(), hasher.finish()));
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
 #[test]
 fn a_fenced_node_serves_reads_and_changes_nothing() {
     let dir = std::env::temp_dir().join(format!("remind_me_read_only_{}", std::process::id()));
@@ -89,12 +118,10 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
         let db = Database::create_sqlite(&path).unwrap();
         let id = add(&db, "quokka sighting at the lake");
         add(&db, "numbat sighting by the road");
-        let worker = start_scheduler_for(&db.store());
-        assert!(worker.is_some(), "a writable node runs its scheduler");
-        worker.unwrap().stop();
         id
     };
     let before = snapshot(&file);
+    let files_before = fingerprint(&dir);
     assert!(!before.is_empty());
 
     test_env::set_var("REMIND_ME_STORE", "sqlite");
@@ -161,6 +188,11 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
     drop(db);
 
     assert_eq!(snapshot(&file), before, "no row changed");
+    assert_eq!(
+        fingerprint(&dir),
+        files_before,
+        "no file under the store was created, resized or rewritten"
+    );
 
     // The engine cannot be fenced: refused, not opened writable.
     test_env::set_var("REMIND_ME_STORE", "engine");
@@ -177,5 +209,77 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
     test_env::set_var("REMIND_ME_READ_ONLY", "yes");
     assert!(Database::open(&path).is_err());
 
+    // The control: a writable node does run its scheduler.
+    let control = Database::create_sqlite(&dir.join("control.db")).unwrap();
+    let worker = start_scheduler_for(&control.store());
+    assert!(worker.is_some(), "a writable node runs its scheduler");
+    worker.unwrap().stop();
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fixture store, cleanly closed: one memory, no sidecars.
+fn fixture(dir: &std::path::Path) -> std::path::PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let db = Database::create_sqlite(&dir.join("memory.db")).unwrap();
+    add(&db, "quokka sighting at the lake");
+    drop(db);
+    dir.join("memory.sqlite")
+}
+
+fn open_fenced(store: &std::path::Path) -> remind_me_core::db::Result<Database> {
+    let tables = remind_me_core::db::sqlite::SqliteTables::open_existing_read_only(store)?;
+    Database::open_backend(Box::new(tables), Some(store.with_extension("db")))
+}
+
+#[test]
+fn a_fenced_open_changes_nothing_for_wal_and_non_wal_stores() {
+    let base = std::env::temp_dir().join(format!("remind_me_ro_modes_{}", std::process::id()));
+    let wal = base.join("wal");
+    let rollback = base.join("rollback");
+
+    // WAL input: the header a daemon-written store carries.
+    let store = fixture(&wal);
+    let before = fingerprint(&wal);
+    let db = open_fenced(&store).unwrap();
+    assert_eq!(search(&db, "quokka"), 1);
+    drop(db);
+    assert_eq!(fingerprint(&wal), before, "WAL store untouched");
+
+    // Non-WAL input: the same store switched to a rollback journal, on a
+    // disposable copy.
+    let store = fixture(&rollback);
+    let file = store.join("remind_me.sqlite3");
+    let conn = Connection::open(&file).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    drop(conn);
+    let before = fingerprint(&rollback);
+    let db = open_fenced(&store).unwrap();
+    assert_eq!(search(&db, "quokka"), 1);
+    drop(db);
+    assert_eq!(fingerprint(&rollback), before, "rollback store untouched");
+
+    // A store with a sidecar is refused, and left exactly as it was.
+    let store = fixture(&base.join("sidecar"));
+    let wal_file = store.join("remind_me.sqlite3-wal");
+    std::fs::write(&wal_file, b"pending frames").unwrap();
+    let before = fingerprint(&base.join("sidecar"));
+    let refused = open_fenced(&store).err().unwrap().to_string();
+    assert!(refused.contains("-wal"), "{refused}");
+    assert_eq!(
+        fingerprint(&base.join("sidecar")),
+        before,
+        "refusal touched nothing"
+    );
+
+    // A missing store is refused and nothing is created.
+    let missing = base.join("none").join("memory.sqlite");
+    assert!(open_fenced(&missing).is_err());
+    assert!(!missing.exists());
+
+    let _ = std::fs::remove_dir_all(&base);
 }
