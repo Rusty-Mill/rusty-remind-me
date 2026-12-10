@@ -81,6 +81,37 @@ fn a_list_row_cuts_a_dialog_but_the_item_route_keeps_it_whole() {
 }
 
 #[test]
+fn compact_rows_are_slim_keep_the_title_and_a_page_stays_small() {
+    let (server, root) = authed_server("list-compact");
+    let long = "word ".repeat(400).trim_end().to_string();
+    for i in 0..100 {
+        let body = json!({
+            "content": long,
+            "metadata": { "title": format!("t{i}"), "other": "x".repeat(500) },
+            "category": if i % 10 == 0 { "dialog" } else { "general" },
+        })
+        .to_string();
+        authed_json(&server, "POST", "/api/memories", &body);
+    }
+    let plain = authed_get(&server, "/api/memories?limit=100");
+    let compact = authed_get(&server, "/api/memories?limit=100&compact=1");
+    assert!(compact.body.len() < 100_000, "{} bytes", compact.body.len());
+    assert!(compact.body.len() * 3 < plain.body.len());
+    let body = compact.json();
+    assert_eq!(body["total"], 100);
+    let row = &body["memories"][0];
+    assert_eq!(row["content_truncated"], true);
+    assert_eq!(row["content_chars"], long.chars().count());
+    assert!(row["metadata"]["title"].as_str().unwrap().starts_with('t'));
+    assert!(row["metadata"].get("other").is_none());
+    assert!(row.get("vitality").is_none());
+    let id = row["id"].as_str().unwrap();
+    let whole = authed_get(&server, &format!("/api/memories/{id}")).json();
+    assert_eq!(whole["content"], long.as_str());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn project_filters_the_list_case_insensitively_and_blank_is_no_filter() {
     let (server, root) = authed_server("list-project");
     for (content, project) in [("in", "rusty-remind-me"), ("out", "mill-board")] {
