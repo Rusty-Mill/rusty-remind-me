@@ -4,9 +4,10 @@
 //! a store copy needs both. [`TransferStore`] is that, one [`Group`] at a time:
 //! rows leave as JSON objects of their stored columns and arrive exactly as
 //! they left. An import is not a write the application made: it queues no
-//! outbox entry, records no revision and applies no rule. The first groups
-//! are the small ones with no hidden state; the rest follow in their own
-//! changes (clusters (b) to (d) of `docs/design/sqlite-r4-migration.md`).
+//! outbox entry, records no revision and applies no rule. The groups follow
+//! clusters (b) to (d) of `docs/design/sqlite-r4-migration.md`; cluster (d)
+//! is the wiki, snapshots, outbox and sync state. Derived data (the wiki's
+//! full-text index) is rebuilt by an import, never carried.
 
 use super::backend::BackendLock;
 use super::{Result, Store, StoreError};
@@ -41,6 +42,24 @@ pub enum Group {
     ImportArchives,
     /// `import_archive_spans`.
     ImportArchiveSpans,
+    /// `wiki_pages`. The full-text index over them is derived, never copied.
+    WikiPages,
+    /// `wiki_links`.
+    WikiLinks,
+    /// `wiki_meta`.
+    WikiMeta,
+    /// `analytics_snapshots`, with the ids they keep.
+    Snapshots,
+    /// `sync_outbox`, with the ids it keeps.
+    Outbox,
+    /// `sync_sends`.
+    Sends,
+    /// `sync_log`.
+    SyncLog,
+    /// The sync flags: `flags` in SQLite, `sync_flags` on the engine. Unlike
+    /// every other group an import replaces a key already held: opening a
+    /// store writes its `sync_enabled` default before a copy can start.
+    SyncFlags,
 }
 
 /// The type a stored column holds.
@@ -58,7 +77,7 @@ pub enum Ty {
 
 impl Group {
     /// Every group, in the order a copy moves them.
-    pub const ALL: [Group; 13] = [
+    pub const ALL: [Group; 21] = [
         Group::Feedback,
         Group::Promotions,
         Group::Associations,
@@ -72,6 +91,14 @@ impl Group {
         Group::MempalaceImports,
         Group::ImportArchives,
         Group::ImportArchiveSpans,
+        Group::WikiPages,
+        Group::WikiLinks,
+        Group::WikiMeta,
+        Group::Snapshots,
+        Group::Outbox,
+        Group::Sends,
+        Group::SyncLog,
+        Group::SyncFlags,
     ];
 
     /// The table a row of this group lives in, as the SQL schema names it.
@@ -91,6 +118,14 @@ impl Group {
             Group::MempalaceImports => "mempalace_imports",
             Group::ImportArchives => "import_archives",
             Group::ImportArchiveSpans => "import_archive_spans",
+            Group::WikiPages => "wiki_pages",
+            Group::WikiLinks => "wiki_links",
+            Group::WikiMeta => "wiki_meta",
+            Group::Snapshots => "analytics_snapshots",
+            Group::Outbox => "sync_outbox",
+            Group::Sends => "sync_sends",
+            Group::SyncLog => "sync_log",
+            Group::SyncFlags => "flags",
         }
     }
 
@@ -165,6 +200,36 @@ impl Group {
                 "archived_at",
             ],
             Group::ImportArchiveSpans => &["memory_id", "import_id", "byte_start", "byte_end"],
+            Group::WikiPages => &["slug", "title", "content", "summary", "mtime", "updated_at"],
+            Group::WikiLinks => &["src_slug", "dst_slug", "dst_title", "position"],
+            Group::WikiMeta | Group::SyncFlags => &["key", "value"],
+            Group::Snapshots => &[
+                "id",
+                "day",
+                "captured_at",
+                "total_memories",
+                "vitality_buckets",
+                "category_counts",
+            ],
+            Group::Outbox => &[
+                "id",
+                "memory_id",
+                "operation",
+                "payload",
+                "created_at",
+                "sent_at",
+            ],
+            Group::Sends => &["remote_id", "outbox_id", "sent_at"],
+            Group::SyncLog => &[
+                "remote_id",
+                "last_pull",
+                "last_push",
+                "last_pull_id",
+                "last_attempt_at",
+                "last_push_at",
+                "last_pull_at",
+                "last_pull_seq",
+            ],
         }
     }
 
@@ -172,11 +237,16 @@ impl Group {
     #[must_use]
     pub fn ty(self, column: &str) -> Ty {
         match (self, column) {
-            (Group::Feedback, "magnitude") => Ty::Real,
+            (Group::Feedback, "magnitude") | (Group::WikiPages, "mtime") => Ty::Real,
             (Group::Associations, "weight")
             | (Group::History, "id")
             | (Group::ImportArchives, "byte_len")
-            | (Group::ImportArchiveSpans, "byte_start" | "byte_end") => Ty::Int,
+            | (Group::ImportArchiveSpans, "byte_start" | "byte_end")
+            | (Group::WikiLinks, "position")
+            | (Group::Snapshots, "id" | "total_memories")
+            | (Group::Outbox, "id")
+            | (Group::Sends, "outbox_id")
+            | (Group::SyncLog, "last_pull_seq") => Ty::Int,
             (Group::SavedSearches, "watch") => Ty::Flag,
             (
                 Group::Sessions,
@@ -207,6 +277,12 @@ impl Group {
             Group::MempalaceImports => &["drawer_id"],
             Group::ImportArchives => &["import_id"],
             Group::ImportArchiveSpans => &["memory_id"],
+            Group::WikiPages => &["slug"],
+            Group::WikiLinks => &["src_slug", "dst_slug"],
+            Group::WikiMeta | Group::SyncFlags => &["key"],
+            Group::Snapshots | Group::Outbox => &["id"],
+            Group::Sends => &["remote_id", "outbox_id"],
+            Group::SyncLog => &["remote_id"],
         }
     }
 }
@@ -234,8 +310,9 @@ pub trait TransferStore {
     /// The backend's error, or `visit`'s.
     fn export_rows(&self, group: Group, visit: &mut dyn FnMut(Row) -> Result<()>) -> Result<()>;
 
-    /// Store `row` exactly as exported. A key already held, a missing or
-    /// extra column, or a value of the wrong type is refused.
+    /// Store `row` exactly as exported. A key already held (except a
+    /// [`Group::SyncFlags`] one, which is replaced), a missing or extra
+    /// column, or a value of the wrong type is refused.
     ///
     /// # Errors
     ///
@@ -481,6 +558,72 @@ pub mod conformance {
                     "byte_end": 5}),
                 ),
             ],
+            Group::WikiPages => vec![
+                object(
+                    json!({"slug": "rust", "title": "Rust", "content": "ownership and borrowing",
+                    "summary": "s", "mtime": 12.5, "updated_at": "2026-12-02T00:00:00+00:00"}),
+                ),
+                object(json!({"slug": "go", "title": "Go", "content": "goroutines",
+                    "summary": "", "mtime": 0.0, "updated_at": "2026-12-01T00:00:00+00:00"})),
+            ],
+            Group::WikiLinks => vec![
+                object(
+                    json!({"src_slug": "rust", "dst_slug": "go", "dst_title": "Go", "position": 1}),
+                ),
+                object(
+                    json!({"src_slug": "go", "dst_slug": "rust", "dst_title": "Rust", "position": 0}),
+                ),
+            ],
+            Group::WikiMeta | Group::SyncFlags => vec![
+                object(json!({"key": "sync_enabled", "value": "1"})),
+                object(
+                    json!({"key": "compile_watermark", "value": "2026-12-01T00:00:00+00:00|m1"}),
+                ),
+            ],
+            Group::Snapshots => vec![
+                object(
+                    json!({"id": 7, "day": "2026-12-02", "captured_at": "2026-12-02T03:00:00+00:00",
+                    "total_memories": 10, "vitality_buckets": "{\"hot\":4}",
+                    "category_counts": "{\"note\":10}"}),
+                ),
+                object(
+                    json!({"id": 2, "day": "2026-12-01", "captured_at": "2026-12-01T03:00:00+00:00",
+                    "total_memories": 8, "vitality_buckets": "{}", "category_counts": "{}"}),
+                ),
+            ],
+            Group::Outbox => vec![
+                object(
+                    json!({"id": 9, "memory_id": "m2", "operation": "update", "payload": "{\"a\":1}",
+                    "created_at": "2026-12-02T00:00:00.000000+00:00", "sent_at": ""}),
+                ),
+                object(
+                    json!({"id": 4, "memory_id": "m1", "operation": "insert", "payload": "{}",
+                    "created_at": "2026-12-01T00:00:00.000000+00:00",
+                    "sent_at": "2026-12-01T00:01:00.000000+00:00"}),
+                ),
+            ],
+            Group::Sends => vec![
+                object(json!({"remote_id": "r2", "outbox_id": 4,
+                    "sent_at": "2026-12-02T00:00:00+00:00"})),
+                object(json!({"remote_id": "r1", "outbox_id": 9,
+                    "sent_at": "2026-12-01T00:00:00+00:00"})),
+            ],
+            Group::SyncLog => vec![
+                object(
+                    json!({"remote_id": "r2", "last_pull": "2026-12-02T00:00:00+00:00",
+                    "last_push": "1970-01-01T00:00:00+00:00", "last_pull_id": "x",
+                    "last_attempt_at": "2026-12-02T00:00:00+00:00",
+                    "last_push_at": "1970-01-01T00:00:00+00:00",
+                    "last_pull_at": "2026-12-02T00:00:00+00:00", "last_pull_seq": 41}),
+                ),
+                object(
+                    json!({"remote_id": "r1", "last_pull": "1970-01-01T00:00:00+00:00",
+                    "last_push": "1970-01-01T00:00:00+00:00", "last_pull_id": "",
+                    "last_attempt_at": "1970-01-01T00:00:00+00:00",
+                    "last_push_at": "1970-01-01T00:00:00+00:00",
+                    "last_pull_at": "1970-01-01T00:00:00+00:00", "last_pull_seq": -1}),
+                ),
+            ],
         }
     }
 
@@ -514,10 +657,12 @@ pub mod conformance {
         for group in Group::ALL {
             let good = rows(group).remove(0);
             store.import_row(group, &good).unwrap();
-            assert!(
-                store.import_row(group, &good).is_err(),
-                "{group:?} duplicate"
-            );
+            if group != Group::SyncFlags {
+                assert!(
+                    store.import_row(group, &good).is_err(),
+                    "{group:?} duplicate"
+                );
+            }
 
             let mut short = rows(group).remove(1);
             short.remove(group.columns()[group.columns().len() - 1]);
@@ -568,6 +713,63 @@ pub mod conformance {
             .collect();
         assert_eq!(ids[..3], [3, 9, 12]);
         assert!(ids[3] > 12, "{ids:?}");
+    }
+
+    /// The next snapshot and outbox ids a backend issues clear every imported
+    /// one, and an imported `sync_enabled` flag turns queueing on.
+    pub fn issued_ids_continue_after_an_import<
+        S: TransferStore
+            + crate::db::stats::SnapshotStore
+            + crate::db::memories::MemoryStore
+            + crate::db::outbox::OutboxStore,
+    >(
+        store: &mut S,
+    ) {
+        for group in [Group::Snapshots, Group::Outbox, Group::SyncFlags] {
+            for row in rows(group) {
+                store.import_row(group, &row).unwrap();
+            }
+        }
+        let snapshot = crate::models::AnalyticsSnapshot {
+            captured_at: "2026-12-09T03:00:00+00:00".into(),
+            total_memories: 1,
+            vitality_buckets: Default::default(),
+            category_counts: Default::default(),
+        };
+        assert!(store.insert_snapshot(&snapshot).unwrap() > 7);
+        let new = crate::db::memories::NewMemory::new("after", "x", "2026-12-09T00:00:00+00:00");
+        crate::db::memories::MemoryStore::insert(store, &new).unwrap();
+        let ids: Vec<i64> = exported(store, Group::Outbox)
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids[..2], [4, 9]);
+        assert!(ids.len() > 2 && ids[2] > 9, "{ids:?}");
+    }
+
+    /// A flag already held is replaced, so a copy into a store whose open
+    /// wrote the `sync_enabled` default still carries the source's value.
+    pub fn an_imported_flag_replaces_the_held_one(store: &mut dyn TransferStore) {
+        let (mut off, on) = (
+            rows(Group::SyncFlags).remove(0),
+            rows(Group::SyncFlags).remove(0),
+        );
+        off.insert("value".into(), json!("0"));
+        store.import_row(Group::SyncFlags, &off).unwrap();
+        store.import_row(Group::SyncFlags, &on).unwrap();
+        assert_eq!(exported(store, Group::SyncFlags), vec![on]);
+    }
+
+    /// An imported wiki page is found by the full-text search.
+    pub fn an_imported_page_is_searchable<S: TransferStore + crate::db::wiki::WikiStore>(
+        store: &mut S,
+    ) {
+        for row in rows(Group::WikiPages) {
+            store.import_row(Group::WikiPages, &row).unwrap();
+        }
+        let hits = store.search(&["borrowing".to_string()], 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].slug, "rust");
     }
 
     /// An import inside a transaction that rolls back leaves nothing behind,
@@ -624,6 +826,18 @@ macro_rules! transfer_conformance {
         #[test]
         fn history_ids_continue_after_an_import() {
             conformance::history_ids_continue_after_an_import(&mut $make);
+        }
+        #[test]
+        fn issued_ids_continue_after_an_import() {
+            conformance::issued_ids_continue_after_an_import(&mut $make);
+        }
+        #[test]
+        fn an_imported_flag_replaces_the_held_one() {
+            conformance::an_imported_flag_replaces_the_held_one(&mut $make);
+        }
+        #[test]
+        fn an_imported_page_is_searchable() {
+            conformance::an_imported_page_is_searchable(&mut $make);
         }
         #[test]
         fn a_rolled_back_import_leaves_nothing() {

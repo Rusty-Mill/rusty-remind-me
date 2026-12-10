@@ -133,8 +133,11 @@ fn refuse_unless_fresh(target: &Store<'_>) -> Result<()> {
     }
     for group in Group::ALL {
         let mut any = false;
-        Transfer::new(target).export_rows(group, &mut |_| {
-            any = true;
+        Transfer::new(target).export_rows(group, &mut |row| {
+            // Opening a store settles `sync_enabled` to "0": not a copied row.
+            let default =
+                group == Group::SyncFlags && row["key"] == "sync_enabled" && row["value"] == "0";
+            any |= !default;
             Ok(())
         })?;
         if any {
