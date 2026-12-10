@@ -369,7 +369,11 @@ fn a_read_only_daemon_serves_reads_and_leaves_the_store_untouched() {
         "the store directory changed under a read-only daemon"
     );
     for side in [&wiki, &archive] {
-        let files = side.exists().then(|| fingerprint(side)).unwrap_or_default();
+        let files = if side.exists() {
+            fingerprint(side)
+        } else {
+            Vec::new()
+        };
         assert!(files.is_empty(), "{} written: {files:?}", side.display());
     }
     let siblings: Vec<_> = std::fs::read_dir(store.dir())
