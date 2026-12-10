@@ -342,6 +342,10 @@ pub fn run(
     if dry_run {
         return ingest_dir::<crate::db::sqlite::SqliteArtifacts>(dir, None, &now);
     }
+    // The artifact store is its own file, outside the main store's fence.
+    if crate::db::node_mode::from_env()? {
+        return Err(crate::db::node_mode::refusal().into());
+    }
     let store_dir =
         crate::db::artifacts::dir_beside(db).ok_or("the database path has no file name")?;
     let store = crate::db::sqlite::SqliteArtifacts::open(&store_dir)?;

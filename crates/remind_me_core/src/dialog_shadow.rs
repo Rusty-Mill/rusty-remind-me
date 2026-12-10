@@ -176,6 +176,11 @@ pub fn append_first(store: &Store<'_>, dialog: &NewDialog<'_>) -> Result<()> {
 
 /// Append `dialog` to the store beside `store`'s database, if it has a file.
 fn append(store: &Store<'_>, dialog: &NewDialog<'_>) -> Result<()> {
+    // The dialog store is its own SQLite file, outside the main store's
+    // fence: a read-only node refuses here rather than write past it.
+    if store.is_read_only() {
+        return Err(crate::db::node_mode::refusal());
+    }
     let Some(dir) = store.path().and_then(dir_beside) else {
         return Ok(());
     };
@@ -224,5 +229,42 @@ mod tests {
         log.record(&dialog("mem_a", "hello")).unwrap();
         assert_eq!(log.store().count().unwrap(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+    use crate::db::sqlite::SqliteTables;
+    use crate::db::Database;
+
+    #[test]
+    fn a_read_only_node_refuses_the_dialog_store_write() {
+        let dir = std::env::temp_dir().join(format!("remind_me_ro_dialog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("memory.db");
+        drop(Database::create_sqlite(&path).unwrap());
+        let db = Database::open_backend(
+            Box::new(SqliteTables::open_existing_read_only(&dir.join("memory.sqlite")).unwrap()),
+            Some(path),
+        )
+        .unwrap();
+        let refused = append(
+            &db.store(),
+            &NewDialog {
+                id: "d1",
+                capture_id: "cap_1",
+                session_id: None,
+                project: None,
+                created_at: "2026-12-10T00:00:00Z",
+                body: "never lands",
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("read-only"), "{refused}");
+        assert!(dir_beside(&dir.join("memory.db")).is_none_or(|d| !d.exists()));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
