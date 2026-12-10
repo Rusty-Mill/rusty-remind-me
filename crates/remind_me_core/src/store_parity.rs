@@ -17,7 +17,7 @@
 
 use crate::db::entities::Entities;
 use crate::db::memories::Memories;
-use crate::db::transfer::Group;
+use crate::db::transfer::{Group, Transfer};
 use crate::db::vectors::Vectors;
 use crate::db::{Result, Store};
 use crate::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
@@ -60,10 +60,12 @@ pub struct Tally {
     pub differing: usize,
 }
 
-/// Stored groups [`compare`] does not read yet, each a finding until it does
-/// (cluster d of the transfer plan). Remove an entry when its group joins
-/// [`Group::ALL`] and the table list above.
-pub const NOT_COMPARED: [&str; 4] = ["wiki", "analytics snapshots", "outbox", "sync state"];
+/// Stored groups [`compare`] does not read, each a finding. Empty since
+/// cluster d joined [`Group::ALL`]; a group added to the stores without a
+/// transfer group goes here until it has one. The dialog and artifact files
+/// are separate SQLite files beside the store, not part of it: `dialogs
+/// check` and the dialog parity probe cover them.
+pub const NOT_COMPARED: [&str; 0] = [];
 
 /// What [`compare`] found.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -363,6 +365,11 @@ mod tests {
                 .unwrap();
             ids.push(id);
         }
+        for group in Group::ALL {
+            for row in crate::db::transfer::conformance::rows(group) {
+                Transfer::new(&store).import_row(group, &row).unwrap();
+            }
+        }
         ids
     }
 
@@ -384,6 +391,30 @@ mod tests {
             assert_eq!(tally.run, ids.len());
             assert_eq!(tally.empty, 0, "every query hits its own memory");
         }
+    }
+
+    #[test]
+    fn every_transfer_group_is_compared_and_a_change_in_one_is_a_finding() {
+        let (source, target, _) = copied();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        for group in Group::ALL {
+            let name = format!("{group:?}");
+            let row = report.tables.iter().find(|t| t.table == name).unwrap();
+            assert!(row.source > 0, "{name} is seeded, so it is really compared");
+        }
+        let sync = crate::db::transfer::conformance::rows(Group::SyncFlags);
+        let mut extra = sync[0].clone();
+        extra.insert("key".into(), "stray".into());
+        Transfer::new(&target.store())
+            .import_row(Group::SyncFlags, &extra)
+            .unwrap();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        let row = report
+            .tables
+            .iter()
+            .find(|t| t.table == "SyncFlags")
+            .unwrap();
+        assert!(!row.same && report.findings() >= 1);
     }
 
     #[test]

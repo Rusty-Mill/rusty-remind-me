@@ -134,8 +134,7 @@ mod tests {
         let (source, target) = pair();
         let checks = run(&source.store(), &target.store()).unwrap();
         let failed: Vec<_> = checks.iter().filter(|c| c.failure.is_some()).collect();
-        assert_eq!(failed.len(), 1, "{checks:?}");
-        assert_eq!(failed[0].name, "table coverage");
+        assert!(failed.is_empty(), "{checks:?}");
         assert_eq!(
             identity(&target.store(), ConfiguredEmbedder::Off).unwrap(),
             None

@@ -17,7 +17,7 @@ pub const USAGE: &str =
 Each dir is an engine directory (memory.engine) or a SQLite store directory\n\
 (memory.sqlite). Use copies or backups, never a live store: SQLite opens read\n\
 only, but the engine may recover its journal or upgrade on open. Exits 1 on any\n\
-finding, and parity names the groups it does not compare yet.";
+finding, and parity names any group it does not compare.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -140,10 +140,9 @@ fn render(r: &store_parity::Report) -> String {
             t.run, t.empty, t.order_differs, t.differing
         );
     }
-    out += &format!(
-        "NOT COMPARED yet: {}\n",
-        store_parity::NOT_COMPARED.join(", ")
-    );
+    if !store_parity::NOT_COMPARED.is_empty() {
+        out += &format!("NOT COMPARED: {}\n", store_parity::NOT_COMPARED.join(", "));
+    }
     out += &format!("findings: {}\n", r.findings());
     out
 }

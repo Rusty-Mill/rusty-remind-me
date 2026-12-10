@@ -57,7 +57,7 @@ fn text(out: &Output) -> String {
 }
 
 #[test]
-fn a_faithful_copy_has_only_the_uncompared_groups_as_findings() {
+fn a_faithful_copy_has_zero_findings() {
     let root = scratch("ok");
     let (engine, sqlite) = stores(&root);
     let (e, s) = (engine.to_str().unwrap(), sqlite.to_str().unwrap());
@@ -67,7 +67,6 @@ fn a_faithful_copy_has_only_the_uncompared_groups_as_findings() {
         remind_me_core::store_parity::NOT_COMPARED.len()
     );
     assert!(text(&parity).contains(&findings), "{}", text(&parity));
-    assert!(text(&parity).contains("NOT COMPARED yet"));
     assert!(!text(&parity).contains("DIFF"), "{}", text(&parity));
     // Both directions.
     let back = store(&["parity", "--source", s, "--target", e], &root);
@@ -77,7 +76,7 @@ fn a_faithful_copy_has_only_the_uncompared_groups_as_findings() {
     let out = text(&pre);
     assert!(out.contains("pass  raw row parity"), "{out}");
     assert!(out.contains("FAIL  embedding identity"), "{out}");
-    assert!(out.contains("FAIL  table coverage"), "{out}");
+    assert!(out.contains("pass  table coverage"), "{out}");
     assert_eq!(pre.status.code(), Some(1));
     assert!(
         !root.join("never.db").exists(),
