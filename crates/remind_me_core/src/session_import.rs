@@ -109,16 +109,22 @@ pub fn codex_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     })
 }
 
-/// Antigravity session files under `dir`: each session's
-/// `transcript_full.jsonl`, or its compact `transcript.jsonl` when it has no
-/// full one (the same steps, so either keys the same session). The raw
-/// `chunks` slices are never sessions.
+/// Antigravity session files under `dir`: every `transcript_full.jsonl` and
+/// compact `transcript.jsonl` (the raw `chunks` slices are never sessions).
+/// A session with both is read once, from the full one: see [`prefer_full`].
 pub fn antigravity_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
-    walk(dir, &|p| match file_name(p) {
-        "transcript_full.jsonl" => true,
-        "transcript.jsonl" => !p.with_file_name("transcript_full.jsonl").exists(),
-        _ => false,
+    walk(dir, &|p| {
+        matches!(file_name(p), "transcript_full.jsonl" | "transcript.jsonl")
     })
+}
+
+/// `files` without any compact `transcript.jsonl` whose session has a
+/// `transcript_full.jsonl` beside it: the same steps, untruncated. Applied to
+/// the final candidate list, whichever walker found each file.
+pub fn prefer_full(files: &mut Vec<PathBuf>) {
+    files.retain(|p| {
+        file_name(p) != "transcript.jsonl" || !p.with_file_name("transcript_full.jsonl").exists()
+    });
 }
 
 /// The session id of an Antigravity log: the `<uuid>` of
@@ -201,8 +207,9 @@ pub fn codex_to_transcript(raw: &str) -> String {
 /// nothing but calls stays). Dropped: `thinking`, tool results (`GENERIC`),
 /// `SYSTEM_MESSAGE` and `CHECKPOINT` records. The compact log stringifies
 /// every argument value and may cut `tool_calls` to a string; a cut list
-/// yields no calls. A line that is not JSON is skipped.
-pub fn antigravity_to_transcript(raw: &str, session_id: &str) -> String {
+/// yields no calls. `compact` is the `transcript.jsonl` form. A line that is
+/// not JSON is skipped.
+pub fn antigravity_to_transcript(raw: &str, session_id: &str, compact: bool) -> String {
     let mut out = String::new();
     for record in raw
         .lines()
@@ -213,7 +220,7 @@ pub fn antigravity_to_transcript(raw: &str, session_id: &str) -> String {
             Some("PLANNER_RESPONSE") => {
                 let mut blocks = text_block(&record);
                 let calls = record["tool_calls"].as_array().into_iter().flatten();
-                blocks.extend(calls.map(antigravity_call));
+                blocks.extend(calls.map(|call| antigravity_call(call, compact)));
                 ("assistant", blocks)
             }
             _ => continue,
@@ -245,10 +252,16 @@ fn text_block(record: &Value) -> Vec<Value> {
 /// An Antigravity tool call as a `tool_use` block. `CommandLine` and `Path`
 /// are what the shared summary reads as `command` and `file_path`; a compact
 /// log's stringified values are parsed back where they are JSON.
-fn antigravity_call(call: &Value) -> Value {
+fn antigravity_call(call: &Value, compact: bool) -> Value {
     let mut input = serde_json::Map::new();
     for (key, value) in call["args"].as_object().into_iter().flatten() {
-        let value = match value.as_str().map(serde_json::from_str::<Value>) {
+        // Only a compact log stringifies values; a full log's strings are
+        // the arguments as given, whatever they look like.
+        let value = match value
+            .as_str()
+            .filter(|_| compact)
+            .map(serde_json::from_str::<Value>)
+        {
             Some(Ok(parsed)) => parsed,
             _ => value.clone(),
         };
@@ -419,8 +432,8 @@ mod tests {
 
     #[test]
     fn antigravity_compact_and_full_give_the_same_turns() {
-        let compact = antigravity_to_transcript(&antigravity_log(true), "sess-1");
-        let full = antigravity_to_transcript(&antigravity_log(false), "sess-1");
+        let compact = antigravity_to_transcript(&antigravity_log(true), "sess-1", true);
+        let full = antigravity_to_transcript(&antigravity_log(false), "sess-1", false);
         assert_eq!(compact, full, "stringified args are unquoted");
         let lines: Vec<Value> = full
             .lines()
@@ -436,6 +449,17 @@ mod tests {
         );
         assert_eq!(lines[2]["message"]["content"][0]["text"], "Fixed.");
         assert!(!full.contains("hmm") && !full.contains("boom") && !full.contains("task done"));
+    }
+
+    #[test]
+    fn a_full_log_keeps_json_looking_strings_as_given() {
+        let log = json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "true"}}]})
+        .to_string();
+        let full = antigravity_to_transcript(&log, "s", false);
+        assert!(full.contains("\"command\":\"true\""), "{full}");
+        let compact = antigravity_to_transcript(&log, "s", true);
+        assert!(compact.contains("\"command\":true"), "{compact}");
     }
 
     #[test]

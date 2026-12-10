@@ -165,21 +165,21 @@ fn discover(dir: &Path, format: Option<SessionFormat>) -> Result<Discovered> {
     if format != Some(SessionFormat::Codex) {
         found = session_files(dir)?;
     }
-    let others = [
-        (SessionFormat::Codex, session_import::codex_files(dir)),
-        (
-            SessionFormat::Antigravity,
-            session_import::antigravity_files(dir),
-        ),
-    ];
-    for (kind, (files, failed)) in others {
-        if format.is_none() || format == Some(kind) {
-            found.files.extend(files);
-            found.failed.extend(failed);
-        }
+    if format.is_none() || format == Some(SessionFormat::Codex) {
+        let (files, failed) = session_import::codex_files(dir);
+        found.files.extend(files);
+        found.failed.extend(failed);
+    }
+    if format.is_none() || format == Some(SessionFormat::Antigravity) {
+        let (files, failed) = session_import::antigravity_files(dir);
+        found.files.extend(files);
+        found.failed.extend(failed);
     }
     found.files.sort();
     found.files.dedup();
+    if format != Some(SessionFormat::Claude) {
+        session_import::prefer_full(&mut found.files);
+    }
     Ok(found)
 }
 
@@ -277,7 +277,8 @@ fn read_session_as(
                     path.display()
                 ))
             })?;
-            session_import::antigravity_to_transcript(&raw, &id)
+            let compact = path.file_name().is_some_and(|n| n == "transcript.jsonl");
+            session_import::antigravity_to_transcript(&raw, &id, compact)
         }
     };
     let parsed = transcript::parse(&raw);
@@ -736,6 +737,12 @@ mod tests {
         assert!(
             dialog.content.contains("list files") && dialog.content.contains("tool: run_command")
         );
+        // Pointed at the session's own folder the Claude walk finds both logs
+        // too; the full one still wins.
+        let own = root.join("brain").join("7f13-aa").join(".system_generated");
+        let mut found = discover(&own, None).unwrap().files;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found.pop().unwrap().ends_with("transcript_full.jsonl"));
         let again = import_sessions(&store, &root, Some(SessionFormat::Antigravity)).unwrap();
         assert_eq!(
             (&again["imported"], &again["skipped"]),
