@@ -74,6 +74,21 @@ pub fn holds_store(dir: &Path) -> bool {
     dir.join(FILE).is_file()
 }
 
+/// `path` percent-encoded for a `file:` URI: everything but unreserved
+/// characters and `/` is escaped, so `?`, `#` and `%` in a name stay data.
+fn uri_path(path: &Path) -> String {
+    let mut out = String::new();
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Every table group's rows in one SQLite database.
 pub struct SqliteTables {
     conn: Connection,
@@ -143,18 +158,31 @@ impl SqliteTables {
         Self::configured(conn)
     }
 
-    /// Open the database in `dir` read only: no create, no WAL or schema
-    /// statements, and any write is refused by SQLite. For the store checks,
-    /// which must not alter the copy they verify.
+    /// Open the database in `dir` immutable: SQLite writes nothing at all,
+    /// not even `-wal` or `-shm` sidecars, and sees only the main file. A
+    /// store with pending WAL content would be read as it was before that
+    /// content, so one is refused; check out a checkpointed copy (a backup
+    /// made with `VACUUM INTO` is). For the store checks, which must not
+    /// alter the copy they verify.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] when there is no store in `dir`.
+    /// [`StoreError::Invalid`] when there is no store in `dir`, or it holds
+    /// a non-empty `-wal` file.
     pub fn open_read_only(dir: &Path) -> Result<Self> {
+        let file = dir.join(FILE);
+        let wal = dir.join(format!("{FILE}-wal"));
+        if wal.metadata().is_ok_and(|m| m.len() > 0) {
+            return Err(StoreError::Invalid(format!(
+                "{} has unapplied WAL content; verify a checkpointed copy, not a store that was in use",
+                dir.display()
+            )));
+        }
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(|e| {
+        let uri = format!("file:{}?mode=ro&immutable=1", uri_path(&file));
+        let conn = Connection::open_with_flags(uri, flags).map_err(|e| {
             StoreError::Invalid(format!("no SQLite store at {} ({e})", dir.display()))
         })?;
         Ok(Self {

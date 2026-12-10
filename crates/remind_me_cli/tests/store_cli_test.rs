@@ -155,13 +155,68 @@ fn a_missing_directory_or_bad_usage_exits_nonzero_and_creates_nothing() {
     assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
 }
 
+/// Every file under `dir` with its size and modified time.
+fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let m = e.metadata().unwrap();
+            (e.path(), m.len(), m.modified().unwrap())
+        })
+        .collect();
+    all.sort();
+    all
+}
+
 #[test]
-fn the_sqlite_side_is_opened_read_only() {
+fn the_sqlite_side_is_opened_immutable_and_its_directory_is_left_as_it_was() {
     let root = scratch("ro");
-    let (_, sqlite) = stores(&root);
+    let (engine, sqlite) = stores(&root);
+    let before = listing(&sqlite);
+    let args = [
+        "parity",
+        "--source",
+        engine.to_str().unwrap(),
+        "--target",
+        sqlite.to_str().unwrap(),
+    ];
+    store(&args, &root);
+    store(&["preflight", args[1], args[2], args[3], args[4]], &root);
+    assert_eq!(
+        listing(&sqlite),
+        before,
+        "no sidecar created, nothing modified"
+    );
+
     let db = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite).unwrap();
     let store = Database::open_unreconciled(Box::new(db));
     assert!(Vectors::new(&store.store())
         .put("m", 0, &[0, 0, 0, 0])
         .is_err());
+}
+
+#[test]
+fn a_sqlite_store_with_unapplied_wal_content_is_refused() {
+    let root = scratch("wal");
+    let (_, sqlite) = stores(&root);
+    std::fs::write(sqlite.join("remind_me.sqlite3-wal"), b"pending").unwrap();
+    let err = remind_me_core::db::sqlite::SqliteTables::open_read_only(&sqlite)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("unapplied WAL"), "{err}");
+}
+
+#[test]
+fn a_directory_name_with_uri_characters_still_opens() {
+    let root = scratch("uri");
+    let odd = root.join("a b?c#d%e");
+    std::fs::create_dir(&odd).unwrap();
+    let (_, sqlite) = stores(&root);
+    std::fs::copy(
+        sqlite.join("remind_me.sqlite3"),
+        odd.join("remind_me.sqlite3"),
+    )
+    .unwrap();
+    assert!(remind_me_core::db::sqlite::SqliteTables::open_read_only(&odd).is_ok());
 }
