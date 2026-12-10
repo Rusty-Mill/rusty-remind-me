@@ -51,7 +51,7 @@ impl ManifestRow {
     }
 }
 
-fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
     move |e| StoreError::Engine(format!("dialog backup: {}: {e}", path.display()))
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
 /// Create the staging directory `partial`. Its parent (the destination's)
 /// must already exist: it is the durable anchor, and creating it here would
 /// leave a new directory entry that no flush covers.
-fn make_staging(partial: &Path) -> Result<()> {
+pub(crate) fn make_staging(partial: &Path) -> Result<()> {
     let parent = partial.parent().filter(|p| !p.as_os_str().is_empty());
     if !parent.unwrap_or(Path::new(".")).is_dir() {
         return Err(StoreError::Invalid(format!(
@@ -96,14 +96,14 @@ fn make_staging(partial: &Path) -> Result<()> {
 /// If the parent flush fails, the rename has already happened: `dest` is
 /// complete but its name may not survive a power loss. The error says the
 /// destination exists rather than implying it does not.
-fn publish(partial: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn publish(partial: &Path, dest: &Path) -> Result<()> {
     sync_dir(partial)?;
     std::fs::rename(partial, dest).map_err(io_error(dest))?;
     flush_parent(dest)
 }
 
 /// Flush the directory holding the just-published `dest`.
-fn flush_parent(dest: &Path) -> Result<()> {
+pub(crate) fn flush_parent(dest: &Path) -> Result<()> {
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
     sync_dir(parent.unwrap_or(Path::new("."))).map_err(|e| {
         StoreError::Engine(format!(
@@ -116,7 +116,7 @@ fn flush_parent(dest: &Path) -> Result<()> {
 /// Whether this target can rename without replacing: `renameat2` with
 /// `RENAME_NOREPLACE`, through rusty_libc, which only x86_64 and aarch64
 /// Linux have. [`restore`] refuses to run anywhere else.
-const NO_REPLACE_RENAME: bool = cfg!(all(
+pub(crate) const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
@@ -129,7 +129,7 @@ const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn rename_new(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<()> {
     use rusty_libc::arch::Errno;
     use rusty_libc::fd::AT_FDCWD;
     use rusty_libc::fs::{renameat2, RENAME_NOREPLACE};
@@ -155,7 +155,7 @@ fn rename_new(_from: &Path, to: &Path) -> Result<()> {
     Err(unsupported(to))
 }
 
-fn unsupported(to: &Path) -> StoreError {
+pub(crate) fn unsupported(to: &Path) -> StoreError {
     StoreError::Invalid(format!(
         "dialog restore: {}: this platform has no rename that refuses to replace, \
          so restore is refused. Nothing was written",

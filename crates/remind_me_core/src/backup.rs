@@ -29,6 +29,9 @@ const BACKUP_DIR_NAME: &str = "backups";
 /// The extension of a backup of the engine store: a directory holding a
 /// copy of the engine directory's files.
 const ENGINE_BACKUP_EXTENSION: &str = "engine";
+/// The extension of a backup of the SQLite store: a directory holding
+/// `remind_me.sqlite3`, a `VACUUM INTO` copy that passed its own checks.
+const SQLITE_BACKUP_EXTENSION: &str = "sqlite";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
@@ -70,6 +73,9 @@ pub struct BackupOutcome {
     /// output) when the node has no dialog store.
     #[serde(default, skip_serializing_if = "DialogPackage::is_no_store")]
     pub dialogs: DialogPackage,
+    /// What the artifact store's package did, as for `dialogs`.
+    #[serde(default, skip_serializing_if = "DialogPackage::is_no_store")]
+    pub artifacts: DialogPackage,
     /// Why dialog package retention was skipped, if it was. The backup
     /// itself still succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,12 +91,12 @@ pub enum DialogPackage {
     NoStore,
     Written {
         path: String,
+        /// Rows packaged: dialogs, or artifact versions.
+        #[serde(alias = "rows")]
         dialogs: u64,
     },
     /// The package could not be built; the engine backup still stands.
-    Failed {
-        error: String,
-    },
+    Failed { error: String },
 }
 
 impl DialogPackage {
@@ -124,7 +130,11 @@ pub fn backup_dir(store: &Store<'_>) -> Result<PathBuf> {
 /// List existing backups of the engine, newest first.
 pub fn list_backups(dir: &Path) -> Result<Vec<BackupInfo>> {
     list_where(dir, Sizes::Measured, |path, extension| {
-        extension == Some("db") || (extension == Some(ENGINE_BACKUP_EXTENSION) && path.is_dir())
+        extension == Some("db")
+            || (matches!(
+                extension,
+                Some(ENGINE_BACKUP_EXTENSION | SQLITE_BACKUP_EXTENSION)
+            ) && path.is_dir())
     })
 }
 
@@ -135,6 +145,15 @@ pub fn list_dialog_packages(dir: &Path) -> Result<Vec<BackupInfo>> {
 
 fn is_dialog_package(path: &Path, extension: Option<&str>) -> bool {
     extension == Some(crate::dialog_backup::EXTENSION) && path.is_dir()
+}
+
+fn is_artifact_package(path: &Path, extension: Option<&str>) -> bool {
+    extension == Some(crate::artifact_backup::EXTENSION) && path.is_dir()
+}
+
+/// Artifact packages for pruning, newest first, unsized like the dialogs'.
+fn artifact_packages_unsized(dir: &Path) -> Result<Vec<BackupInfo>> {
+    list_where(dir, Sizes::Skipped, is_artifact_package)
 }
 
 /// Dialog packages for pruning, newest first: nothing inside a package is
@@ -255,25 +274,61 @@ fn prune_dialog_packages(
 /// `{dir}/{stem}.dialogs`, if there is one. Never an error: a failure is
 /// logged and reported in the outcome (see the module docs).
 fn package_dialogs(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage {
-    let Some(source) = store.path().and_then(crate::db::dialogs::dir_beside) else {
+    package_companion(
+        store.path().and_then(crate::db::dialogs::dir_beside),
+        crate::db::sqlite::DIALOGS_FILE,
+        (
+            crate::dialog_backup::EXTENSION,
+            crate::dialog_backup::create,
+        ),
+        dir,
+        stem,
+    )
+}
+
+/// Package the artifact store beside `store`'s database, if there is one.
+fn package_artifacts(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage {
+    package_companion(
+        store.path().and_then(crate::db::artifacts::dir_beside),
+        crate::db::sqlite::ARTIFACTS_FILE,
+        (
+            crate::artifact_backup::EXTENSION,
+            crate::artifact_backup::create,
+        ),
+        dir,
+        stem,
+    )
+}
+
+/// A companion store's package at `{dir}/{stem}.{extension}`: the one shape
+/// dialogs and artifacts share. `source` is its directory, `file` the
+/// SQLite file whose presence says the store exists.
+fn package_companion(
+    source: Option<PathBuf>,
+    file: &str,
+    (extension, create): (&str, fn(&Path, &Path) -> crate::db::Result<u64>),
+    dir: &Path,
+    stem: &str,
+) -> DialogPackage {
+    let Some(source) = source else {
         return DialogPackage::NoStore;
     };
-    if !source.join(crate::db::sqlite::DIALOGS_FILE).is_file() {
+    if !source.join(file).is_file() {
         return DialogPackage::NoStore;
     }
-    let dest = dir.join(format!("{stem}.{}", crate::dialog_backup::EXTENSION));
+    let dest = dir.join(format!("{stem}.{extension}"));
     // `backups/` may have been created by this run: flush the directory
     // holding it, so a published package cannot vanish with it.
     let anchor = dir.parent().filter(|p| !p.as_os_str().is_empty());
     let published = crate::dialog_backup::sync_dir(anchor.unwrap_or(Path::new(".")))
-        .and_then(|()| crate::dialog_backup::create(&source, &dest));
+        .and_then(|()| create(&source, &dest));
     match published {
         Ok(dialogs) => DialogPackage::Written {
             path: dest.to_string_lossy().to_string(),
             dialogs,
         },
         Err(e) => {
-            eprintln!("rusty-remind-me: dialog backup package failed: {e}");
+            eprintln!("rusty-remind-me: {extension} backup package failed: {e}");
             DialogPackage::Failed {
                 error: e.to_string(),
             }
@@ -296,7 +351,8 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
     let dir = backup_dir(store)?;
     std::fs::create_dir_all(&dir).map_err(io(&dir))?;
     let stem = format!("{}-{}", safe_label(label), timestamp());
-    let dest = dir.join(format!("{stem}.{ENGINE_BACKUP_EXTENSION}"));
+    let extension = store.backend().lock()?.backup_extension();
+    let dest = dir.join(format!("{stem}.{extension}"));
     let partial = dest.with_extension("partial");
     if partial.exists() {
         std::fs::remove_dir_all(&partial).map_err(io(&partial))?;
@@ -304,6 +360,7 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
     store.backend().lock()?.backup_to(&partial)?;
     std::fs::rename(&partial, &dest).map_err(io(&dest))?;
     let dialogs = package_dialogs(store, &dir, &stem);
+    let artifacts = package_artifacts(store, &dir, &stem);
     // Strictly after the local backup is finished and on disk. A refused,
     // failed or unconfigured upload is reported alongside the backup, never
     // instead of it — the local copy is the one that has to survive.
@@ -314,13 +371,16 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
     // package itself.
     let dialog_prune_warning =
         prune_dialog_packages(&dir, BACKUP_RETENTION_COUNT, dialog_packages_unsized);
+    let artifact_prune_warning =
+        prune_dialog_packages(&dir, BACKUP_RETENTION_COUNT, artifact_packages_unsized);
     Ok(BackupOutcome {
         path: dest.to_string_lossy().to_string(),
         total_backups: list_backups(&dir)?.len(),
         pruned,
         upload,
         dialogs,
-        dialog_prune_warning,
+        artifacts,
+        dialog_prune_warning: dialog_prune_warning.or(artifact_prune_warning),
     })
 }
 

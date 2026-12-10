@@ -114,6 +114,26 @@ impl SqliteArtifacts {
         Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
     }
 
+    /// A consistent copy of the store at `file` by `VACUUM INTO`, flushed to
+    /// disk. The triggers come along. An existing `file` is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if `file` exists or cannot be written.
+    pub fn snapshot_into(&self, file: &Path) -> Result<()> {
+        let target = file
+            .to_str()
+            .ok_or_else(|| StoreError::Invalid(format!("{}: not UTF-8", file.display())))?;
+        self.conn
+            .execute("VACUUM INTO ?1", [target])
+            .map_err(sqlite_error)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| StoreError::Engine(format!("artifacts: {}: {e}", file.display())))
+    }
+
     fn with_schema(conn: Connection) -> Result<Self> {
         // With recursive triggers on, REPLACE's implicit delete also fires
         // the delete trigger: a second line behind `artifacts_no_replace`.

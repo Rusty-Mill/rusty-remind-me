@@ -66,3 +66,11 @@ Restores the dialog store's package into a scratch folder and checks it against 
 3. With the node env sourced (so the database path is the live one), `D=~/restore-drill/dialogs-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$D"`, then `rusty-remind-me dialogs package-restore <package> --into "$D/store" --compare-live`. It prints `{package, store, dialogs, store_digest, live: {live_rows, matched, missing, mismatched, live_only}}`.
 4. Pass means exit 0: `dialogs` equals the verify count, `matched` equals `dialogs`, and `missing` and `mismatched` are empty. `live_only` counts captures made after the backup; it is drift, not a failure.
 5. Delete `$D`.
+
+## SQLite store (R4, `REMIND_ME_STORE=sqlite`)
+
+`admin backup` on a SQLite node writes `backups/<label>-<timestamp>.sqlite` (a `VACUUM INTO` copy, flushed and read back with `integrity_check` and `foreign_key_check` before it is kept), plus the `.dialogs` package and a `.artifacts` package of the same name (the artifact file and its blobs, with a manifest, like the dialog package). Retention is the same ten. The artifact package is also written on engine nodes.
+
+- `rusty-remind-me store check [--backup DIR]`: SQLite checks on the main, dialog and artifact files, every body re-hashed. Exit 1 on any finding. A running daemon holds the main file exclusively: stop it, or check a backup with `--backup`.
+- `rusty-remind-me store restore <backup>.sqlite --into <dir>`: restores the backup and the `.dialogs` and `.artifacts` packages beside it as a new node (`<dir>/memory.sqlite`, `memory.db.dialogs`, `memory.db.artifacts`), then checks it. `<dir>` must not exist; on any error it is removed again. Point `REMIND_ME_DB_PATH` at `<dir>/memory.db`. Linux x86_64 and aarch64 only (same rename rule as `dialogs package-restore`). This is also the rollback path for dialogs and artifacts after the cutover.
+- `rusty-remind-me store verify <package>`: checks a `.dialogs`, `.artifacts` or `.sqlite` backup without restoring.
