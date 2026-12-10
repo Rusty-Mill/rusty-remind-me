@@ -56,8 +56,10 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     /// Create `dir`, which must not exist, readable by this user only (0700
-    /// on Unix, checked after). Elsewhere the per-user temp directory's
-    /// inherited ACL applies.
+    /// on Unix, checked after). On Windows no ACL is set: the copy sits in the
+    /// per-user temp directory (`%TEMP%`, via `std::env::temp_dir`), whose
+    /// inherited ACL is assumed to exclude other users, as on a default
+    /// install. Point `TMPDIR`/`TEMP` at a private location otherwise.
     fn create(dir: PathBuf) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
@@ -209,29 +211,31 @@ fn render(r: &store_parity::Report) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn an_occupied_scratch_path_is_refused_and_left_intact() {
-        let dir = std::env::temp_dir().join(format!("rrm-collide-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("keep"), b"x").unwrap();
-        assert!(super::Scratch::create(dir.clone()).is_err());
-        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"x");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // The fixture lives in an exclusively created outer scratch, so a
+        // failed test can never touch a directory this process did not make.
+        let outer = Scratch::create(scratch_dir()).unwrap();
+        let occupied = outer.0.join("occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("keep"), b"x").unwrap();
+        assert!(Scratch::create(occupied.clone()).is_err());
+        assert_eq!(std::fs::read(occupied.join("keep")).unwrap(), b"x");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_scratch_is_owner_only_and_removed_on_drop() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("rrm-private-{}", std::process::id()));
-        let scratch = super::Scratch::create(dir.clone()).unwrap();
+        let scratch = Scratch::create(scratch_dir()).unwrap();
+        let dir = scratch.0.clone();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         drop(scratch);
         assert!(!dir.exists());
     }
-
-    use super::*;
 
     #[test]
     fn the_same_directory_twice_is_refused() {
