@@ -203,10 +203,16 @@ pub fn assign_memory(
     let Some(vector) = memory_vector(store, memory_id)? else {
         return Ok(Vec::new());
     };
+    let names = choose(centroids, &vector, floor);
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Read once: the tree is rebuilt from every claim, so per topic it costs.
+    let tree = topic::tree(store).map_err(|e| e.to_string())?;
     let mut joined = Vec::new();
-    for name in choose(centroids, &vector, floor) {
+    for name in names {
         let topic = TopicName::parse(&name).map_err(|e| e.to_string())?;
-        match topic::assign(store, memory_id, &topic) {
+        match topic::assign_in(store, &tree, &memory, &topic) {
             Ok(_) => joined.push(name),
             // Retired or moved since the centroids were built: skip it.
             Err(crate::db::StoreError::Invalid(_)) => {}

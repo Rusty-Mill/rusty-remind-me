@@ -481,6 +481,11 @@ impl TagIndex {
         self.tags.get(tag).is_some_and(|ids| ids.contains(id))
     }
 
+    /// How many rows are not deleted (superseded ones count).
+    pub(crate) fn undeleted(&self) -> usize {
+        self.listing.len()
+    }
+
     /// Every tag, with the ids of the memories carrying it.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&String, &HashSet<String>)> {
         self.tags.iter()
@@ -1887,6 +1892,20 @@ mod tests {
         assert_eq!(ids(&tables, 2, 9), (3, Vec::new()));
         rebuild(&mut tables).unwrap();
         assert_eq!(ids(&tables, 2, 0), (3, vec!["c".into(), "b".into()]));
+    }
+
+    #[test]
+    fn the_listing_index_counts_undeleted_rows_through_every_change() {
+        let mut tables = EngineTables::open_temporary().unwrap();
+        for id in ["a", "b", "c"] {
+            insert(&mut tables, &NewMemory::new(id, "quokka", T1)).unwrap();
+        }
+        set_superseded_by(&mut tables, "b", "a", Some(T2)).unwrap();
+        assert_eq!(core_ref(&tables).unwrap().tags.undeleted(), 3);
+        assert!(delete_live(&mut tables, "c", Some(T2)).unwrap());
+        assert_eq!(core_ref(&tables).unwrap().tags.undeleted(), 2);
+        rebuild(&mut tables).unwrap();
+        assert_eq!(core_ref(&tables).unwrap().tags.undeleted(), 2);
     }
 
     #[test]

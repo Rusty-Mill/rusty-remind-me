@@ -21,7 +21,8 @@ fn live(tables: &EngineTables) -> Result<Vec<MemoryRow>> {
 }
 
 fn live_memories(tables: &EngineTables) -> Result<i64> {
-    Ok(count(live(tables)?.len()))
+    // From the listing index: no row is read.
+    Ok(count(core_ref(tables)?.tags.undeleted()))
 }
 
 fn count_by(tables: &EngineTables, group: GroupBy) -> Result<BTreeMap<String, i64>> {
