@@ -51,7 +51,7 @@ impl ManifestRow {
     }
 }
 
-fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
     move |e| StoreError::Engine(format!("dialog backup: {}: {e}", path.display()))
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
 /// Create the staging directory `partial`. Its parent (the destination's)
 /// must already exist: it is the durable anchor, and creating it here would
 /// leave a new directory entry that no flush covers.
-fn make_staging(partial: &Path) -> Result<()> {
+pub(crate) fn make_staging(partial: &Path) -> Result<()> {
     let parent = partial.parent().filter(|p| !p.as_os_str().is_empty());
     if !parent.unwrap_or(Path::new(".")).is_dir() {
         return Err(StoreError::Invalid(format!(
@@ -96,14 +96,14 @@ fn make_staging(partial: &Path) -> Result<()> {
 /// If the parent flush fails, the rename has already happened: `dest` is
 /// complete but its name may not survive a power loss. The error says the
 /// destination exists rather than implying it does not.
-fn publish(partial: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn publish(partial: &Path, dest: &Path) -> Result<()> {
     sync_dir(partial)?;
     std::fs::rename(partial, dest).map_err(io_error(dest))?;
     flush_parent(dest)
 }
 
 /// Flush the directory holding the just-published `dest`.
-fn flush_parent(dest: &Path) -> Result<()> {
+pub(crate) fn flush_parent(dest: &Path) -> Result<()> {
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
     sync_dir(parent.unwrap_or(Path::new("."))).map_err(|e| {
         StoreError::Engine(format!(
@@ -116,7 +116,7 @@ fn flush_parent(dest: &Path) -> Result<()> {
 /// Whether this target can rename without replacing: `renameat2` with
 /// `RENAME_NOREPLACE`, through rusty_libc, which only x86_64 and aarch64
 /// Linux have. [`restore`] refuses to run anywhere else.
-const NO_REPLACE_RENAME: bool = cfg!(all(
+pub(crate) const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
@@ -129,7 +129,7 @@ const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn rename_new(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<()> {
     use rusty_libc::arch::Errno;
     use rusty_libc::fd::AT_FDCWD;
     use rusty_libc::fs::{renameat2, RENAME_NOREPLACE};
@@ -151,11 +151,11 @@ fn rename_new(from: &Path, to: &Path) -> Result<()> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-fn rename_new(_from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename_new(_from: &Path, to: &Path) -> Result<()> {
     Err(unsupported(to))
 }
 
-fn unsupported(to: &Path) -> StoreError {
+pub(crate) fn unsupported(to: &Path) -> StoreError {
     StoreError::Invalid(format!(
         "dialog restore: {}: this platform has no rename that refuses to replace, \
          so restore is refused. Nothing was written",
@@ -270,6 +270,15 @@ fn read_manifest(package: &Path) -> Result<HashMap<String, ManifestRow>> {
 /// Check the store files in `dir` against `manifest`: the same rows, each
 /// with its canonical hash and an intact blob. The row count.
 fn check(dir: &Path, manifest: &HashMap<String, ManifestRow>) -> Result<u64> {
+    // A damaged index leaves the scan below unchanged: ask SQLite too.
+    let findings = crate::db::sqlite::integrity_findings(&dir.join(DIALOGS_FILE))?;
+    if !findings.is_empty() {
+        return Err(StoreError::Invalid(format!(
+            "{} fails its integrity check: {}",
+            dir.display(),
+            findings.join("; ")
+        )));
+    }
     let store = SqliteDialogs::open_read_only(&dir.join(DIALOGS_FILE))?;
     let blobs = BlobStore::new(dir.join(BLOBS));
     let mut rows = 0_u64;
@@ -454,6 +463,21 @@ mod tests {
         );
         let d2 = log.store().get("d2").unwrap().unwrap();
         assert_eq!(log.body(&d2).unwrap(), "world");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_index_fails_verify_though_the_scan_is_unchanged() {
+        let root = scratch("index");
+        let store = store_with_dialogs(&root);
+        let package = root.join("b.dialogs");
+        create(&store, &package).unwrap();
+        let file = package.join(DIALOGS_FILE);
+        let mut bytes = std::fs::read(&file).unwrap();
+        let at = bytes.len() - 1024;
+        bytes[at..].fill(0xA5);
+        std::fs::write(&file, bytes).unwrap();
+        assert!(verify(&package).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
