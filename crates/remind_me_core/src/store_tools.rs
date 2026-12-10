@@ -356,12 +356,12 @@ pub fn restore(backup: &Path, into: &Path, receipt: Option<&BackupOutcome>) -> R
             io_error(into)(e)
         }
     })?;
-    restore_into(backup, into, receipt.is_some()).inspect_err(|_| {
+    restore_into(backup, into, receipt).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(into);
     })
 }
 
-fn restore_into(backup: &Path, into: &Path, receipt_checked: bool) -> Result<Restored> {
+fn restore_into(backup: &Path, into: &Path, receipt: Option<&BackupOutcome>) -> Result<Restored> {
     let db = into.join("memory.db");
     let store = sqlite_dir(&db);
     let partial = partial_of(&store);
@@ -397,6 +397,20 @@ fn restore_into(backup: &Path, into: &Path, receipt_checked: bool) -> Result<Res
             crate::artifact_backup::restore(&p, &artifacts::dir_beside(&db).unwrap_or_default())
         })
         .transpose()?;
+    // A package lost between the first check and this copy is only seen
+    // here: the restored inventory must be the one the receipt promised.
+    if let Some(receipt) = receipt {
+        let mismatches = inventory_mismatches([
+            ("dialogs", expected_rows(&receipt.dialogs), dialogs),
+            ("artifacts", expected_rows(&receipt.artifacts), artifacts),
+        ]);
+        if !mismatches.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "the restored node does not match the backup receipt: {}",
+                mismatches.join("; ")
+            )));
+        }
+    }
     let check = check(&db)?;
     if check.findings() > 0 {
         return Err(StoreError::Invalid(format!(
@@ -409,8 +423,38 @@ fn restore_into(backup: &Path, into: &Path, receipt_checked: bool) -> Result<Res
         dialogs,
         artifacts,
         check,
-        receipt_checked,
+        receipt_checked: receipt.is_some(),
     })
+}
+
+/// The rows a receipt outcome promises: `Some(n)` for a package it wrote,
+/// `None` for none. A failed creation promises nothing restorable, so it
+/// is `None` too and any restored package then mismatches (the restore
+/// is refused earlier, by the check, so this is a backstop).
+fn expected_rows(outcome: &DialogPackage) -> Option<u64> {
+    match outcome {
+        DialogPackage::Written { dialogs, .. } => Some(*dialogs),
+        DialogPackage::NoStore | DialogPackage::Failed { .. } => None,
+    }
+}
+
+/// Where the restored companions differ from the receipt's inventory:
+/// each is `(name, expected rows, restored rows)`, `None` meaning absent.
+fn inventory_mismatches<const N: usize>(
+    companions: [(&str, Option<u64>, Option<u64>); N],
+) -> Vec<String> {
+    let show = |rows: Option<u64>| rows.map_or("absent".to_owned(), |n| format!("{n} rows"));
+    companions
+        .into_iter()
+        .filter(|(_, expected, got)| expected != got)
+        .map(|(name, expected, got)| {
+            format!(
+                "{name}: receipt says {}, restored {}",
+                show(expected),
+                show(got)
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -650,6 +694,25 @@ mod tests {
         std::fs::create_dir(backup.with_extension("dialogs")).unwrap();
         assert!(check_backup(&backup, Some(&main_only)).unwrap().findings() > 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The final comparison alone, deterministic: a companion that is gone
+    /// by the time of the copy, one that appears, or a changed row count.
+    #[test]
+    fn the_restored_inventory_must_equal_the_receipts() {
+        let same = [("dialogs", Some(2), Some(2)), ("artifacts", None, None)];
+        assert!(inventory_mismatches(same).is_empty());
+        let lost = inventory_mismatches([("dialogs", Some(2), None), ("artifacts", None, None)]);
+        assert_eq!(lost, ["dialogs: receipt says 2 rows, restored absent"]);
+        let extra =
+            inventory_mismatches([("dialogs", None, Some(1)), ("artifacts", Some(3), Some(4))]);
+        assert_eq!(extra.len(), 2, "{extra:?}");
+        assert_eq!(expected_rows(&DialogPackage::NoStore), None);
+        let written = DialogPackage::Written {
+            path: String::new(),
+            dialogs: 5,
+        };
+        assert_eq!(expected_rows(&written), Some(5));
     }
 
     #[test]
