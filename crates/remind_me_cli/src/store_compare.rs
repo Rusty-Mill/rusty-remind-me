@@ -110,8 +110,8 @@ fn render(r: &store_parity::Report) -> String {
         ("hybrid", &r.hybrid),
     ] {
         out += &format!(
-            "{name}: {} run, {} empty, {} reordered, {} differing\n",
-            t.run, t.empty, t.order_differs, t.differing
+            "{name}: {} run, {} empty, {} reordered, {} differing, {} unexercised\n",
+            t.run, t.empty, t.order_differs, t.differing, t.unexercised
         );
     }
     if !store_parity::NOT_COMPARED.is_empty() {

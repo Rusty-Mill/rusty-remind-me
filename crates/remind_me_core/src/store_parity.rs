@@ -58,6 +58,9 @@ pub struct Tally {
     pub order_differs: usize,
     /// Different ids: a finding.
     pub differing: usize,
+    /// The semantic stage was skipped, failed or never ran on either side,
+    /// so the query compared keyword results only: a finding, never a match.
+    pub unexercised: usize,
 }
 
 /// Stored groups [`compare`] does not read, each a finding. Empty since
@@ -113,7 +116,11 @@ impl Report {
             + self.vitality_off
             + self.entities_differing
             + self.log_keys_differing
-            + self.tallies().iter().map(|t| t.differing).sum::<usize>()
+            + self
+                .tallies()
+                .iter()
+                .map(|t| t.differing + t.unexercised)
+                .sum::<usize>()
     }
 }
 
@@ -241,8 +248,14 @@ fn queries(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Resul
         tally(&mut report.semantic, near(source)?, near(target)?);
         let replay = Replay(vector);
         let query = keyword_of(&memory.content).unwrap_or_else(|| "memory".into());
-        let both = |s: &Store<'_>| search(s, &query, Some(&replay));
-        tally(&mut report.hybrid, both(source)?, both(target)?);
+        let both = |s: &Store<'_>| hybrid(s, &query, &replay);
+        match (both(source)?, both(target)?) {
+            (Some(a), Some(b)) => tally(&mut report.hybrid, a, b),
+            _ => {
+                report.hybrid.run += 1;
+                report.hybrid.unexercised += 1;
+            }
+        }
     }
     Ok(())
 }
@@ -282,6 +295,27 @@ fn search(store: &Store<'_>, query: &str, embedder: Option<&dyn Embedder>) -> Re
             .map(|r| r.memory.id)
             .collect(),
     )
+}
+
+/// A hybrid search's top ids, or `None` when its semantic stage did not
+/// really run: skipped or failed, or no result carries a semantic score. A
+/// search that fell back to keyword results would otherwise match on both
+/// sides and pass for hybrid parity. The deadline is explicitly unbounded:
+/// this is an offline check, and a slow store must not skip the stage.
+fn hybrid(store: &Store<'_>, query: &str, embedder: &dyn Embedder) -> Result<Option<Top>> {
+    let input = MemorySearchInput {
+        query: query.into(),
+        limit: TOP,
+        ..MemorySearchInput::default()
+    };
+    let outcome = crate::db::queries::search_memories_deadlined(
+        store,
+        &input,
+        Some(embedder),
+        crate::retrieval::Deadline::unbounded(),
+    )?;
+    let ran = !outcome.timing.degraded() && outcome.results.iter().any(|r| r.vec_score.is_some());
+    Ok(ran.then(|| outcome.results.into_iter().map(|r| r.memory.id).collect()))
 }
 
 fn tally(into: &mut Tally, source: Top, target: Top) {
@@ -416,6 +450,57 @@ mod tests {
             .find(|t| t.table == "SyncFlags")
             .unwrap();
         assert!(!row.same && report.findings() >= 1);
+    }
+
+    /// An embedder that always fails, so the semantic stage fails and the
+    /// search falls back to the same keyword results on both sides.
+    struct Failing;
+
+    impl Embedder for Failing {
+        fn embed(
+            &self,
+            _: &[String],
+            _: EmbedRole,
+        ) -> std::result::Result<Vec<Vec<f32>>, EmbedError> {
+            Err(EmbedError("down".into()))
+        }
+        fn dim(&self) -> usize {
+            4
+        }
+        fn identity(&self) -> EmbeddingIdentity {
+            Replay(vec![0.0; 4]).identity()
+        }
+    }
+
+    #[test]
+    fn a_hybrid_that_fell_back_to_equal_keyword_results_is_unexercised_not_a_match() {
+        let (source, target, _) = copied();
+        let query = "storage engines";
+        // Keyword results are nonempty and equal on both sides...
+        let keyword = |s: &Store<'_>| search(s, query, None).unwrap();
+        assert!(!keyword(&source.store()).is_empty());
+        assert_eq!(keyword(&source.store()), keyword(&target.store()));
+        // ...but a failed semantic stage is not hybrid retrieval.
+        assert_eq!(hybrid(&source.store(), query, &Failing).unwrap(), None);
+        assert_eq!(hybrid(&target.store(), query, &Failing).unwrap(), None);
+        // With a working embedder the same query is exercised on both sides.
+        let ok = Replay(crate::vectors::le_bytes_to_f32(&vector(0.0)));
+        assert!(hybrid(&source.store(), query, &ok).unwrap().is_some());
+        assert!(hybrid(&target.store(), query, &ok).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_unexercised_hybrid_query_is_a_finding() {
+        let report = Report {
+            embedding_identity_same: true,
+            hybrid: Tally {
+                run: 1,
+                unexercised: 1,
+                ..Tally::default()
+            },
+            ..Report::default()
+        };
+        assert_eq!(report.findings(), 1);
     }
 
     #[test]
