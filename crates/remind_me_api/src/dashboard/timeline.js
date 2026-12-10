@@ -16,6 +16,8 @@
 /** Rows read for one page at most; a busier page says it stops there. */
 const TIMELINE_MAX_ROWS = 1000;
 const TIMELINE_PAGE = 100;
+/** Characters of each row the Timeline reads: a title (140) and a summary (240). */
+const TIMELINE_CHARS = 400;
 
 const TLS = {
   key: "",          // the project and period loaded (or loading); "" after a write
@@ -79,7 +81,7 @@ async function loadTimeline(period, key) {
   let capped = false;
   try {
     for (let offset = 0; ; offset += TIMELINE_PAGE) {
-      const page = await api("/memories?" + timelineQuery(period, { limit: String(TIMELINE_PAGE), offset: String(offset) }));
+      const page = await api("/memories?" + timelineQuery(period, { limit: String(TIMELINE_PAGE), offset: String(offset), content_max: String(TIMELINE_CHARS) }));
       if (ticket !== TLS.ticket) return;
       if (page.error) throw new Error(page.error);
       rows.push(...(page.memories || []));

@@ -427,6 +427,8 @@ pub(crate) struct ListKey {
     git_branch: Option<String>,
     session_id: Option<String>,
     written_by: String,
+    /// Trimmed and lowercased, as a predicate-prefix lookup compares it.
+    predicate: Option<String>,
     sensitive: bool,
     quarantined: bool,
 }
@@ -442,6 +444,7 @@ impl ListKey {
             git_branch: row.git_branch.clone(),
             session_id: row.session_id.clone(),
             written_by: row.written_by.clone(),
+            predicate: row.predicate.as_deref().map(|p| p.trim().to_lowercase()),
             sensitive: row.sensitive,
             quarantined: row.quarantined(),
         }
@@ -1178,18 +1181,22 @@ pub(crate) fn exportable(
 /// superseded ones included, oldest first (ties by id).
 pub(crate) fn with_predicate_prefix(tables: &EngineTables, prefix: &str) -> Result<Vec<Memory>> {
     let prefix = prefix.to_lowercase();
-    let mut rows: Vec<MemoryRow> = rows(core_ref(tables)?)
-        .filter(|row| row.deleted_at.is_none())
-        // Case-insensitive, so a miscased predicate from another writer is
-        // found and reported rather than missed.
-        .filter(|row| {
-            row.predicate
+    let core = core_ref(tables)?;
+    // Case-insensitive, so a miscased predicate from another writer is
+    // found and reported rather than missed. The listing index is already
+    // oldest first, ties by id, and only the matches are read.
+    Ok(core
+        .tags
+        .listing
+        .values()
+        .filter(|key| {
+            key.predicate
                 .as_deref()
-                .is_some_and(|p| p.trim().to_lowercase().starts_with(&prefix))
+                .is_some_and(|p| p.starts_with(&prefix))
         })
-        .collect();
-    rows.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-    Ok(rows.iter().map(MemoryRow::to_memory).collect())
+        .filter_map(|key| row(core, &key.id))
+        .map(|row| row.to_memory())
+        .collect())
 }
 
 pub(crate) fn all_live(tables: &EngineTables) -> Result<Vec<Memory>> {
