@@ -67,7 +67,7 @@ pub struct BackupOutcome {
     /// What the optional cloud upload did. `NotConfigured` on the ordinary
     /// path. Reported rather than swallowed, so a refused upload is visible to
     /// whoever asked for the backup instead of only appearing in a log.
-    #[serde(skip_serializing_if = "is_not_configured")]
+    #[serde(default = "not_configured", skip_serializing_if = "is_not_configured")]
     pub upload: crate::cloud_backup::UploadOutcome,
     /// What the dialog store's package did. `NoStore` (and left out of the
     /// output) when the node has no dialog store.
@@ -103,6 +103,10 @@ impl DialogPackage {
     fn is_no_store(&self) -> bool {
         matches!(self, Self::NoStore)
     }
+}
+
+fn not_configured() -> crate::cloud_backup::UploadOutcome {
+    crate::cloud_backup::UploadOutcome::NotConfigured
 }
 
 fn is_not_configured(outcome: &crate::cloud_backup::UploadOutcome) -> bool {

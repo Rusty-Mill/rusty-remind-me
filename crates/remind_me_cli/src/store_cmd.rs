@@ -8,11 +8,14 @@ use remind_me_core::{artifact_backup, dialog_backup, store_tools};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "Usage:\n\
-  rusty-remind-me store check [--backup DIR]\n\
+  rusty-remind-me store check [--backup DIR [--receipt FILE]]\n\
       SQLite integrity and foreign-key checks on the main, dialog and artifact\n\
       files, and every body re-hashed. Default: the configured node (stop the\n\
       daemon first, it holds the file). --backup DIR checks a backup and its sibling packages.\n\
-  rusty-remind-me store restore BACKUP --into DIR\n\
+      --receipt FILE is the JSON `admin backup` printed for that backup: with it a\n\
+      package the run wrote that is missing, or one it did not write, fails. Without\n\
+      it only packages present are checked, so green is not proof of full-node coverage.\n\
+  rusty-remind-me store restore BACKUP --into DIR [--receipt FILE]\n\
       Restore a `.sqlite` backup and the `.dialogs` and `.artifacts` packages\n\
       beside it as a new node directory DIR (it must not exist), then check it.\n\
   rusty-remind-me store verify PACKAGE\n\
@@ -21,9 +24,17 @@ pub const USAGE: &str = "Usage:\n\
 /// A parsed `store` command.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verb {
-    Check { backup: Option<PathBuf> },
-    Restore { backup: PathBuf, into: PathBuf },
-    Verify { package: PathBuf },
+    Check {
+        backup: Option<(PathBuf, Option<PathBuf>)>,
+    },
+    Restore {
+        backup: PathBuf,
+        into: PathBuf,
+        receipt: Option<PathBuf>,
+    },
+    Verify {
+        package: PathBuf,
+    },
 }
 
 /// Parse the arguments after `store`.
@@ -33,11 +44,20 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
     match args.as_slice() {
         ["check"] => Ok(Verb::Check { backup: None }),
         ["check", "--backup", dir] => Ok(Verb::Check {
-            backup: Some(dir.into()),
+            backup: Some((dir.into(), None)),
+        }),
+        ["check", "--backup", dir, "--receipt", receipt] => Ok(Verb::Check {
+            backup: Some((dir.into(), Some(receipt.into()))),
         }),
         ["restore", backup, "--into", into] => Ok(Verb::Restore {
             backup: backup.into(),
             into: into.into(),
+            receipt: None,
+        }),
+        ["restore", backup, "--into", into, "--receipt", receipt] => Ok(Verb::Restore {
+            backup: backup.into(),
+            into: into.into(),
+            receipt: Some(receipt.into()),
         }),
         ["verify", package] => Ok(Verb::Verify {
             package: package.into(),
@@ -54,13 +74,19 @@ pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Erro
             let failed = report.findings() > 0;
             (serde_json::to_value(report)?, failed)
         }
-        Verb::Check { backup: Some(dir) } => {
-            let report = store_tools::check_backup(dir)?;
+        Verb::Check {
+            backup: Some((dir, receipt)),
+        } => {
+            let report = store_tools::check_backup(dir, read_receipt(receipt)?.as_ref())?;
             let failed = report.findings() > 0;
             (serde_json::to_value(report)?, failed)
         }
-        Verb::Restore { backup, into } => {
-            let restored = store_tools::restore(backup, into)?;
+        Verb::Restore {
+            backup,
+            into,
+            receipt,
+        } => {
+            let restored = store_tools::restore(backup, into, read_receipt(receipt)?.as_ref())?;
             let failed = restored.check.findings() > 0;
             (serde_json::to_value(restored)?, failed)
         }
@@ -70,6 +96,17 @@ pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Erro
     Ok(failed)
 }
 
+/// The outcome `admin backup` printed, from `path`.
+fn read_receipt(
+    path: &Option<PathBuf>,
+) -> Result<Option<remind_me_core::backup::BackupOutcome>, Box<dyn std::error::Error>> {
+    let Some(path) = path else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let receipt = serde_json::from_str(&text)
+        .map_err(|e| format!("{}: not an `admin backup` outcome: {e}", path.display()))?;
+    Ok(Some(receipt))
+}
+
 /// Verify a package by its extension; a mismatch is an error (exit 1).
 fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let ext = package.extension().and_then(|e| e.to_str());
@@ -77,7 +114,7 @@ fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error
         Some(dialog_backup::EXTENSION) => dialog_backup::verify(package)?,
         Some(artifact_backup::EXTENSION) => artifact_backup::verify(package)?,
         Some("sqlite") => {
-            let report = store_tools::check_backup(package)?;
+            let report = store_tools::check_backup(package, None)?;
             if report.findings() > 0 {
                 return Err(format!("{report:?}").into());
             }
@@ -108,14 +145,36 @@ mod tests {
         assert_eq!(
             parse(&args(&["check", "--backup", "b.sqlite"])),
             Ok(Verb::Check {
-                backup: Some("b.sqlite".into())
+                backup: Some(("b.sqlite".into(), None))
             })
         );
         assert_eq!(
             parse(&args(&["restore", "b.sqlite", "--into", "n"])),
             Ok(Verb::Restore {
                 backup: "b.sqlite".into(),
-                into: "n".into()
+                into: "n".into(),
+                receipt: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "restore",
+                "b",
+                "--into",
+                "n",
+                "--receipt",
+                "r.json"
+            ])),
+            Ok(Verb::Restore {
+                backup: "b".into(),
+                into: "n".into(),
+                receipt: Some("r.json".into())
+            })
+        );
+        assert_eq!(
+            parse(&args(&["check", "--backup", "b", "--receipt", "r.json"])),
+            Ok(Verb::Check {
+                backup: Some(("b".into(), Some("r.json".into())))
             })
         );
         assert_eq!(

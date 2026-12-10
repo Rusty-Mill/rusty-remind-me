@@ -19,7 +19,7 @@ fn store(db: &Path, args: &[&str]) -> Output {
 }
 
 /// A SQLite node with one memory, backed up; the backup's path.
-fn backed_up_node(root: &Path) -> (PathBuf, PathBuf) {
+fn backed_up_node(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let db = root.join("memory.db");
     let live = Database::create_sqlite(&db).expect("create");
     let row = NewMemory::new("m1".to_string(), "text".to_string(), "2026-12-01T00:00:00Z");
@@ -31,7 +31,9 @@ fn backed_up_node(root: &Path) -> (PathBuf, PathBuf) {
     )
     .expect("database");
     let outcome = remind_me_core::backup::create_backup(&live.store(), "cli").expect("backup");
-    (db, PathBuf::from(outcome.path))
+    let receipt = root.join("receipt.json");
+    std::fs::write(&receipt, serde_json::to_string(&outcome).expect("json")).expect("receipt");
+    (db, PathBuf::from(outcome.path), receipt)
 }
 
 #[test]
@@ -39,13 +41,23 @@ fn check_restore_and_verify_follow_the_files() {
     let root = std::env::temp_dir().join(format!("rrm-store-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch dir");
-    let (db, backup) = backed_up_node(&root);
+    let (db, backup, receipt) = backed_up_node(&root);
     let backup_arg = backup.to_str().expect("utf-8");
 
     let verified = store(&db, &["verify", backup_arg]);
     assert!(verified.status.success(), "{verified:?}");
     let checked = store(&db, &["check", "--backup", backup_arg]);
     assert!(checked.status.success(), "{checked:?}");
+
+    // The receipt says no companions were written: a main-only backup is
+    // valid, and a package that shows up anyway fails the check.
+    let receipt_arg = receipt.to_str().expect("utf-8");
+    let with_receipt = ["check", "--backup", backup_arg, "--receipt", receipt_arg];
+    let ok = store(&db, &with_receipt);
+    assert!(ok.status.success(), "{ok:?}");
+    std::fs::create_dir(backup.with_extension("dialogs")).expect("stray package");
+    assert_eq!(store(&db, &with_receipt).status.code(), Some(1));
+    std::fs::remove_dir(backup.with_extension("dialogs")).expect("remove");
 
     let into = root.join("restored");
     let restored = store(

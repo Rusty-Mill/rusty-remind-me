@@ -13,6 +13,7 @@
 //! that writes. A running daemon holds the main file exclusively, so check a
 //! backup (or stop the daemon) rather than expect a live answer.
 
+use crate::backup::{BackupOutcome, DialogPackage};
 use crate::blobs::BlobStore;
 use crate::db::artifacts::{self, ArtifactStore};
 use crate::db::dialogs::{self, DialogStore};
@@ -57,6 +58,12 @@ pub struct StoreReport {
     pub store: FileCheck,
     pub dialogs: Option<FileCheck>,
     pub artifacts: Option<FileCheck>,
+    /// Whether the companion packages were compared with the receipt of
+    /// the backup run that wrote them. `false` means only the packages
+    /// present were checked: a package lost since the backup cannot be
+    /// told from a node that never had one, so green results are not proof
+    /// of full-node coverage.
+    pub receipt_checked: bool,
 }
 
 impl StoreReport {
@@ -82,6 +89,7 @@ pub fn check(db: &Path) -> Result<StoreReport> {
         store: check_main(&sqlite_dir(db))?,
         dialogs: dialogs.map(|d| check_dialogs(&d)),
         artifacts: artifacts.map(|d| check_artifacts(&d)),
+        receipt_checked: false,
     })
 }
 
@@ -110,35 +118,138 @@ pub fn check_main(dir: &Path) -> Result<FileCheck> {
     Ok(out)
 }
 
+/// One companion package as `backup` has it, against what the backup run
+/// said it wrote.
+struct Companion {
+    /// The package to verify; `None` when there is none, rightly or not.
+    package: Option<PathBuf>,
+    /// What is wrong before any package is read.
+    findings: Vec<String>,
+    /// Rows the receipt says it holds.
+    expected_rows: Option<u64>,
+}
+
+/// The package beside `backup` with `extension`, judged against the
+/// receipt's outcome for it. Without a receipt only a wrong-typed sibling
+/// is a finding; with one, a package the run wrote must be there, one it
+/// did not write must not be, and a failed creation is a finding.
+fn companion(
+    backup: &Path,
+    extension: &str,
+    expected: Option<&DialogPackage>,
+) -> std::io::Result<Companion> {
+    let path = backup.with_extension(extension);
+    let mut out = Companion {
+        package: None,
+        findings: Vec::new(),
+        expected_rows: None,
+    };
+    let present = match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => {
+            out.findings
+                .push(format!("{} is not a directory", path.display()));
+            return Ok(out);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    match expected {
+        Some(DialogPackage::Written { dialogs, .. }) => {
+            out.expected_rows = Some(*dialogs);
+            if !present {
+                out.findings.push(format!(
+                    "{} was written at backup time and is missing",
+                    path.display()
+                ));
+            }
+        }
+        Some(DialogPackage::Failed { error }) => out.findings.push(format!(
+            "the {extension} package failed at backup time: {error}"
+        )),
+        Some(DialogPackage::NoStore) if present => out.findings.push(format!(
+            "{} is there but the backup run wrote none",
+            path.display()
+        )),
+        Some(DialogPackage::NoStore) | None => {}
+    }
+    out.package = present.then_some(path);
+    Ok(out)
+}
+
+/// A companion's verification: its findings first, then its package by the
+/// manifest, then its row count against the receipt.
+fn verified(c: Companion, verify: fn(&Path) -> Result<u64>) -> Option<FileCheck> {
+    if c.package.is_none() && c.findings.is_empty() {
+        return None;
+    }
+    let mut out = FileCheck::default();
+    c.findings.into_iter().for_each(|f| out.add(f));
+    if let Some(path) = c.package {
+        match verify(&path) {
+            Ok(rows) if c.expected_rows.is_some_and(|n| n != rows) => out.add(format!(
+                "{} holds {rows} rows, the backup run wrote {}",
+                path.display(),
+                c.expected_rows.unwrap_or_default()
+            )),
+            Ok(rows) => out.rows = rows,
+            Err(e) => out.add(format!("{}: {e}", path.display())),
+        }
+    }
+    Some(out)
+}
+
+/// Both companions of `backup`, judged against `receipt`.
+fn companions(
+    backup: &Path,
+    receipt: Option<&BackupOutcome>,
+) -> Result<(Option<FileCheck>, Option<FileCheck>)> {
+    let io = |e| StoreError::Engine(format!("{}: {e}", backup.display()));
+    let dialogs = companion(
+        backup,
+        crate::dialog_backup::EXTENSION,
+        receipt.map(|r| &r.dialogs),
+    )
+    .map_err(io)?;
+    let artifacts = companion(
+        backup,
+        crate::artifact_backup::EXTENSION,
+        receipt.map(|r| &r.artifacts),
+    )
+    .map_err(io)?;
+    Ok((
+        verified(dialogs, crate::dialog_backup::verify),
+        verified(artifacts, crate::artifact_backup::verify),
+    ))
+}
+
 /// Check the backup directory `backup` and the `.dialogs` and `.artifacts`
 /// packages beside it: the main file by SQLite's checks, each package by its
-/// manifest (rows and bodies re-hashed). A package that is absent is `None`.
+/// manifest (rows and bodies re-hashed).
+///
+/// `receipt` is the outcome `admin backup` printed for this backup. With it,
+/// a package the run wrote that is missing, a package it did not write that
+/// appears, a failed creation and a changed row count are findings. Without
+/// it only the packages present are checked, and a main-only backup is
+/// valid (`receipt_checked` is `false`). A sibling that is not a directory
+/// is a finding either way.
 ///
 /// # Errors
 ///
 /// [`StoreError::Invalid`] if `backup` holds no store.
-pub fn check_backup(backup: &Path) -> Result<StoreReport> {
-    let package = |extension: &str, verify: fn(&Path) -> Result<u64>| {
-        let path = backup.with_extension(extension);
-        path.is_dir().then(|| {
-            let mut out = FileCheck::default();
-            match verify(&path) {
-                Ok(rows) => out.rows = rows,
-                Err(e) => out.add(format!("{}: {e}", path.display())),
-            }
-            out
-        })
-    };
+pub fn check_backup(backup: &Path, receipt: Option<&BackupOutcome>) -> Result<StoreReport> {
+    let (dialogs, artifacts) = companions(backup, receipt)?;
+    let mut store = check_main(backup)?;
+    if let Some(r) = receipt {
+        if Path::new(&r.path).file_name() != backup.file_name() {
+            store.add(format!("the receipt is for {}, not this backup", r.path));
+        }
+    }
     Ok(StoreReport {
-        store: check_main(backup)?,
-        dialogs: package(
-            crate::dialog_backup::EXTENSION,
-            crate::dialog_backup::verify,
-        ),
-        artifacts: package(
-            crate::artifact_backup::EXTENSION,
-            crate::artifact_backup::verify,
-        ),
+        store,
+        dialogs,
+        artifacts,
+        receipt_checked: receipt.is_some(),
     })
 }
 
@@ -206,6 +317,9 @@ pub struct Restored {
     pub artifacts: Option<u64>,
     /// [`check`] of the restored node.
     pub check: StoreReport,
+    /// Whether the packages were compared with the backup run's receipt;
+    /// see [`StoreReport::receipt_checked`].
+    pub receipt_checked: bool,
 }
 
 /// Restore the SQLite backup directory `backup`, and the dialog and
@@ -218,16 +332,17 @@ pub struct Restored {
 /// [`StoreError::Invalid`] if `into` exists, the backup fails its own check
 /// or the platform has no rename that refuses to replace; otherwise the
 /// filesystem's or a package's error.
-pub fn restore(backup: &Path, into: &Path) -> Result<Restored> {
+pub fn restore(backup: &Path, into: &Path, receipt: Option<&BackupOutcome>) -> Result<Restored> {
     if !NO_REPLACE_RENAME {
         return Err(unsupported(into));
     }
-    let source = check_main(backup)?;
-    if source.finding_count > 0 {
+    // The whole backup, packages and receipt included, before anything is
+    // created: a lost or malformed companion refuses the restore.
+    let source = check_backup(backup, receipt)?;
+    if source.findings() > 0 {
         return Err(StoreError::Invalid(format!(
-            "{} fails its check: {}",
-            backup.display(),
-            source.findings.join("; ")
+            "{} fails its check: {source:?}",
+            backup.display()
         )));
     }
     make_staging(&partial_of(into)).and_then(|()| {
@@ -241,12 +356,12 @@ pub fn restore(backup: &Path, into: &Path) -> Result<Restored> {
             io_error(into)(e)
         }
     })?;
-    restore_into(backup, into).inspect_err(|_| {
+    restore_into(backup, into, receipt.is_some()).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(into);
     })
 }
 
-fn restore_into(backup: &Path, into: &Path) -> Result<Restored> {
+fn restore_into(backup: &Path, into: &Path, receipt_checked: bool) -> Result<Restored> {
     let db = into.join("memory.db");
     let store = sqlite_dir(&db);
     let partial = partial_of(&store);
@@ -269,6 +384,7 @@ fn restore_into(backup: &Path, into: &Path) -> Result<Restored> {
     rename_new(&partial, &store)?;
     flush_parent(&store)?;
 
+    // Already judged by `check_backup`: a present sibling is a directory.
     let sibling = |extension: &str| {
         let package = backup.with_extension(extension);
         package.is_dir().then_some(package)
@@ -293,6 +409,7 @@ fn restore_into(backup: &Path, into: &Path) -> Result<Restored> {
         dialogs,
         artifacts,
         check,
+        receipt_checked,
     })
 }
 
@@ -420,12 +537,12 @@ mod tests {
         assert!(backup.with_extension("artifacts").is_dir());
 
         let into = root.join("restored");
-        let restored = restore(&backup, &into).unwrap();
+        let restored = restore(&backup, &into, None).unwrap();
         assert_eq!(restored.memories, 2);
         assert_eq!(restored.dialogs, Some(2));
         assert_eq!(restored.artifacts, Some(1));
         assert_eq!(restored.check.findings(), 0, "{:?}", restored.check);
-        let report = check_backup(&backup).unwrap();
+        let report = check_backup(&backup, None).unwrap();
         assert_eq!(report.findings(), 0, "{report:?}");
         assert_eq!(report.dialogs.unwrap().rows, 2);
         assert_eq!(report.artifacts.unwrap().rows, 1);
@@ -434,10 +551,104 @@ mod tests {
         let blob = BlobStore::new(backup.with_extension("dialogs").join("blobs"))
             .path(&content_key(b"hello"));
         std::fs::remove_file(blob).unwrap();
-        assert_eq!(check_backup(&backup).unwrap().findings(), 1);
+        assert_eq!(check_backup(&backup, None).unwrap().findings(), 1);
         let again = root.join("again");
-        assert!(restore(&backup, &again).is_err() && !again.exists());
-        assert!(restore(&backup, &into).is_err(), "never over a node");
+        assert!(restore(&backup, &again, None).is_err() && !again.exists());
+        assert!(restore(&backup, &into, None).is_err(), "never over a node");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The receipt (`admin backup`'s own outcome) tells a lost companion
+    /// from one that never existed; without it only what is present is
+    /// checked.
+    #[test]
+    fn the_receipt_tells_a_lost_companion_from_a_main_only_backup() {
+        if !NO_REPLACE_RENAME {
+            return;
+        }
+        let root = scratch("receipt");
+        let db = node(&root);
+        let live = Database::open_backend(
+            Box::new(crate::db::sqlite::SqliteTables::open_existing(&sqlite_dir(&db)).unwrap()),
+            Some(db.clone()),
+        )
+        .unwrap();
+        let receipt = crate::backup::create_backup(&live.store(), "receipt").unwrap();
+        drop(live);
+        let backup = PathBuf::from(&receipt.path);
+
+        // Whole backup, whole receipt: clean, and said to be receipt-checked.
+        let whole = check_backup(&backup, Some(&receipt)).unwrap();
+        assert_eq!((whole.findings(), whole.receipt_checked), (0, true));
+        assert_eq!(
+            restore(&backup, &root.join("a"), Some(&receipt))
+                .unwrap()
+                .dialogs,
+            Some(2)
+        );
+
+        // A receipt for another backup, a changed row count and a failed
+        // creation are findings.
+        let other = BackupOutcome {
+            path: "/b/other.sqlite".into(),
+            ..receipt.clone()
+        };
+        assert_eq!(check_backup(&backup, Some(&other)).unwrap().findings(), 1);
+        let count = |dialogs| DialogPackage::Written {
+            path: String::new(),
+            dialogs,
+        };
+        let wrong = BackupOutcome {
+            dialogs: count(3),
+            ..receipt.clone()
+        };
+        assert_eq!(check_backup(&backup, Some(&wrong)).unwrap().findings(), 1);
+        let failed = BackupOutcome {
+            artifacts: DialogPackage::Failed {
+                error: "disk full".into(),
+            },
+            ..receipt.clone()
+        };
+        assert_eq!(check_backup(&backup, Some(&failed)).unwrap().findings(), 1);
+        let refused = root.join("b");
+        assert!(restore(&backup, &refused, Some(&failed)).is_err() && !refused.exists());
+
+        // An expected companion lost in staging: only the receipt notices.
+        std::fs::remove_dir_all(backup.with_extension("artifacts")).unwrap();
+        assert_eq!(check_backup(&backup, None).unwrap().findings(), 0);
+        assert!(!check_backup(&backup, None).unwrap().receipt_checked);
+        assert_eq!(check_backup(&backup, Some(&receipt)).unwrap().findings(), 1);
+        let lost = root.join("c");
+        assert!(restore(&backup, &lost, Some(&receipt)).is_err() && !lost.exists());
+
+        // A wrong-typed sibling is a finding with or without a receipt.
+        std::fs::write(backup.with_extension("artifacts"), b"file").unwrap();
+        assert_eq!(check_backup(&backup, None).unwrap().findings(), 1);
+        assert_eq!(check_backup(&backup, Some(&receipt)).unwrap().findings(), 1);
+        let typed = root.join("d");
+        assert!(restore(&backup, &typed, None).is_err() && !typed.exists());
+        std::fs::remove_file(backup.with_extension("artifacts")).unwrap();
+
+        // Main-only backups stay valid: the receipt says no companions.
+        std::fs::remove_dir_all(backup.with_extension("dialogs")).unwrap();
+        let main_only = BackupOutcome {
+            dialogs: DialogPackage::NoStore,
+            artifacts: DialogPackage::NoStore,
+            ..receipt.clone()
+        };
+        assert_eq!(
+            check_backup(&backup, Some(&main_only)).unwrap().findings(),
+            0
+        );
+        assert_eq!(
+            restore(&backup, &root.join("e"), Some(&main_only))
+                .unwrap()
+                .dialogs,
+            None
+        );
+        // A package the run did not write is unexpected.
+        std::fs::create_dir(backup.with_extension("dialogs")).unwrap();
+        assert!(check_backup(&backup, Some(&main_only)).unwrap().findings() > 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -451,9 +662,9 @@ mod tests {
         std::fs::create_dir(&backup).unwrap();
         std::fs::write(backup.join(FILE), b"not a database").unwrap();
         let into = root.join("restored");
-        assert!(restore(&backup, &into).is_err());
+        assert!(restore(&backup, &into, None).is_err());
         assert!(!into.exists());
-        assert!(restore(&backup, &root.join("no/parent")).is_err());
+        assert!(restore(&backup, &root.join("no/parent"), None).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
