@@ -118,13 +118,24 @@ pub fn antigravity_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     })
 }
 
+/// Whether `dir` is an Antigravity `.system_generated/logs/chunks` folder:
+/// only that layout, not any folder that happens to be named `chunks`.
+fn is_chunks_dir(dir: &Path) -> bool {
+    let logs = dir.parent();
+    file_name(dir) == "chunks"
+        && logs.is_some_and(|l| file_name(l) == "logs")
+        && logs
+            .and_then(Path::parent)
+            .is_some_and(|g| file_name(g) == ".system_generated")
+}
+
 /// `files` without the raw `chunks` slices (byte pieces of a log, cut
 /// mid-line) and without any compact `transcript.jsonl` whose session has a
 /// `transcript_full.jsonl` beside it: the same steps, untruncated. Applied
 /// to the final candidate list, whichever walker found each file.
 pub fn prefer_full(files: &mut Vec<PathBuf>) {
     files.retain(|p| {
-        let in_chunks = p.components().any(|c| c.as_os_str() == "chunks");
+        let in_chunks = p.ancestors().any(is_chunks_dir);
         let compact_twin = file_name(p) == "transcript.jsonl"
             && p.with_file_name("transcript_full.jsonl").exists();
         !in_chunks && !compact_twin
@@ -464,6 +475,21 @@ mod tests {
         assert!(full.contains("\"command\":\"true\""), "{full}");
         let compact = antigravity_to_transcript(&log, "s", true);
         assert!(compact.contains("\"command\":true"), "{compact}");
+    }
+
+    #[test]
+    fn only_antigravity_chunks_are_excluded_not_any_chunks_folder() {
+        let mut files = vec![
+            PathBuf::from("/b/brain/u/.system_generated/logs/chunks/transcript/00000000.jsonl"),
+            PathBuf::from("/b/chunks/sessions/2026/12/10/rollout-x.jsonl"),
+        ];
+        prefer_full(&mut files);
+        assert_eq!(
+            files,
+            [PathBuf::from(
+                "/b/chunks/sessions/2026/12/10/rollout-x.jsonl"
+            )]
+        );
     }
 
     #[test]
