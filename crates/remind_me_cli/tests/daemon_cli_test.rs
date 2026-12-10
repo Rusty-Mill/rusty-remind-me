@@ -324,9 +324,16 @@ fn a_read_only_daemon_serves_reads_and_leaves_the_store_untouched() {
     let before = fingerprint(&store_dir);
     assert!(!before.iter().any(|f| f.contains("-wal")), "{before:?}");
 
+    // Side stores pointed inside the scratch directory, so a write that got
+    // past the fence would land where this test can see it, not in the
+    // developer's real wiki or archive.
+    let wiki = store.dir().join("wiki");
+    let archive = store.dir().join("archive");
     let fenced = |args: &[&str]| {
         store
             .command(true)
+            .env("REMIND_ME_WIKI_DIR", &wiki)
+            .env("REMIND_ME_ARCHIVE_DIR", &archive)
             .env("REMIND_ME_STORE", "sqlite")
             .env("REMIND_ME_READ_ONLY", "1")
             .args(args)
@@ -361,6 +368,10 @@ fn a_read_only_daemon_serves_reads_and_leaves_the_store_untouched() {
         before,
         "the store directory changed under a read-only daemon"
     );
+    for side in [&wiki, &archive] {
+        let files = side.exists().then(|| fingerprint(side)).unwrap_or_default();
+        assert!(files.is_empty(), "{} written: {files:?}", side.display());
+    }
     let siblings: Vec<_> = std::fs::read_dir(store.dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
