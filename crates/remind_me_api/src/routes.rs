@@ -331,6 +331,7 @@ pub fn api_vitality(
 // Memory CRUD
 // ---------------------------------------------------------------------------
 
+/// `?compact=1` returns slim rows (see [`compact_row`]).
 /// `queries::list_memories`, reused verbatim — so this route's `limit` cap is
 /// this crate's existing [`LIST_LIMIT_MAX`] (100), not the reference's 200:
 /// one core function, one bound, across MCP and HTTP. Filters: `category`,
@@ -391,7 +392,14 @@ pub fn api_list(store: &Store<'_>, _wiki: &Wiki, req: &Request, _params: &Params
     match queries::list_memories_in(store, &input, window) {
         Ok(result) => {
             let has_more = result.total > result.offset + result.memories.len();
-            let mut memories = json!(result.memories.iter().map(list_row).collect::<Vec<_>>());
+            let compact = req
+                .query_str("compact")
+                .is_some_and(|v| matches!(v, "1" | "true" | "yes"));
+            let mut memories = json!(result
+                .memories
+                .iter()
+                .map(|m| if compact { compact_row(m) } else { list_row(m) })
+                .collect::<Vec<_>>());
             if let Some(max) = content_max {
                 clip_content(&mut memories, max);
             }
@@ -422,6 +430,39 @@ fn clip_content(rows: &mut Value, max: usize) {
             row["content"] = Value::String(text[..end].to_string());
         }
     }
+}
+
+/// Characters of `content` a `?compact=1` row keeps.
+const COMPACT_CHARS: usize = 200;
+
+/// The fields a `?compact=1` row keeps: what a list or feed shows, with a
+/// [`COMPACT_CHARS`] snippet of `content` and `metadata.title` only. The
+/// rest (full text, provenance, vitality columns) is on
+/// `GET /api/memories/{id}`. `content_truncated` and `content_chars` are
+/// set when the snippet is shorter than the text.
+fn compact_row(memory: &core::models::Memory) -> serde_json::Value {
+    let chars = memory.content.chars().count();
+    let mut row = json!({
+        "id": memory.id,
+        "content": memory.content.chars().take(COMPACT_CHARS).collect::<String>(),
+        "category": memory.category,
+        "memory_type": memory.memory_type,
+        "tags": memory.tags,
+        "source": memory.source,
+        "project": memory.project,
+        "created_at": memory.created_at,
+        "updated_at": memory.updated_at,
+        "remind_at": memory.remind_at,
+        "sensitive": memory.sensitive,
+    });
+    if let Some(title) = memory.metadata.get("title").filter(|t| t.is_string()) {
+        row["metadata"] = json!({ "title": title });
+    }
+    if chars > COMPACT_CHARS {
+        row["content_truncated"] = true.into();
+        row["content_chars"] = chars.into();
+    }
+    row
 }
 
 /// The most characters of a raw (dialog or skeleton) memory's text a list row
