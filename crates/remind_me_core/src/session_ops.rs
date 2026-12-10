@@ -162,7 +162,7 @@ enum Backfill {
 /// The session files of `format` under `dir`, as one list.
 fn discover(dir: &Path, format: Option<SessionFormat>) -> Result<Discovered> {
     let mut found = Discovered::default();
-    if format != Some(SessionFormat::Codex) {
+    if matches!(format, None | Some(SessionFormat::Claude)) {
         found = session_files(dir)?;
     }
     if format.is_none() || format == Some(SessionFormat::Codex) {
@@ -738,11 +738,16 @@ mod tests {
             dialog.content.contains("list files") && dialog.content.contains("tool: run_command")
         );
         // Pointed at the session's own folder the Claude walk finds both logs
-        // too; the full one still wins.
+        // (and the raw chunks) too; the full one still wins, alone.
         let own = root.join("brain").join("7f13-aa").join(".system_generated");
         let mut found = discover(&own, None).unwrap().files;
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found.pop().unwrap().ends_with("transcript_full.jsonl"));
+        let on_logs = import_sessions(&store, &logs, Some(SessionFormat::Antigravity)).unwrap();
+        assert_eq!(
+            (&on_logs["skipped"], &on_logs["failed"]),
+            (&json!(1), &json!([]))
+        );
         let again = import_sessions(&store, &root, Some(SessionFormat::Antigravity)).unwrap();
         assert_eq!(
             (&again["imported"], &again["skipped"]),

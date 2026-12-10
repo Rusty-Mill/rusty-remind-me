@@ -118,12 +118,16 @@ pub fn antigravity_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     })
 }
 
-/// `files` without any compact `transcript.jsonl` whose session has a
-/// `transcript_full.jsonl` beside it: the same steps, untruncated. Applied to
-/// the final candidate list, whichever walker found each file.
+/// `files` without the raw `chunks` slices (byte pieces of a log, cut
+/// mid-line) and without any compact `transcript.jsonl` whose session has a
+/// `transcript_full.jsonl` beside it: the same steps, untruncated. Applied
+/// to the final candidate list, whichever walker found each file.
 pub fn prefer_full(files: &mut Vec<PathBuf>) {
     files.retain(|p| {
-        file_name(p) != "transcript.jsonl" || !p.with_file_name("transcript_full.jsonl").exists()
+        let in_chunks = p.components().any(|c| c.as_os_str() == "chunks");
+        let compact_twin = file_name(p) == "transcript.jsonl"
+            && p.with_file_name("transcript_full.jsonl").exists();
+        !in_chunks && !compact_twin
     });
 }
 
