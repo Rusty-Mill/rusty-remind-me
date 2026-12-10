@@ -142,6 +142,17 @@ fn a_fenced_node_serves_reads_and_changes_nothing() {
         }
     }
 
+    // The raw-archive files are refused before the blob is written.
+    let archive_dir = dir.join("archive");
+    test_env::set_var("REMIND_ME_ARCHIVE_DIR", archive_dir.to_str().unwrap());
+    let archived =
+        remind_me_core::archive::store(&db.store(), "imp_1", "chat.md", "abc123", b"raw");
+    assert!(archived.unwrap_err().to_string().contains("read-only"));
+    assert!(!archive_dir.exists(), "no archive blob or directory");
+    let replaced = remind_me_core::archive::replace(&db.store(), "imp_1", b"raw");
+    assert!(replaced.unwrap_err().to_string().contains("read-only"));
+    test_env::remove_var("REMIND_ME_ARCHIVE_DIR");
+
     // Background workers stand down.
     assert!(start_scheduler_for(&db.store()).is_none());
     assert!(remind_me_core::sync::retention::start_pruner_for(&db.store()).is_none());

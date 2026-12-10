@@ -13,9 +13,11 @@
 //! - **Writers outside the main store** (wiki page files, the dialog and
 //!   artifact files, the dialog index) are **code-level guards**, one per
 //!   writer, not a fence: a new writer must add its own check. Tested: wiki
-//!   write, three daemon ops, the dialog-store append. Guarded but not
-//!   exercised by a test: dialog index reindex, the dialog apply batch,
-//!   strip apply, clip import.
+//!   write, three daemon ops, the dialog-store append, raw-archive writes.
+//!   Guarded but not exercised by a test: dialog index reindex, the dialog
+//!   apply batch, strip apply, clip import, archive prune, ANN index build.
+//!   Not guarded: files that are not node state (an explicit export path,
+//!   the connector token file).
 //! - **Not tested:** a daemon process run end to end under the fence.
 //!
 //! The engine cannot be opened without writing, so it is refused.
