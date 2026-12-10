@@ -1,12 +1,24 @@
 //! Read-only node mode (R4 write fence, card #1756).
 //!
 //! `REMIND_ME_READ_ONLY=1` makes a node serve reads only, so a copy of a
-//! store can answer queries without diverging from its source, and the final
-//! freeze at a switch can fence writes without stopping reads. The fence is
-//! the storage connection itself (`PRAGMA query_only`), so no code path can
-//! write past it; on top of that, access recording and every background
-//! worker stand down instead of failing. SQLite only: the engine cannot be
-//! opened without writing.
+//! store can answer queries without diverging from its source.
+//!
+//! What is fenced, and how well it is checked:
+//!
+//! - **Main store (SQLite only): enforced by the connection**
+//!   (`PRAGMA query_only`), so no main-store write can land. Tested.
+//! - **Access recording, start-up reconciliation and the background
+//!   workers** stand down instead of failing. Tested for the scheduler,
+//!   nudge, pruner and watcher; the rest are guarded the same way, untested.
+//! - **Writers outside the main store** (wiki page files, the dialog and
+//!   artifact files, the dialog index) are **code-level guards**, one per
+//!   writer, not a fence: a new writer must add its own check. Tested: wiki
+//!   write, three daemon ops, the dialog-store append. Guarded but not
+//!   exercised by a test: dialog index reindex, the dialog apply batch,
+//!   strip apply, clip import.
+//! - **Not tested:** a daemon process run end to end under the fence.
+//!
+//! The engine cannot be opened without writing, so it is refused.
 
 use super::{Result, StoreError};
 
