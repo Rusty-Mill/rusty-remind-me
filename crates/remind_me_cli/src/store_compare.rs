@@ -202,8 +202,8 @@ pub(crate) fn render(r: &store_parity::Report) -> String {
         ("hybrid", &r.hybrid),
     ] {
         out += &format!(
-            "{name}: {} run, {} empty, {} reordered, {} differing, {} unexercised\n",
-            t.run, t.empty, t.order_differs, t.differing, t.unexercised
+            "{name}: {} run, {} empty, {} reordered, {} tied at cutoff, {} differing, {} unexercised\n",
+            t.run, t.empty, t.order_differs, t.tied, t.differing, t.unexercised
         );
     }
     out += &render_differences(&r.semantic_differences);
@@ -244,6 +244,10 @@ fn render_differences(differences: &[store_parity::Difference]) -> String {
                 d.only_source, d.only_target
             ),
             Kind::Order => "same ids, other order".into(),
+            Kind::Tied => format!(
+                "ids differ only among memories tied at the cutoff ({} source only, {} target only)",
+                d.only_source, d.only_target
+            ),
         };
         out += &format!(
             "semantic probe {}: {what}; {}; {}; {}\n",
@@ -283,7 +287,7 @@ mod tests {
         let report = store_parity::Report {
             embedding_identity_same: true,
             semantic_differences: vec![store_parity::Difference {
-                kind: store_parity::Kind::Ids,
+                kind: store_parity::Kind::Tied,
                 only_source: 2,
                 only_target: 2,
                 source: side(true),
@@ -293,7 +297,9 @@ mod tests {
             ..Default::default()
         };
         let text = render(&report);
-        assert!(text.contains("semantic probe 1: ids differ (2 source only, 2 target only)"));
+        assert!(text.contains(
+            "semantic probe 1: ids differ only among memories tied at the cutoff (2 source only, 2 target only)"
+        ));
         assert!(text.contains("source rank10 0.500000 rank11 0.500000 (ANN index)"));
         assert!(text.contains("target rank10 0.500000 rank11 0.500000 (exact scan)"));
         assert!(text.contains("TIED at the cutoff"));
