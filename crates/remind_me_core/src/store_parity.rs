@@ -447,12 +447,26 @@ fn explain(
 }
 
 /// How two semantic answers differ, if they do; [`Kind::Tied`] is not a
-/// finding. Agreement needs the same number of results, scores equal rank by
-/// rank within [`TIE`], and the same ids at every rank scoring strictly above
-/// the cutoff (the last score): equal-score memories have no defined order.
+/// finding. Agreement needs the same number of results, finite scores equal
+/// rank by rank within [`TIE`], and the same ids at every rank scoring
+/// strictly above the cutoff (the last score): equal-score memories have no
+/// defined order. Ties are forgiven only in a full [`TOP`] list; a shorter
+/// one must match in membership.
 pub fn semantic_kind(a: &[(String, f32)], b: &[(String, f32)]) -> Option<Kind> {
     let ids = |x: &[(String, f32)]| x.iter().map(|(id, _)| id.clone()).collect::<HashSet<_>>();
-    if a.len() != b.len() || a.iter().zip(b).any(|(x, y)| (x.1 - y.1).abs() > TIE) {
+    // A non-finite score is no evidence of a tie (NaN compares as "not far").
+    let finite = |x: &[(String, f32)]| x.iter().all(|(_, s)| s.is_finite());
+    let near = |x: f32, y: f32| (x - y).abs() <= TIE;
+    if a.len() != b.len()
+        || !finite(a)
+        || !finite(b)
+        || !a.iter().zip(b).all(|(x, y)| near(x.1, y.1))
+    {
+        return Some(Kind::Ids);
+    }
+    // Only a full top-[`TOP`] list has a cutoff that can hide members; a
+    // short list holds every hit, so its membership must match exactly.
+    if a.len() < TOP && ids(a) != ids(b) {
         return Some(Kind::Ids);
     }
     let above = |x: &[(String, f32)]| {
@@ -813,43 +827,81 @@ mod tests {
         assert_eq!((d.source.rank10, d.source.rank11), (None, None));
     }
 
+    /// A full top-[`TOP`] answer: `head`, filler ids scoring 0.6 (the same
+    /// on both sides), then `tail` as the cutoff.
+    fn top(head: &[(&str, f32)], tail: (&str, f32)) -> Vec<(String, f32)> {
+        let mut v = r(head);
+        v.extend((0..TOP - 1 - head.len()).map(|i| (format!("f{i}"), 0.6)));
+        v.push((tail.0.into(), tail.1));
+        v
+    }
+
     #[test]
     fn semantic_kind_forgives_only_ids_tied_at_the_cutoff() {
-        let a = r(&[("p", 0.9), ("q", 0.8), ("x", 0.5)]);
+        let a = top(&[("p", 0.9), ("q", 0.8)], ("x", 0.5));
         // Same scores, a different id at the cutoff: a tie, not a finding.
-        let tied = r(&[("p", 0.9), ("q", 0.8), ("y", 0.5)]);
+        let tied = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.5));
         assert_eq!(semantic_kind(&a, &tied), Some(Kind::Tied));
         // ...within TIE of the cutoff too.
-        let near = r(&[("p", 0.9), ("q", 0.8), ("y", 0.5 + TIE / 2.0)]);
+        let near = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.5 + TIE / 2.0));
         assert_eq!(semantic_kind(&a, &near), Some(Kind::Tied));
         // A different id strictly above the cutoff is real.
-        let above = r(&[("p", 0.9), ("y", 0.8), ("x", 0.5)]);
+        let above = top(&[("p", 0.9), ("y", 0.8)], ("x", 0.5));
         assert_eq!(semantic_kind(&a, &above), Some(Kind::Ids));
         // A score that differs at any rank is real, even with equal ids.
-        let score = r(&[("p", 0.9), ("q", 0.7), ("x", 0.5)]);
+        let score = top(&[("p", 0.9), ("q", 0.7)], ("x", 0.5));
         assert_eq!(semantic_kind(&a, &score), Some(Kind::Ids));
-        let cut = r(&[("p", 0.9), ("q", 0.8), ("y", 0.4)]);
+        let cut = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.4));
         assert_eq!(semantic_kind(&a, &cut), Some(Kind::Ids));
         // A shorter answer is real.
-        assert_eq!(semantic_kind(&a, &a[..2]), Some(Kind::Ids));
-        // Same ids and scores in another order are reported only.
-        let swapped = r(&[("q", 0.9), ("p", 0.8), ("x", 0.5)]);
+        assert_eq!(semantic_kind(&a, &a[..TOP - 1]), Some(Kind::Ids));
+        // An id scoring differently on the two sides is real.
+        let swapped = top(&[("q", 0.9), ("p", 0.8)], ("x", 0.5));
         assert_eq!(semantic_kind(&a, &swapped), Some(Kind::Ids));
-        let reordered = r(&[("p", 0.7), ("q", 0.7), ("x", 0.1)]);
-        let flipped = r(&[("q", 0.7), ("p", 0.7), ("x", 0.1)]);
-        assert_eq!(semantic_kind(&reordered, &flipped), Some(Kind::Order));
+        // Equal-score ids in another order are reported only.
+        let one = top(&[("p", 0.7), ("q", 0.7)], ("x", 0.1));
+        let two = top(&[("q", 0.7), ("p", 0.7)], ("x", 0.1));
+        assert_eq!(semantic_kind(&one, &two), Some(Kind::Order));
         assert_eq!(semantic_kind(&a, &a), None);
     }
 
     #[test]
-    fn a_tie_is_not_a_finding_but_a_real_mismatch_is() {
-        let (mut ties, mut real) = (Tally::default(), Tally::default());
+    fn a_short_list_has_no_cutoff_so_equal_scores_do_not_excuse_other_members() {
+        // Fewer than TOP hits hold every match: different members are real
+        // even when the scores are equal.
+        let one = r(&[("x", 0.5)]);
+        let other = r(&[("y", 0.5)]);
+        assert_eq!(semantic_kind(&one, &other), Some(Kind::Ids));
         let a = r(&[("p", 0.9), ("x", 0.5)]);
         assert_eq!(
-            tally_semantic(&mut ties, &a, &r(&[("p", 0.9), ("y", 0.5)])),
+            semantic_kind(&a, &r(&[("p", 0.9), ("y", 0.5)])),
+            Some(Kind::Ids)
+        );
+        assert_eq!(semantic_kind(&a, &a), None);
+        assert_eq!(semantic_kind(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_non_finite_score_is_never_a_tie() {
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        for bad in [f32::NAN, f32::INFINITY] {
+            let b = top(&[("p", 0.9)], ("y", bad));
+            assert_eq!(semantic_kind(&a, &b), Some(Kind::Ids));
+            assert_eq!(semantic_kind(&b, &b), Some(Kind::Ids));
+        }
+    }
+
+    #[test]
+    fn a_tie_is_not_a_finding_but_a_real_mismatch_is() {
+        let (mut ties, mut real, mut short) =
+            (Tally::default(), Tally::default(), Tally::default());
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        assert_eq!(
+            tally_semantic(&mut ties, &a, &top(&[("p", 0.9)], ("y", 0.5))),
             Some(Kind::Tied)
         );
-        tally_semantic(&mut real, &a, &r(&[("y", 0.9), ("x", 0.5)]));
+        tally_semantic(&mut real, &a, &top(&[("y", 0.9)], ("x", 0.5)));
+        tally_semantic(&mut short, &r(&[("x", 0.5)]), &r(&[("y", 0.5)]));
         let report = |semantic| Report {
             embedding_identity_same: true,
             semantic,
@@ -858,6 +910,7 @@ mod tests {
         assert_eq!((ties.tied, ties.differing), (1, 0));
         assert_eq!(report(ties).findings(), 0);
         assert_eq!(report(real).findings(), 1);
+        assert_eq!(report(short).findings(), 1);
     }
 
     #[test]
