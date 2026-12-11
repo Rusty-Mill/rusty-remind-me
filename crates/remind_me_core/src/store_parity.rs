@@ -96,7 +96,8 @@ pub struct Side {
     /// scores); `false` is an exact scan of every chunk.
     pub index_used: bool,
     /// The index left out a memory the exact scan ranks strictly better
-    /// (beyond [`TIE`]) than its own cutoff: approximation, not a tie.
+    /// (beyond [`TIE`]) than its own cutoff, or that exact check could not be
+    /// read: approximation or unverified, never an excused tie.
     pub index_missed_better: bool,
 }
 
@@ -294,10 +295,13 @@ fn queries(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Resul
             ranked(source, &vector, TOP, true)?,
             ranked(target, &vector, TOP, true)?,
         );
-        if let Some(kind) = tally_semantic(&mut report.semantic, &a.0, &b.0) {
-            report
-                .semantic_differences
-                .push(explain(source, target, &vector, kind, a, b)?);
+        report.semantic.run += 1;
+        report.semantic.empty += usize::from(a.0.is_empty() && b.0.is_empty());
+        if let Some(kind) = semantic_kind(&a.0, &b.0) {
+            // Counted only after the exact-scan evidence has settled it.
+            let d = explain(source, target, &vector, kind, a, b)?;
+            count(&mut report.semantic, d.kind);
+            report.semantic_differences.push(d);
         }
         let replay = Replay(vector);
         let query = keyword_of(&memory.content).unwrap_or_else(|| "memory".into());
@@ -436,14 +440,34 @@ fn explain(
             .filter(|(id, _)| !y.0.iter().any(|(o, _)| o == id))
             .count()
     };
+    let (from, to) = (side(source, &a)?, side(target, &b)?);
+    let kind = settle(kind, &from, &to);
     Ok(Difference {
         kind,
         only_source: only(&a, &b),
         only_target: only(&b, &a),
-        source: side(source, &a)?,
-        target: side(target, &b)?,
+        source: from,
+        target: to,
         tied: kind == Kind::Tied,
     })
+}
+
+/// A tie is excused only when the exact-scan evidence backs it: if either
+/// side's index left out a strictly better match, or that evidence could not
+/// be read, it stays a blocking mismatch, not a tie.
+fn settle(kind: Kind, source: &Side, target: &Side) -> Kind {
+    match kind {
+        Kind::Tied if source.index_missed_better || target.index_missed_better => Kind::Ids,
+        other => other,
+    }
+}
+
+fn count(into: &mut Tally, kind: Kind) {
+    match kind {
+        Kind::Ids => into.differing += 1,
+        Kind::Order => into.order_differs += 1,
+        Kind::Tied => into.tied += 1,
+    }
 }
 
 /// How two semantic answers differ, if they do; [`Kind::Tied`] is not a
@@ -491,18 +515,6 @@ pub fn semantic_kind(a: &[(String, f32)], b: &[(String, f32)]) -> Option<Kind> {
         return Some(Kind::Tied);
     }
     (a != b).then_some(Kind::Order)
-}
-
-fn tally_semantic(into: &mut Tally, a: &[(String, f32)], b: &[(String, f32)]) -> Option<Kind> {
-    into.run += 1;
-    into.empty += usize::from(a.is_empty() && b.is_empty());
-    let kind = semantic_kind(a, b)?;
-    match kind {
-        Kind::Ids => into.differing += 1,
-        Kind::Order => into.order_differs += 1,
-        Kind::Tied => into.tied += 1,
-    }
-    Some(kind)
 }
 
 /// An embedder that answers every text with one stored vector, so a hybrid
@@ -891,26 +903,74 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_tie_is_not_a_finding_but_a_real_mismatch_is() {
-        let (mut ties, mut real, mut short) =
-            (Tally::default(), Tally::default(), Tally::default());
-        let a = top(&[("p", 0.9)], ("x", 0.5));
-        assert_eq!(
-            tally_semantic(&mut ties, &a, &top(&[("p", 0.9)], ("y", 0.5))),
-            Some(Kind::Tied)
-        );
-        tally_semantic(&mut real, &a, &top(&[("y", 0.9)], ("x", 0.5)));
-        tally_semantic(&mut short, &r(&[("x", 0.5)]), &r(&[("y", 0.5)]));
-        let report = |semantic| Report {
+    fn side(index_used: bool, missed: bool) -> Side {
+        Side {
+            rank10: Some(0.5),
+            rank11: Some(0.5),
+            index_used,
+            index_missed_better: missed,
+        }
+    }
+
+    /// A probe as `queries` records it: classify, settle on the evidence,
+    /// then count.
+    fn recorded(a: &[(String, f32)], b: &[(String, f32)], s: &Side, t: &Side) -> Report {
+        let mut semantic = Tally {
+            run: 1,
+            ..Tally::default()
+        };
+        if let Some(kind) = semantic_kind(a, b) {
+            count(&mut semantic, settle(kind, s, t));
+        }
+        Report {
             embedding_identity_same: true,
             semantic,
             ..Report::default()
-        };
-        assert_eq!((ties.tied, ties.differing), (1, 0));
-        assert_eq!(report(ties).findings(), 0);
-        assert_eq!(report(real).findings(), 1);
-        assert_eq!(report(short).findings(), 1);
+        }
+    }
+
+    #[test]
+    fn a_tie_is_not_a_finding_but_a_real_mismatch_is() {
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        let tied = top(&[("p", 0.9)], ("y", 0.5));
+        let ok = side(false, false);
+        let report = recorded(&a, &tied, &ok, &ok);
+        assert_eq!((report.semantic.tied, report.semantic.differing), (1, 0));
+        assert_eq!(report.findings(), 0);
+        let real = top(&[("y", 0.9)], ("x", 0.5));
+        assert_eq!(recorded(&a, &real, &ok, &ok).findings(), 1);
+        let (one, other) = (r(&[("x", 0.5)]), r(&[("y", 0.5)]));
+        assert_eq!(recorded(&one, &other, &ok, &ok).findings(), 1);
+    }
+
+    #[test]
+    fn a_tie_the_exact_scan_does_not_back_stays_blocking() {
+        // ANN left out a strictly better match, or the exact check could not
+        // be read (both set `index_missed_better`): never an excused tie.
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        let tied = top(&[("p", 0.9)], ("y", 0.5));
+        for (s, t) in [
+            (side(true, true), side(false, false)),
+            (side(false, false), side(true, true)),
+        ] {
+            let report = recorded(&a, &tied, &s, &t);
+            assert_eq!((report.semantic.tied, report.semantic.differing), (0, 1));
+            assert_eq!(report.findings(), 1);
+        }
+        // An index that missed nothing leaves the tie excused.
+        let report = recorded(&a, &tied, &side(true, false), &side(false, false));
+        assert_eq!(report.findings(), 0);
+        // The same evidence settles `explain` itself.
+        let db = engine();
+        crowd(&db, TOP + 2, |_| 0.3);
+        let store = db.store();
+        let deep = ranked(&store, &query(), TOP + 2, true).unwrap();
+        let (x, y) = (
+            (deep.0[..TOP].to_vec(), false),
+            (deep.0[2..].to_vec(), false),
+        );
+        let d = explain(&store, &store, &query(), Kind::Tied, x, y).unwrap();
+        assert_eq!(d.kind, Kind::Tied);
     }
 
     #[test]
