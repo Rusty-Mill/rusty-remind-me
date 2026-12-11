@@ -368,3 +368,31 @@ fn copy_refuses_a_source_that_is_not_an_engine_store() {
     assert!(!out.status.success());
     assert!(!root.join("o").exists() && !root.join("o.partial").exists());
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_trailing_separator_still_stages_beside_the_destination() {
+    let root = scratch("copy-slash");
+    let (engine, _) = stores(&root);
+    let to = format!("{}/", root.join("out").display());
+    let out = store_with_embedder(
+        &[
+            "copy",
+            "--from",
+            engine.to_str().unwrap(),
+            "--to",
+            &to,
+            "--apply",
+        ],
+        &root,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(root
+        .join("out")
+        .join(remind_me_core::db::sqlite::FILE)
+        .is_file());
+    assert!(!root.join("out.partial").exists());
+}

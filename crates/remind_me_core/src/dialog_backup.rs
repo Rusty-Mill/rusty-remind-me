@@ -116,7 +116,7 @@ pub(crate) fn flush_parent(dest: &Path) -> Result<()> {
 /// Whether this target can rename without replacing: `renameat2` with
 /// `RENAME_NOREPLACE`, through rusty_libc, which only x86_64 and aarch64
 /// Linux have. [`restore`] refuses to run anywhere else.
-pub(crate) const NO_REPLACE_RENAME: bool = cfg!(all(
+pub const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
@@ -129,18 +129,18 @@ pub(crate) const NO_REPLACE_RENAME: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> Result<()> {
     use rusty_libc::arch::Errno;
     use rusty_libc::fd::AT_FDCWD;
     use rusty_libc::fs::{renameat2, RENAME_NOREPLACE};
     let (old, new) = (c_path(from)?, c_path(to)?);
     renameat2(AT_FDCWD, &old, AT_FDCWD, &new, RENAME_NOREPLACE).map_err(|e| match e {
         Errno::EEXIST => StoreError::Invalid(format!(
-            "dialog restore: {} appeared during the restore and was kept",
+            "{} appeared during the operation and was kept",
             to.display()
         )),
         Errno::EINVAL | Errno::ENOSYS => StoreError::Invalid(format!(
-            "dialog restore: {} cannot be renamed without replacing on this filesystem",
+            "{} cannot be renamed without replacing on this filesystem",
             to.display()
         )),
         other => io_error(to)(other.into()),
@@ -151,14 +151,14 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<()> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-pub(crate) fn rename_new(_from: &Path, to: &Path) -> Result<()> {
+pub fn rename_new(_from: &Path, to: &Path) -> Result<()> {
     Err(unsupported(to))
 }
 
 pub(crate) fn unsupported(to: &Path) -> StoreError {
     StoreError::Invalid(format!(
-        "dialog restore: {}: this platform has no rename that refuses to replace, \
-         so restore is refused. Nothing was written",
+        "{}: this platform has no rename that refuses to replace, \
+         so the operation is refused. Nothing was written",
         to.display()
     ))
 }

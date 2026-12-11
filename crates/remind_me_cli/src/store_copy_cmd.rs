@@ -13,6 +13,7 @@ use crate::store_compare::{self, Scratch};
 use remind_me_core::db::engine;
 use remind_me_core::db::sqlite::{self, SqliteTables};
 use remind_me_core::db::Database;
+use remind_me_core::dialog_backup::{rename_new, NO_REPLACE_RENAME};
 use remind_me_core::{store_copy, store_preflight};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -32,7 +33,9 @@ impl Args {
         }
         Ok(Self {
             from: from.into(),
-            to: to.into(),
+            // Components drop a trailing separator, so `out/` stages at the
+            // sibling `out.partial`, not inside `out`.
+            to: Path::new(to).components().collect(),
             apply,
         })
     }
@@ -49,6 +52,9 @@ impl Args {
 pub fn run(args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
     if !engine::holds_store(&args.from) || sqlite::holds_store(&args.from) {
         return Err(format!("{} is not an engine store directory", args.from.display()).into());
+    }
+    if args.apply && !NO_REPLACE_RENAME {
+        return Err("--apply needs a rename that refuses to replace (Linux x86_64 or aarch64); rehearse instead".into());
     }
     let partial = args.partial();
     for path in [&args.to, &partial] {
@@ -80,7 +86,8 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
         return Ok(true);
     }
     if args.apply {
-        std::fs::rename(work, &args.to)?;
+        // Refuses a destination that appeared during the run; the partial stays.
+        rename_new(work, &args.to).map_err(|e| format!("{e}; {} was kept", work.display()))?;
         println!("renamed {} to {}", work.display(), args.to.display());
     } else {
         println!(
