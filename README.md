@@ -12,6 +12,14 @@
 
 ---
 
+## Capabilities
+
+- `long-term-memory`: Persistent memory engine for AI assistants
+- `memory-mcp`: Local stdio and remote HTTP MCP server for memory
+- `hybrid-search`: Keyword search with optional vector search and reranking
+- `knowledge-graph`: Entity graph with alias resolution and relation traversal
+- `memory-wiki`: Compiles memories into Markdown wiki pages
+
 ## Key Features
 
 - **Hybrid Search Engine**: BM25 keyword matching (the engine's own full-text index, FTS5-compatible ranking) combined with Reciprocal Rank Fusion (RRF) rank scoring.
