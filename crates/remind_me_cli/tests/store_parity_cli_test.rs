@@ -292,6 +292,20 @@ fn store_with_embedder(args: &[&str], root: &Path) -> Output {
         .expect("the CLI binary should be runnable")
 }
 
+/// Whether `--apply` can publish here (needs a rename that refuses to replace).
+const CAN_APPLY: bool = remind_me_core::dialog_backup::NO_REPLACE_RENAME;
+
+/// Where `--apply` is refused it must leave neither the destination nor a partial.
+fn assert_apply_refused(e: &str, root: &Path) {
+    let t = root.join("out");
+    let out = store_with_embedder(
+        &["copy", "--from", e, "--to", t.to_str().unwrap(), "--apply"],
+        root,
+    );
+    assert!(!out.status.success());
+    assert!(!t.exists() && !root.join("out.partial").exists());
+}
+
 #[test]
 fn copy_rehearses_by_default_and_renames_only_with_apply() {
     let root = scratch("copy");
@@ -308,6 +322,9 @@ fn copy_rehearses_by_default_and_renames_only_with_apply() {
     );
     assert!(!to.exists() && !root.join("out.partial").exists());
 
+    if !CAN_APPLY {
+        return assert_apply_refused(e, &root);
+    }
     let applied = store_with_embedder(&["copy", "--from", e, "--to", t, "--apply"], &root);
     assert!(applied.status.success(), "{}", text(&applied));
     assert!(to.join(remind_me_core::db::sqlite::FILE).is_file());
@@ -328,6 +345,9 @@ fn a_finding_keeps_the_partial_and_never_renames() {
     let (engine, _) = stores(&root);
     let (e, to) = (engine.to_str().unwrap(), root.join("out"));
     let t = to.to_str().unwrap();
+    if !CAN_APPLY {
+        return assert_apply_refused(e, &root);
+    }
     let out = store(&["copy", "--from", e, "--to", t, "--apply"], &root);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(!to.exists());
@@ -377,6 +397,9 @@ fn copy_refuses_a_source_that_is_not_an_engine_store() {
 fn a_trailing_separator_still_stages_beside_the_destination() {
     let root = scratch("copy-slash");
     let (engine, _) = stores(&root);
+    if !CAN_APPLY {
+        return assert_apply_refused(engine.to_str().unwrap(), &root);
+    }
     let to = format!("{}/", root.join("out").display());
     let out = store_with_embedder(
         &[
