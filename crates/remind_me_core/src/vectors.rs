@@ -415,7 +415,10 @@ fn scan_and_score(
     }
 
     let mut ranked: Vec<(String, f32)> = best_by_memory.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Equal scores (duplicate vectors) order by id: the map's iteration order
+    // is arbitrary, so without this which tied memories fill the last ranks
+    // would differ between stores and between runs. (Nano, cutover card.)
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     // Rows are read best first until `limit` pass `admit`, so a filter
     // never short-fills the list while admissible rows remain.
