@@ -275,3 +275,96 @@ fn a_symlinked_database_file_or_a_non_utf8_path_is_refused() {
         .to_string()
         .contains("not a UTF-8 path"));
 }
+
+/// `store` with the embedder the vectors of [`stores`] (dim 4) were made for.
+fn store_with_embedder(args: &[&str], root: &Path) -> Output {
+    let tmp = root.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rusty-remind-me"))
+        .env("TMPDIR", &tmp)
+        .arg("store")
+        .args(args)
+        .env("REMIND_ME_DB_PATH", root.join("never.db"))
+        .env("REMIND_ME_DAEMON", "0")
+        .env("REMIND_ME_EMBEDDING_BACKEND", "ollama")
+        .env("REMIND_ME_EMBEDDING_DIM", "4")
+        .output()
+        .expect("the CLI binary should be runnable")
+}
+
+#[test]
+fn copy_rehearses_by_default_and_renames_only_with_apply() {
+    let root = scratch("copy");
+    let (engine, _) = stores(&root);
+    let (e, to) = (engine.to_str().unwrap(), root.join("out"));
+    let t = to.to_str().unwrap();
+
+    let dry = store_with_embedder(&["copy", "--from", e, "--to", t], &root);
+    assert!(dry.status.success(), "{}", text(&dry));
+    assert!(
+        text(&dry).contains("dry run: no findings"),
+        "{}",
+        text(&dry)
+    );
+    assert!(!to.exists() && !root.join("out.partial").exists());
+
+    let applied = store_with_embedder(&["copy", "--from", e, "--to", t, "--apply"], &root);
+    assert!(applied.status.success(), "{}", text(&applied));
+    assert!(to.join(remind_me_core::db::sqlite::FILE).is_file());
+    assert!(!root.join("out.partial").exists());
+    let parity = store_with_embedder(&["parity", "--source", e, "--target", t], &root);
+    assert!(parity.status.success(), "{}", text(&parity));
+
+    // A second run refuses the existing target and leaves it alone.
+    let again = store_with_embedder(&["copy", "--from", e, "--to", t, "--apply"], &root);
+    assert!(!again.status.success());
+    assert!(to.join(remind_me_core::db::sqlite::FILE).is_file());
+}
+
+#[test]
+fn a_finding_keeps_the_partial_and_never_renames() {
+    // Vectors and no configured embedder: preflight's identity check fails.
+    let root = scratch("copy-finding");
+    let (engine, _) = stores(&root);
+    let (e, to) = (engine.to_str().unwrap(), root.join("out"));
+    let t = to.to_str().unwrap();
+    let out = store(&["copy", "--from", e, "--to", t, "--apply"], &root);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(!to.exists());
+    assert!(root.join("out.partial").exists());
+    // The partial blocks a retry until removed.
+    assert!(!store(&["copy", "--from", e, "--to", t, "--apply"], &root)
+        .status
+        .success());
+    // A rehearsal leaves nothing behind.
+    let dry = store(
+        &[
+            "copy",
+            "--from",
+            e,
+            "--to",
+            root.join("o2").to_str().unwrap(),
+        ],
+        &root,
+    );
+    assert_eq!(dry.status.code(), Some(1));
+    assert!(!root.join("o2").exists() && !root.join("o2.partial").exists());
+}
+
+#[test]
+fn copy_refuses_a_source_that_is_not_an_engine_store() {
+    let root = scratch("copy-bad");
+    let (_, sqlite) = stores(&root);
+    let out = store(
+        &[
+            "copy",
+            "--from",
+            sqlite.to_str().unwrap(),
+            "--to",
+            root.join("o").to_str().unwrap(),
+        ],
+        &root,
+    );
+    assert!(!out.status.success());
+    assert!(!root.join("o").exists() && !root.join("o.partial").exists());
+}

@@ -15,7 +15,7 @@ note says "unknown"; both are stale).
   and spans (c, #521). SQLite adapters exist for every port group.
 - Cluster d (wiki, snapshots, outbox, sync state) is built in the transfer port; not built: `store parity`;
   `store preflight`; SQLite backup, restore and `store check`; CLI verbs for copy
-  (`copy-store` today is the older SQLite-to-engine path); host runbook.
+  (`store copy` engine-to-SQLite is built, see `docs/backup-restore.md`; `copy-store` is the older SQLite-to-engine path); host runbook.
 - Hive: v0.5.0 engine build, empty, rootless Quadlet pod under user `remindme`; no TLS
   front, no connector container.
 
