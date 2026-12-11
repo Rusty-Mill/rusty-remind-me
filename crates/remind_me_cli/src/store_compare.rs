@@ -44,23 +44,27 @@ impl Args {
 /// private copy in the temp directory, because the engine has no read-only
 /// open (it recovers its journal and upgrades old layouts), so the supplied
 /// directory is never opened and stays as it was.
-struct Opened {
+pub(crate) struct Opened {
     /// Declared first, so it drops, and unmaps the copy, before `_scratch`.
-    db: Database,
+    pub(crate) db: Database,
     _scratch: Option<Scratch>,
 }
 
 /// A directory this process created, removed on drop. Cleanup is armed only
 /// once exclusive creation succeeds, so an occupied path is never removed.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// Create `dir`, which must not exist, readable by this user only (0700
     /// on Unix, checked after). On Windows no ACL is set: the copy sits in the
     /// per-user temp directory (`%TEMP%`, via `std::env::temp_dir`), whose
     /// inherited ACL is assumed to exclude other users, as on a default
     /// install. Point `TMPDIR`/`TEMP` at a private location otherwise.
-    fn create(dir: PathBuf) -> std::io::Result<Self> {
+    pub(crate) fn create(dir: PathBuf) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -93,7 +97,7 @@ impl Drop for Scratch {
 /// so a typo is never read as an empty store. SQLite opens immutable; an
 /// engine directory is copied first (see [`Opened`]), so it must be
 /// quiescent: a backup, or a store no process is writing.
-fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
+pub(crate) fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
     let kinds = (sqlite::holds_store(dir), engine::holds_store(dir));
     match kinds {
         (true, false) => Ok(Opened {
@@ -118,7 +122,7 @@ fn open(dir: &Path) -> Result<Opened, Box<dyn std::error::Error>> {
 }
 
 /// A fresh path under the temp directory, unique per process and call.
-fn scratch_dir() -> PathBuf {
+pub(crate) fn scratch_dir() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!("rrm-store-compare-{}-{n}", std::process::id()))
@@ -170,7 +174,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
     }
 }
 
-fn render(r: &store_parity::Report) -> String {
+pub(crate) fn render(r: &store_parity::Report) -> String {
     let mut out = String::new();
     for t in &r.tables {
         let mark = if t.same && t.source == t.target {

@@ -5,6 +5,7 @@
 //! write only a new directory. Exit status is 1 on any finding.
 
 use crate::store_compare::{self, Kind};
+use crate::store_copy_cmd;
 use remind_me_core::{artifact_backup, dialog_backup, store_tools};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,14 @@ pub const USAGE: &str = "Usage:\n\
   rusty-remind-me store restore BACKUP --into DIR [--receipt FILE]\n\
       Restore a `.sqlite` backup and the `.dialogs` and `.artifacts` packages\n\
       beside it as a new node directory DIR (it must not exist), then check it.\n\
+  rusty-remind-me store copy --from ENGINE_DIR --to DIR [--apply]\n\
+      Copy an engine store (a backup, never a live one) into a new SQLite store.\n\
+      Without --apply a rehearsal: the copy and its preflight and parity checks run\n\
+      in a scratch directory that is removed. With --apply the copy is built in\n\
+      DIR.partial and renamed to DIR only at zero findings. Dialogs and artifacts\n\
+      move as their backup packages.\n\
+  rusty-remind-me store parity|preflight --source DIR --target DIR\n\
+      Read-only comparison of a copy with its source; exit 1 on any finding.\n\
   rusty-remind-me store verify PACKAGE\n\
       Check a `.dialogs`, `.artifacts` or `.sqlite` backup without restoring it.";
 
@@ -37,6 +46,7 @@ pub enum Verb {
         package: PathBuf,
     },
     Compare(store_compare::Args),
+    Copy(store_copy_cmd::Args),
 }
 
 /// Parse the arguments after `store`.
@@ -64,6 +74,8 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
         ["verify", package] => Ok(Verb::Verify {
             package: package.into(),
         }),
+        ["copy", "--from", from, "--to", to] => copy_args(from, to, false),
+        ["copy", "--from", from, "--to", to, "--apply"] => copy_args(from, to, true),
         [kind @ ("parity" | "preflight"), "--source", source, "--target", target] => {
             let kind = if *kind == "parity" {
                 Kind::Parity
@@ -78,11 +90,18 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
     }
 }
 
+fn copy_args(from: &str, to: &str, apply: bool) -> Result<Verb, String> {
+    store_copy_cmd::Args::new(from, to, apply)
+        .map(Verb::Copy)
+        .map_err(|e| format!("Error: {e}\n{USAGE}"))
+}
+
 /// Run `verb`, print its JSON report and return whether it found a problem.
 pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     let (report, failed) = match verb {
         // Parity and preflight print text, not JSON.
         Verb::Compare(args) => return store_compare::run(args),
+        Verb::Copy(args) => return store_copy_cmd::run(args),
         Verb::Check { backup: None } => {
             let report = store_tools::check(db_path)?;
             let failed = report.findings() > 0;
@@ -198,6 +217,14 @@ mod tests {
             })
         );
         assert!(matches!(
+            parse(&args(&["copy", "--from", "e", "--to", "s", "--apply"])),
+            Ok(Verb::Copy(a)) if a.apply
+        ));
+        assert!(matches!(
+            parse(&args(&["copy", "--from", "e", "--to", "s"])),
+            Ok(Verb::Copy(a)) if !a.apply
+        ));
+        assert!(matches!(
             parse(&args(&["preflight", "--source", "a", "--target", "b"])),
             Ok(Verb::Compare(a)) if a.kind == Kind::Preflight
         ));
@@ -207,6 +234,8 @@ mod tests {
             &["restore", "b", "--to", "n"],
             &["check", "x"],
             &["parity"],
+            &["copy", "--from", "e"],
+            &["copy", "--from", "d", "--to", "d"],
             &["parity", "--source", "d", "--target", "d"],
         ] {
             assert!(parse(&args(bad)).unwrap_err().contains("Usage"), "{bad:?}");

@@ -7,6 +7,7 @@ mod daemon;
 mod session;
 mod store_cmd;
 mod store_compare;
+mod store_copy_cmd;
 
 use daemon::Store;
 use remind_me_api::ApiServer;
