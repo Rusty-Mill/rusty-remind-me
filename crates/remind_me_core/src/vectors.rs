@@ -276,8 +276,23 @@ pub fn nearest_admitted(
     category: Option<&str>,
     admit: &dyn Fn(&Memory) -> bool,
 ) -> SqlResult<Vec<(Memory, f32)>> {
+    Ok(nearest_traced(store, query_vector, limit, category, admit, true)?.0)
+}
+
+/// [`nearest_admitted`], also saying whether the ANN index narrowed the scan
+/// (`true`: approximate candidates, exact scores) rather than every chunk
+/// being scored. `use_index: false` forces the exact scan, so a caller can
+/// tell whether the index changed an answer.
+pub fn nearest_traced(
+    store: &Store<'_>,
+    query_vector: &[f32],
+    limit: usize,
+    category: Option<&str>,
+    admit: &dyn Fn(&Memory) -> bool,
+    use_index: bool,
+) -> SqlResult<(Vec<(Memory, f32)>, bool)> {
     if query_vector.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
 
     // The index, when usable, narrows which rows are scanned. It never scores:
@@ -285,17 +300,21 @@ pub fn nearest_admitted(
     // identical either way and nothing downstream needs to know which path
     // ran. `None` means scan everything — a search must not fail, or change
     // its answers, because an optimisation was unavailable.
-    if let Some(narrowed) = crate::ann_index::candidates(store, query_vector, limit) {
+    let narrowed = use_index
+        .then(|| crate::ann_index::candidates(store, query_vector, limit))
+        .flatten();
+    if let Some(narrowed) = narrowed {
         let scored = scan_and_score(store, query_vector, limit, category, Some(&narrowed), admit)?;
         // A category filter can remove most of what the index proposed.
         // Returning fewer results than a full scan would have is a retrieval
         // regression nobody would notice, so fall back rather than accept a
         // short list.
         if scored.len() >= limit {
-            return Ok(scored);
+            return Ok((scored, true));
         }
     }
-    scan_and_score(store, query_vector, limit, category, None, admit)
+    let scored = scan_and_score(store, query_vector, limit, category, None, admit)?;
+    Ok((scored, false))
 }
 
 /// The memories among `ids` whose best chunk is nearest `query_vector`,
@@ -396,7 +415,10 @@ fn scan_and_score(
     }
 
     let mut ranked: Vec<(String, f32)> = best_by_memory.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Equal scores (duplicate vectors) order by id: the map's iteration order
+    // is arbitrary, so without this which tied memories fill the last ranks
+    // would differ between stores and between runs. (Nano, cutover card.)
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     // Rows are read best first until `limit` pass `admit`, so a filter
     // never short-fills the list while admissible rows remain.

@@ -11,9 +11,16 @@
 //!   the source's own memories so each is known to hit (the semantic query
 //!   is a stored vector, so no embedder is needed).
 //!
-//! A query whose top ids differ is a finding; the same ids in another order
-//! is reported only, as the dialog probe does. The report holds counts and
-//! table names, never ids or query text: it is safe to share.
+//! Keyword and hybrid: a query whose top ids differ is a finding; the same
+//! ids in another order is reported only, as the dialog probe does. The
+//! semantic probe is tie-aware ([`semantic_kind`]): equal-score memories have
+//! no defined order, so which of them fill the last ranks is not a property of
+//! the store. It agrees when scores match rank by rank and ids match at every
+//! rank scoring strictly above the cutoff (rank 10); ids tied at the cutoff
+//! are reported ([`Kind::Tied`]), not a finding. Every semantic probe that
+//! differs is explained ([`Difference`]): scores at ranks 10 and 11 and
+//! whether an ANN index narrowed either side's scan. The report holds counts,
+//! scores and table names, never ids or query text: it is safe to share.
 
 use crate::db::entities::Entities;
 use crate::db::memories::Memories;
@@ -27,6 +34,8 @@ use crate::testing::{self, Table};
 use serde::Serialize;
 use std::collections::HashSet;
 
+/// Two similarity scores within this are a tie at the cutoff.
+pub const TIE: f32 = 1e-6;
 /// How far two effective vitalities may differ (plan: 1e-9).
 pub const VITALITY_TOLERANCE: f64 = 1e-9;
 /// Memories each kind of query is drawn from, spread over the id order.
@@ -56,11 +65,54 @@ pub struct Tally {
     pub empty: usize,
     /// Same ids, other order: reported only.
     pub order_differs: usize,
+    /// Semantic only: ids differ solely among memories tied at the cutoff:
+    /// reported only.
+    pub tied: usize,
     /// Different ids: a finding.
     pub differing: usize,
     /// The semantic stage was skipped, failed or never ran on either side,
     /// so the query compared keyword results only: a finding, never a match.
     pub unexercised: usize,
+}
+
+/// How a probe's two answers differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Kind {
+    /// Different ids or scores: a finding.
+    Ids,
+    /// The same ids in another order: reported only.
+    Order,
+    /// Ids differ only among memories tied at the cutoff: reported only.
+    Tied,
+}
+
+/// One side of a differing semantic probe.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Side {
+    /// Score of the [`TOP`]th and the next memory (the cutoff), if any.
+    pub rank10: Option<f32>,
+    pub rank11: Option<f32>,
+    /// An ANN index narrowed the scan (approximate candidates, exact
+    /// scores); `false` is an exact scan of every chunk.
+    pub index_used: bool,
+    /// The index left out a memory the exact scan ranks strictly better
+    /// (beyond [`TIE`]) than its own cutoff, or that exact check could not be
+    /// read: approximation or unverified, never an excused tie.
+    pub index_missed_better: bool,
+}
+
+/// Why one semantic probe's answers differ, without ids or text.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Difference {
+    pub kind: Kind,
+    /// Ids only one side returned (zero for [`Kind::Order`]).
+    pub only_source: usize,
+    pub only_target: usize,
+    pub source: Side,
+    pub target: Side,
+    /// [`Kind::Tied`]: the differing ids are equal-score memories at the
+    /// cutoff, whose membership of the top is arbitrary.
+    pub tied: bool,
 }
 
 /// Stored groups [`compare`] does not read, each a finding. Empty since
@@ -71,7 +123,7 @@ pub struct Tally {
 pub const NOT_COMPARED: [&str; 0] = [];
 
 /// What [`compare`] found.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Report {
     pub tables: Vec<TableParity>,
     pub embedding_identity_same: bool,
@@ -83,6 +135,8 @@ pub struct Report {
     pub keyword: Tally,
     pub semantic: Tally,
     pub hybrid: Tally,
+    /// The semantic probes whose answers differed, explained.
+    pub semantic_differences: Vec<Difference>,
 }
 
 impl Report {
@@ -237,20 +291,25 @@ fn queries(source: &Store<'_>, target: &Store<'_>, report: &mut Report) -> Resul
             continue;
         };
         let vector = crate::vectors::le_bytes_to_f32(&first.embedding);
-        let near = |s: &Store<'_>| -> Result<Top> {
-            Ok(
-                crate::vectors::nearest_admitted(s, &vector, TOP, None, &|_| true)?
-                    .into_iter()
-                    .map(|(m, _)| m.id)
-                    .collect(),
-            )
-        };
-        tally(&mut report.semantic, near(source)?, near(target)?);
+        let (a, b) = (
+            ranked(source, &vector, TOP, true)?,
+            ranked(target, &vector, TOP, true)?,
+        );
+        report.semantic.run += 1;
+        report.semantic.empty += usize::from(a.0.is_empty() && b.0.is_empty());
+        if let Some(kind) = semantic_kind(&a.0, &b.0) {
+            // Counted only after the exact-scan evidence has settled it.
+            let d = explain(source, target, &vector, kind, a, b)?;
+            count(&mut report.semantic, d.kind);
+            report.semantic_differences.push(d);
+        }
         let replay = Replay(vector);
         let query = keyword_of(&memory.content).unwrap_or_else(|| "memory".into());
         let both = |s: &Store<'_>| hybrid(s, &query, &replay);
         match (both(source)?, both(target)?) {
-            (Some(a), Some(b)) => tally(&mut report.hybrid, a, b),
+            (Some(a), Some(b)) => {
+                tally(&mut report.hybrid, a, b);
+            }
             _ => {
                 report.hybrid.run += 1;
                 report.hybrid.unexercised += 1;
@@ -318,15 +377,144 @@ fn hybrid(store: &Store<'_>, query: &str, embedder: &dyn Embedder) -> Result<Opt
     Ok(ran.then(|| outcome.results.into_iter().map(|r| r.memory.id).collect()))
 }
 
-fn tally(into: &mut Tally, source: Top, target: Top) {
+fn tally(into: &mut Tally, source: Top, target: Top) -> Option<Kind> {
     into.run += 1;
     into.empty += usize::from(source.is_empty() && target.is_empty());
     let set = |t: &Top| t.iter().cloned().collect::<HashSet<_>>();
     if set(&source) != set(&target) {
         into.differing += 1;
+        Some(Kind::Ids)
     } else if source != target {
         into.order_differs += 1;
+        Some(Kind::Order)
+    } else {
+        None
     }
+}
+
+/// A side's ranked answer, and whether the ANN index narrowed it.
+type Ranked = (Vec<(String, f32)>, bool);
+
+fn ids(ranked: &[(String, f32)]) -> Top {
+    ranked.iter().map(|(id, _)| id.clone()).collect()
+}
+
+fn ranked(store: &Store<'_>, vector: &[f32], limit: usize, index: bool) -> Result<Ranked> {
+    let (found, used) =
+        crate::vectors::nearest_traced(store, vector, limit, None, &|_| true, index)?;
+    Ok((found.into_iter().map(|(m, s)| (m.id, s)).collect(), used))
+}
+
+/// Explain a differing semantic probe from what both sides returned.
+fn explain(
+    source: &Store<'_>,
+    target: &Store<'_>,
+    vector: &[f32],
+    kind: Kind,
+    a: Ranked,
+    b: Ranked,
+) -> Result<Difference> {
+    let side = |store: &Store<'_>, answer: &Ranked| -> Result<Side> {
+        let deep = ranked(store, vector, TOP + 1, true)?.0;
+        let cutoff = answer.0.last().map(|(_, s)| *s);
+        let top = ids(&answer.0);
+        let missed = answer.1
+            && cutoff.is_some_and(|c| {
+                ranked(store, vector, TOP, false)
+                    .map(|(exact, _)| {
+                        exact
+                            .iter()
+                            .any(|(id, s)| !top.contains(id) && *s > c + TIE)
+                    })
+                    .unwrap_or(true)
+            });
+        Ok(Side {
+            rank10: deep.get(TOP - 1).map(|d| d.1),
+            rank11: deep.get(TOP).map(|d| d.1),
+            index_used: answer.1,
+            index_missed_better: missed,
+        })
+    };
+    let only = |x: &Ranked, y: &Ranked| {
+        x.0.iter()
+            .filter(|(id, _)| !y.0.iter().any(|(o, _)| o == id))
+            .count()
+    };
+    let (from, to) = (side(source, &a)?, side(target, &b)?);
+    let kind = settle(kind, &from, &to);
+    Ok(Difference {
+        kind,
+        only_source: only(&a, &b),
+        only_target: only(&b, &a),
+        source: from,
+        target: to,
+        tied: kind == Kind::Tied,
+    })
+}
+
+/// A tie is excused only when the exact-scan evidence backs it: if either
+/// side's index left out a strictly better match, or that evidence could not
+/// be read, it stays a blocking mismatch, not a tie.
+fn settle(kind: Kind, source: &Side, target: &Side) -> Kind {
+    match kind {
+        Kind::Tied if source.index_missed_better || target.index_missed_better => Kind::Ids,
+        other => other,
+    }
+}
+
+fn count(into: &mut Tally, kind: Kind) {
+    match kind {
+        Kind::Ids => into.differing += 1,
+        Kind::Order => into.order_differs += 1,
+        Kind::Tied => into.tied += 1,
+    }
+}
+
+/// How two semantic answers differ, if they do; [`Kind::Tied`] is not a
+/// finding. Agreement needs the same number of results, finite scores equal
+/// rank by rank within [`TIE`], and the same ids at every rank scoring
+/// strictly above the cutoff (the last score): equal-score memories have no
+/// defined order. Ties are forgiven only in a full [`TOP`] list; a shorter
+/// one must match in membership.
+pub fn semantic_kind(a: &[(String, f32)], b: &[(String, f32)]) -> Option<Kind> {
+    let ids = |x: &[(String, f32)]| x.iter().map(|(id, _)| id.clone()).collect::<HashSet<_>>();
+    // A non-finite score is no evidence of a tie (NaN compares as "not far").
+    let finite = |x: &[(String, f32)]| x.iter().all(|(_, s)| s.is_finite());
+    let near = |x: f32, y: f32| (x - y).abs() <= TIE;
+    if a.len() != b.len()
+        || !finite(a)
+        || !finite(b)
+        || !a.iter().zip(b).all(|(x, y)| near(x.1, y.1))
+    {
+        return Some(Kind::Ids);
+    }
+    // Only a full top-[`TOP`] list has a cutoff that can hide members; a
+    // short list holds every hit, so its membership must match exactly.
+    if a.len() < TOP && ids(a) != ids(b) {
+        return Some(Kind::Ids);
+    }
+    let above = |x: &[(String, f32)]| {
+        let cutoff = x.last().map_or(0.0, |c| c.1);
+        x.iter()
+            .filter(|(_, s)| *s > cutoff + TIE)
+            .map(|(id, _)| id.clone())
+            .collect::<HashSet<_>>()
+    };
+    // Above the cutoff each id must also score the same on both sides.
+    let moved = a.iter().any(|(id, s)| {
+        let cutoff = a.last().map_or(0.0, |c| c.1);
+        *s > cutoff + TIE
+            && b.iter()
+                .find(|(o, _)| o == id)
+                .is_none_or(|(_, t)| (s - t).abs() > TIE)
+    });
+    if above(a) != above(b) || moved {
+        return Some(Kind::Ids);
+    }
+    if ids(a) != ids(b) {
+        return Some(Kind::Tied);
+    }
+    (a != b).then_some(Kind::Order)
 }
 
 /// An embedder that answers every text with one stored vector, so a hybrid
@@ -574,6 +762,264 @@ mod tests {
             0,
             "an empty source has nothing to run"
         );
+    }
+
+    fn r(ids: &[(&str, f32)]) -> Vec<(String, f32)> {
+        ids.iter().map(|(i, s)| ((*i).into(), *s)).collect()
+    }
+
+    /// `n` memories whose vectors are `vector(seed(i))`.
+    fn crowd(db: &Database, n: usize, seed: impl Fn(usize) -> f32) {
+        let store = db.store();
+        for i in 0..n {
+            let input = MemoryAddInput {
+                content: format!("crowd member {i}"),
+                ..Default::default()
+            };
+            let id = queries::add_memory(&store, input).unwrap().id;
+            Vectors::new(&store).put(&id, 0, &vector(seed(i))).unwrap();
+        }
+    }
+
+    fn query() -> Vec<f32> {
+        crate::vectors::le_bytes_to_f32(&vector(0.0))
+    }
+
+    #[test]
+    fn duplicates_tying_at_the_cutoff_explain_a_differing_answer() {
+        let db = engine();
+        crowd(&db, TOP + 2, |_| 0.3);
+        let store = db.store();
+        let deep = ranked(&store, &query(), TOP + 2, true).unwrap();
+        // The two sides cut a run of equal scores at different members.
+        let (a, b) = (
+            (deep.0[..TOP].to_vec(), false),
+            (deep.0[2..].to_vec(), false),
+        );
+        assert_eq!(semantic_kind(&a.0, &b.0), Some(Kind::Tied));
+        let d = explain(&store, &store, &query(), Kind::Tied, a, b).unwrap();
+        assert_eq!((d.only_source, d.only_target), (2, 2));
+        assert!(d.tied);
+        assert_eq!(d.source.rank10, d.source.rank11);
+        assert!(d.source.rank11.is_some());
+        assert!(!d.source.index_used && !d.source.index_missed_better);
+    }
+
+    #[test]
+    fn distinct_scores_are_not_a_tie() {
+        let db = engine();
+        crowd(&db, TOP + 2, |i| i as f32 / 20.0);
+        let store = db.store();
+        let deep = ranked(&store, &query(), TOP + 2, true).unwrap();
+        let (a, b) = (
+            (deep.0[..TOP].to_vec(), false),
+            (deep.0[2..].to_vec(), false),
+        );
+        assert_eq!(semantic_kind(&a.0, &b.0), Some(Kind::Ids));
+        let d = explain(&store, &store, &query(), Kind::Ids, a, b).unwrap();
+        assert!(!d.tied, "{d:?}");
+        assert!(d.source.rank10 > d.source.rank11);
+    }
+
+    #[test]
+    fn a_short_answer_has_no_rank_10_or_11_score() {
+        let db = engine();
+        crowd(&db, 3, |_| 0.3);
+        let store = db.store();
+        let deep = ranked(&store, &query(), TOP + 1, true).unwrap();
+        let d = explain(
+            &store,
+            &store,
+            &query(),
+            Kind::Tied,
+            (deep.0[..2].to_vec(), false),
+            (deep.0[1..].to_vec(), false),
+        )
+        .unwrap();
+        assert_eq!((d.source.rank10, d.source.rank11), (None, None));
+    }
+
+    /// A full top-[`TOP`] answer: `head`, filler ids scoring 0.6 (the same
+    /// on both sides), then `tail` as the cutoff.
+    fn top(head: &[(&str, f32)], tail: (&str, f32)) -> Vec<(String, f32)> {
+        let mut v = r(head);
+        v.extend((0..TOP - 1 - head.len()).map(|i| (format!("f{i}"), 0.6)));
+        v.push((tail.0.into(), tail.1));
+        v
+    }
+
+    #[test]
+    fn semantic_kind_forgives_only_ids_tied_at_the_cutoff() {
+        let a = top(&[("p", 0.9), ("q", 0.8)], ("x", 0.5));
+        // Same scores, a different id at the cutoff: a tie, not a finding.
+        let tied = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.5));
+        assert_eq!(semantic_kind(&a, &tied), Some(Kind::Tied));
+        // ...within TIE of the cutoff too.
+        let near = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.5 + TIE / 2.0));
+        assert_eq!(semantic_kind(&a, &near), Some(Kind::Tied));
+        // A different id strictly above the cutoff is real.
+        let above = top(&[("p", 0.9), ("y", 0.8)], ("x", 0.5));
+        assert_eq!(semantic_kind(&a, &above), Some(Kind::Ids));
+        // A score that differs at any rank is real, even with equal ids.
+        let score = top(&[("p", 0.9), ("q", 0.7)], ("x", 0.5));
+        assert_eq!(semantic_kind(&a, &score), Some(Kind::Ids));
+        let cut = top(&[("p", 0.9), ("q", 0.8)], ("y", 0.4));
+        assert_eq!(semantic_kind(&a, &cut), Some(Kind::Ids));
+        // A shorter answer is real.
+        assert_eq!(semantic_kind(&a, &a[..TOP - 1]), Some(Kind::Ids));
+        // An id scoring differently on the two sides is real.
+        let swapped = top(&[("q", 0.9), ("p", 0.8)], ("x", 0.5));
+        assert_eq!(semantic_kind(&a, &swapped), Some(Kind::Ids));
+        // Equal-score ids in another order are reported only.
+        let one = top(&[("p", 0.7), ("q", 0.7)], ("x", 0.1));
+        let two = top(&[("q", 0.7), ("p", 0.7)], ("x", 0.1));
+        assert_eq!(semantic_kind(&one, &two), Some(Kind::Order));
+        assert_eq!(semantic_kind(&a, &a), None);
+    }
+
+    #[test]
+    fn a_short_list_has_no_cutoff_so_equal_scores_do_not_excuse_other_members() {
+        // Fewer than TOP hits hold every match: different members are real
+        // even when the scores are equal.
+        let one = r(&[("x", 0.5)]);
+        let other = r(&[("y", 0.5)]);
+        assert_eq!(semantic_kind(&one, &other), Some(Kind::Ids));
+        let a = r(&[("p", 0.9), ("x", 0.5)]);
+        assert_eq!(
+            semantic_kind(&a, &r(&[("p", 0.9), ("y", 0.5)])),
+            Some(Kind::Ids)
+        );
+        assert_eq!(semantic_kind(&a, &a), None);
+        assert_eq!(semantic_kind(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_non_finite_score_is_never_a_tie() {
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        for bad in [f32::NAN, f32::INFINITY] {
+            let b = top(&[("p", 0.9)], ("y", bad));
+            assert_eq!(semantic_kind(&a, &b), Some(Kind::Ids));
+            assert_eq!(semantic_kind(&b, &b), Some(Kind::Ids));
+        }
+    }
+
+    fn side(index_used: bool, missed: bool) -> Side {
+        Side {
+            rank10: Some(0.5),
+            rank11: Some(0.5),
+            index_used,
+            index_missed_better: missed,
+        }
+    }
+
+    /// A probe as `queries` records it: classify, settle on the evidence,
+    /// then count.
+    fn recorded(a: &[(String, f32)], b: &[(String, f32)], s: &Side, t: &Side) -> Report {
+        let mut semantic = Tally {
+            run: 1,
+            ..Tally::default()
+        };
+        if let Some(kind) = semantic_kind(a, b) {
+            count(&mut semantic, settle(kind, s, t));
+        }
+        Report {
+            embedding_identity_same: true,
+            semantic,
+            ..Report::default()
+        }
+    }
+
+    #[test]
+    fn a_tie_is_not_a_finding_but_a_real_mismatch_is() {
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        let tied = top(&[("p", 0.9)], ("y", 0.5));
+        let ok = side(false, false);
+        let report = recorded(&a, &tied, &ok, &ok);
+        assert_eq!((report.semantic.tied, report.semantic.differing), (1, 0));
+        assert_eq!(report.findings(), 0);
+        let real = top(&[("y", 0.9)], ("x", 0.5));
+        assert_eq!(recorded(&a, &real, &ok, &ok).findings(), 1);
+        let (one, other) = (r(&[("x", 0.5)]), r(&[("y", 0.5)]));
+        assert_eq!(recorded(&one, &other, &ok, &ok).findings(), 1);
+    }
+
+    #[test]
+    fn a_tie_the_exact_scan_does_not_back_stays_blocking() {
+        // ANN left out a strictly better match, or the exact check could not
+        // be read (both set `index_missed_better`): never an excused tie.
+        let a = top(&[("p", 0.9)], ("x", 0.5));
+        let tied = top(&[("p", 0.9)], ("y", 0.5));
+        for (s, t) in [
+            (side(true, true), side(false, false)),
+            (side(false, false), side(true, true)),
+        ] {
+            let report = recorded(&a, &tied, &s, &t);
+            assert_eq!((report.semantic.tied, report.semantic.differing), (0, 1));
+            assert_eq!(report.findings(), 1);
+        }
+        // An index that missed nothing leaves the tie excused.
+        let report = recorded(&a, &tied, &side(true, false), &side(false, false));
+        assert_eq!(report.findings(), 0);
+        // The same evidence settles `explain` itself.
+        let db = engine();
+        crowd(&db, TOP + 2, |_| 0.3);
+        let store = db.store();
+        let deep = ranked(&store, &query(), TOP + 2, true).unwrap();
+        let (x, y) = (
+            (deep.0[..TOP].to_vec(), false),
+            (deep.0[2..].to_vec(), false),
+        );
+        let d = explain(&store, &store, &query(), Kind::Tied, x, y).unwrap();
+        assert_eq!(d.kind, Kind::Tied);
+    }
+
+    #[test]
+    fn duplicate_vectors_rank_the_same_on_both_stores() {
+        // More duplicates than TOP: only the (score, id) order picks the
+        // members of the top, so two stores holding them agree.
+        let (source, target) = (engine(), sqlite());
+        crowd(&source, TOP + 5, |_| 0.3);
+        store_copy::copy(&source.store(), &target.store()).unwrap();
+        let top = |db: &Database| ids(&ranked(&db.store(), &query(), TOP, true).unwrap().0);
+        assert_eq!(top(&source), top(&target));
+        let sorted = {
+            let mut t = top(&source);
+            t.sort();
+            t
+        };
+        assert_eq!(top(&source), sorted, "equal scores order by id");
+    }
+
+    #[test]
+    fn an_explained_difference_is_still_a_finding() {
+        let report = Report {
+            embedding_identity_same: true,
+            semantic: Tally {
+                run: 1,
+                differing: 1,
+                ..Tally::default()
+            },
+            ..Report::default()
+        };
+        assert_eq!(report.findings(), 1);
+    }
+
+    #[test]
+    fn a_faithful_copy_explains_nothing_and_names_no_id() {
+        let (source, target, ids) = copied();
+        let report = compare(&source.store(), &target.store()).unwrap();
+        assert!(report.semantic_differences.is_empty());
+        let d = explain(
+            &source.store(),
+            &target.store(),
+            &query(),
+            Kind::Order,
+            (vec![], false),
+            (vec![], false),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(ids.iter().all(|id| !json.contains(id.as_str())));
     }
 
     #[test]

@@ -202,10 +202,11 @@ pub(crate) fn render(r: &store_parity::Report) -> String {
         ("hybrid", &r.hybrid),
     ] {
         out += &format!(
-            "{name}: {} run, {} empty, {} reordered, {} differing, {} unexercised\n",
-            t.run, t.empty, t.order_differs, t.differing, t.unexercised
+            "{name}: {} run, {} empty, {} reordered, {} tied at cutoff, {} differing, {} unexercised\n",
+            t.run, t.empty, t.order_differs, t.tied, t.differing, t.unexercised
         );
     }
+    out += &render_differences(&r.semantic_differences);
     if !store_parity::NOT_COMPARED.is_empty() {
         out += &format!("NOT COMPARED: {}\n", store_parity::NOT_COMPARED.join(", "));
     }
@@ -213,9 +214,98 @@ pub(crate) fn render(r: &store_parity::Report) -> String {
     out
 }
 
+/// One line per differing semantic probe: scores at the cutoff and whether
+/// an index or a tie explains it. Never ids or text.
+fn render_differences(differences: &[store_parity::Difference]) -> String {
+    use store_parity::{Kind, Side};
+    let score = |s: Option<f32>| s.map_or("none".into(), |s| format!("{s:.6}"));
+    let side = |name: &str, s: &Side| {
+        format!(
+            "{name} rank10 {} rank11 {} ({}{})",
+            score(s.rank10),
+            score(s.rank11),
+            if s.index_used {
+                "ANN index"
+            } else {
+                "exact scan"
+            },
+            if s.index_missed_better {
+                ", missed a better match"
+            } else {
+                ""
+            },
+        )
+    };
+    let mut out = String::new();
+    for (i, d) in differences.iter().enumerate() {
+        let what = match d.kind {
+            Kind::Ids => format!(
+                "ids differ ({} source only, {} target only)",
+                d.only_source, d.only_target
+            ),
+            Kind::Order => "same ids, other order".into(),
+            Kind::Tied => format!(
+                "ids differ only among memories tied at the cutoff ({} source only, {} target only)",
+                d.only_source, d.only_target
+            ),
+        };
+        out += &format!(
+            "semantic probe {}: {what}; {}; {}; {}\n",
+            i + 1,
+            side("source", &d.source),
+            side("target", &d.target),
+            if d.tied {
+                "TIED at the cutoff"
+            } else {
+                "not tied at the cutoff"
+            },
+        );
+    }
+    if !differences.is_empty() {
+        let tied = differences.iter().filter(|d| d.tied).count();
+        out += &format!(
+            "semantic differences: {} explained by ties of {}\n",
+            tied,
+            differences.len()
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_differing_probe_is_explained_without_ids() {
+        let side = |index_used| store_parity::Side {
+            rank10: Some(0.5),
+            rank11: Some(0.5),
+            index_used,
+            index_missed_better: false,
+        };
+        let report = store_parity::Report {
+            embedding_identity_same: true,
+            semantic_differences: vec![store_parity::Difference {
+                kind: store_parity::Kind::Tied,
+                only_source: 2,
+                only_target: 2,
+                source: side(true),
+                target: side(false),
+                tied: true,
+            }],
+            ..Default::default()
+        };
+        let text = render(&report);
+        assert!(text.contains(
+            "semantic probe 1: ids differ only among memories tied at the cutoff (2 source only, 2 target only)"
+        ));
+        assert!(text.contains("source rank10 0.500000 rank11 0.500000 (ANN index)"));
+        assert!(text.contains("target rank10 0.500000 rank11 0.500000 (exact scan)"));
+        assert!(text.contains("TIED at the cutoff"));
+        assert!(text.contains("1 explained by ties of 1"));
+        assert!(!render(&Default::default()).contains("semantic probe"));
+    }
 
     #[test]
     fn an_occupied_scratch_path_is_refused_and_left_intact() {
