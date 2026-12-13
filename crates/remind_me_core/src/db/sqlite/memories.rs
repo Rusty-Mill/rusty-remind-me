@@ -362,6 +362,51 @@ impl SqliteTables {
         rows.collect::<rusqlite::Result<_>>().map_err(sqlite_error)
     }
 
+    /// Ids and BM25 scores of the live rows matching any of `phrases`, best
+    /// first, ties by id. Only the key and score are sorted: a row is read
+    /// when [`Self::row`] asks, so a caller that stops early never loads the
+    /// rest (a hit set can hold every dialog).
+    fn ranked_keys(&self, phrases: &[String]) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id, bm25(memories_fts) FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid \
+                 WHERE memories_fts MATCH ?1 AND m.deleted_at IS NULL AND m.superseded_by IS NULL \
+                 ORDER BY bm25(memories_fts), m.id",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([fts_query(phrases)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sqlite_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sqlite_error)
+    }
+
+    /// The ids of one page of rows matching `clause`, newest first.
+    fn ids_page(
+        &self,
+        clause: &str,
+        bind: &[Sql],
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT id FROM memories WHERE {clause} ORDER BY created_at DESC, id DESC LIMIT {limit} OFFSET {offset}"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql).map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map(params_from_iter(bind), |r| r.get(0))
+            .map_err(sqlite_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sqlite_error)
+    }
+
+    /// The memories `ids` name, in that order; a missing one is skipped.
+    fn hydrate_ids(&self, ids: &[String]) -> Result<Vec<Memory>> {
+        ids.iter()
+            .filter_map(|id| self.row(id).transpose())
+            .map(|row| row.map(|r| r.to_memory()))
+            .collect()
+    }
+
     /// Ids of rows matching `clause`, sorted.
     fn ids(&self, clause: &str, bind: &[Sql]) -> Result<Vec<String>> {
         let sql = format!("SELECT id FROM memories WHERE {clause} ORDER BY id");
@@ -826,14 +871,86 @@ impl MemoryStore for SqliteTables {
                 clause.push_str(&format!(" AND {column} = ?{}", bind.len()));
             }
         }
-        let clause = with_tags(&clause, &filter.tags, &mut bind);
-        let rows: Vec<MemoryRow> = self
-            .rows(&clause, "created_at DESC, id DESC", &bind)?
-            .into_iter()
-            .filter(|row| row.in_scope(&filter.scope))
-            .filter(|row| filter.include_quarantined || !row.quarantined())
-            .collect();
-        Ok(page(rows, limit, offset))
+        let mut clause = with_tags(&clause, &filter.tags, &mut bind);
+        // Every filter but a project status is a column test, so the page is
+        // one counted, limited query. Unparseable metadata is not held.
+        if filter.scope.project_status.is_none() {
+            let scope = &filter.scope;
+            if let Some(v) = &scope.project {
+                bind.push(text(v));
+                clause.push_str(&format!(" AND lower(project) = lower(?{})", bind.len()));
+            }
+            for (column, value) in [
+                ("git_branch", &scope.branch),
+                ("session_id", &scope.session_id),
+                ("written_by", &scope.written_by),
+            ] {
+                if let Some(v) = value {
+                    bind.push(text(v));
+                    clause.push_str(&format!(" AND {column} = ?{}", bind.len()));
+                }
+            }
+            if !filter.include_quarantined {
+                clause.push_str(
+                    " AND (instr(metadata, 'quarantined') = 0 OR CASE WHEN json_valid(metadata) \
+                     THEN json_extract(metadata, '$.quarantined') END IS NOT 1)",
+                );
+            }
+            let total: i64 = self
+                .conn
+                .query_row(
+                    &format!("SELECT count(*) FROM memories WHERE {clause}"),
+                    params_from_iter(&bind),
+                    |r| r.get(0),
+                )
+                .map_err(sqlite_error)?;
+            let ids = self.ids_page(&clause, &bind, limit, offset)?;
+            return Ok((total as usize, self.hydrate_ids(&ids)?));
+        }
+        // Scan the filter columns only, newest first; read the page's rows
+        // (and their text) once it is chosen.
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT id, project, git_branch, session_id, written_by, metadata FROM memories \
+                 WHERE {clause} ORDER BY created_at DESC, id DESC"
+            ))
+            .map_err(sqlite_error)?;
+        let keys = stmt
+            .query_map(params_from_iter(&bind), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(sqlite_error)?;
+        let (mut total, mut ids) = (0, Vec::new());
+        for key in keys {
+            let (id, project, branch, session, writer, metadata) = key.map_err(sqlite_error)?;
+            let held = !filter.include_quarantined
+                && metadata.contains("quarantined")
+                && serde_json::from_str::<Value>(&metadata)
+                    .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
+            if held
+                || !filter.scope.matches(
+                    project.as_deref(),
+                    branch.as_deref(),
+                    session.as_deref(),
+                    &writer,
+                )
+            {
+                continue;
+            }
+            if total >= offset && ids.len() < limit {
+                ids.push(id);
+            }
+            total += 1;
+        }
+        Ok((total, self.hydrate_ids(&ids)?))
     }
 
     fn apply_edit(&mut self, id: &str, edit: &MemoryEdit) -> Result<()> {
@@ -922,15 +1039,23 @@ impl MemoryStore for SqliteTables {
             return Ok(Vec::new());
         }
         let now = chrono::Utc::now();
-        Ok(self
-            .ranked(phrases)?
-            .into_iter()
-            .filter(|(row, _)| row.admits(filter))
-            .map(|(row, score)| (row.to_memory(), score))
-            .filter(|(memory, _)| filter.narrowing.admits(memory) && !skip(memory))
-            .filter(|(memory, _)| filter.vital_enough(memory, now))
-            .take(limit)
-            .collect())
+        let mut hits = Vec::new();
+        for (id, score) in self.ranked_keys(phrases)? {
+            if hits.len() >= limit {
+                break;
+            }
+            let Some(row) = self.row(&id)?.filter(|row| row.admits(filter)) else {
+                continue;
+            };
+            let memory = row.to_memory();
+            if filter.narrowing.admits(&memory)
+                && !skip(&memory)
+                && filter.vital_enough(&memory, now)
+            {
+                hits.push((memory, score));
+            }
+        }
+        Ok(hits)
     }
 
     fn window_hits(&self, filter: &KeywordFilter) -> Result<Vec<Memory>> {
@@ -1109,18 +1234,6 @@ impl MemoryStore for SqliteTables {
 /// `rows` as memories.
 fn memories(rows: Vec<MemoryRow>) -> Vec<Memory> {
     rows.iter().map(MemoryRow::to_memory).collect()
-}
-
-/// The total, and the page of `rows` at `offset`.
-fn page(rows: Vec<MemoryRow>, limit: usize, offset: usize) -> (usize, Vec<Memory>) {
-    let total = rows.len();
-    let page = rows
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(MemoryRow::to_memory)
-        .collect();
-    (total, page)
 }
 
 #[cfg(test)]
