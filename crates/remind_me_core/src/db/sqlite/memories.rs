@@ -873,7 +873,8 @@ impl MemoryStore for SqliteTables {
         }
         let mut clause = with_tags(&clause, &filter.tags, &mut bind);
         // Every filter but a project status is a column test, so the page is
-        // one counted, limited query. Unparseable metadata is not held.
+        // one counted, limited query. Unparseable metadata is not held; only a
+        // JSON `true` holds a row, and an escaped key (`\u0071…`) is parsed.
         if filter.scope.project_status.is_none() {
             let scope = &filter.scope;
             if let Some(v) = &scope.project {
@@ -892,8 +893,9 @@ impl MemoryStore for SqliteTables {
             }
             if !filter.include_quarantined {
                 clause.push_str(
-                    " AND (instr(metadata, 'quarantined') = 0 OR CASE WHEN json_valid(metadata) \
-                     THEN json_extract(metadata, '$.quarantined') END IS NOT 1)",
+                    " AND ((instr(metadata, 'quarantined') = 0 AND instr(metadata, '\\u') = 0) \
+                     OR CASE WHEN json_valid(metadata) \
+                     THEN json_type(metadata, '$.quarantined') END IS NOT 'true')",
                 );
             }
             let total: i64 = self
@@ -932,7 +934,7 @@ impl MemoryStore for SqliteTables {
         for key in keys {
             let (id, project, branch, session, writer, metadata) = key.map_err(sqlite_error)?;
             let held = !filter.include_quarantined
-                && metadata.contains("quarantined")
+                && (metadata.contains("quarantined") || metadata.contains("\\u"))
                 && serde_json::from_str::<Value>(&metadata)
                     .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
             if held
@@ -1264,6 +1266,47 @@ mod tests {
         let mut bind = Vec::new();
         let clause = with_tags("1", &[tag.to_string()], &mut bind);
         tables.ids(&clause, &bind).unwrap()
+    }
+
+    #[test]
+    fn list_page_holds_only_a_json_true_quarantine_however_the_key_is_spelled() {
+        let mut tables = SqliteTables::open_in_memory().unwrap();
+        let cases = [
+            ("true", r#"{"quarantined":true}"#, false),
+            ("escaped", r#"{"\u0071uarantined":true}"#, false),
+            ("one", r#"{"quarantined":1}"#, true),
+            ("false", r#"{"quarantined":false}"#, true),
+            ("plain", "{}", true),
+            ("junk", "not json quarantined", true),
+        ];
+        for (id, metadata, _) in cases {
+            MemoryStore::insert(&mut tables, &NewMemory::new(id, "x", T1)).unwrap();
+            tables
+                .update_memory(id, Origin::Local, |row| {
+                    row.metadata = metadata.to_string();
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let listed = |filter: &ListFilter| {
+            let (total, page) = MemoryStore::list_page(&tables, filter, 10, 0).unwrap();
+            let mut ids: Vec<String> = page.into_iter().map(|m| m.id).collect();
+            ids.sort();
+            assert_eq!(total, ids.len());
+            ids
+        };
+        let mut want: Vec<String> = cases
+            .iter()
+            .filter(|c| c.2)
+            .map(|c| c.0.to_string())
+            .collect();
+        want.sort();
+        assert_eq!(listed(&ListFilter::default()), want);
+        let all = ListFilter {
+            include_quarantined: true,
+            ..Default::default()
+        };
+        assert_eq!(listed(&all).len(), 6);
     }
 
     #[test]
