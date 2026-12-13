@@ -433,10 +433,15 @@ fn clip_content(rows: &mut Value, max: usize) {
 }
 
 /// Characters of `content` a `?compact=1` row keeps.
-const COMPACT_CHARS: usize = 200;
+const COMPACT_CHARS: usize = 240;
+
+/// The `metadata` keys a `?compact=1` row keeps: the title, and what tells a
+/// capture's summary, an artifact's page or a fact drawn from a capture apart
+/// (the Timeline groups rows by them).
+const COMPACT_METADATA: [&str; 4] = ["title", "type", "source_artifact", "source_capture_id"];
 
 /// The fields a `?compact=1` row keeps: what a list or feed shows, with a
-/// [`COMPACT_CHARS`] snippet of `content` and `metadata.title` only. The
+/// [`COMPACT_CHARS`] snippet of `content` and [`COMPACT_METADATA`] only. The
 /// rest (full text, provenance, vitality columns) is on
 /// `GET /api/memories/{id}`. `content_truncated` and `content_chars` are
 /// set when the snippet is shorter than the text.
@@ -454,9 +459,17 @@ fn compact_row(memory: &core::models::Memory) -> serde_json::Value {
         "updated_at": memory.updated_at,
         "remind_at": memory.remind_at,
         "sensitive": memory.sensitive,
+        "client": memory.client,
+        "written_by": memory.written_by,
+        "capture_id": memory.capture_id,
+        "source_capture_id": memory.source_capture_id,
     });
-    if let Some(title) = memory.metadata.get("title").filter(|t| t.is_string()) {
-        row["metadata"] = json!({ "title": title });
+    let kept: serde_json::Map<String, Value> = COMPACT_METADATA
+        .iter()
+        .filter_map(|k| Some((k.to_string(), memory.metadata.get(*k)?.clone())))
+        .collect();
+    if !kept.is_empty() {
+        row["metadata"] = Value::Object(kept);
     }
     if chars > COMPACT_CHARS {
         row["content_truncated"] = true.into();

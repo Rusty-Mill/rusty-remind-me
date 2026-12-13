@@ -39,7 +39,8 @@ const timelineToday = () => TL.dayKey(new Date());
 /** The query for a period's window under the project chip. */
 function timelineQuery(period, extra) {
   const { since, until } = TL.periodWindow(period);
-  const qs = new URLSearchParams({ since, until, ...extra });
+  // compact: the journal reads a row's headline and ids, not its whole text (#1730).
+  const qs = new URLSearchParams({ since, until, compact: "1", ...extra });
   if (S.project) qs.set("project", S.project);
   return qs.toString();
 }

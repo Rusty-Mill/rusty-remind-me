@@ -87,7 +87,7 @@ fn compact_rows_are_slim_keep_the_title_and_a_page_stays_small() {
     for i in 0..100 {
         let body = json!({
             "content": long,
-            "metadata": { "title": format!("t{i}"), "other": "x".repeat(500) },
+            "metadata": { "title": format!("t{i}"), "type": "summary", "other": "x".repeat(500) },
             "category": if i % 10 == 0 { "dialog" } else { "general" },
         })
         .to_string();
@@ -103,7 +103,11 @@ fn compact_rows_are_slim_keep_the_title_and_a_page_stays_small() {
     assert_eq!(row["content_truncated"], true);
     assert_eq!(row["content_chars"], long.chars().count());
     assert!(row["metadata"]["title"].as_str().unwrap().starts_with('t'));
+    // What the Timeline groups by stays; the rest of the metadata does not.
+    assert_eq!(row["metadata"]["type"], "summary");
     assert!(row["metadata"].get("other").is_none());
+    assert!(row["written_by"].is_string() && row["client"].is_string());
+    assert!(row.get("capture_id").is_some());
     assert!(row.get("vitality").is_none());
     let id = row["id"].as_str().unwrap();
     let whole = authed_get(&server, &format!("/api/memories/{id}")).json();
