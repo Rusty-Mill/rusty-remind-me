@@ -240,6 +240,9 @@ fn with_tags(clause: &str, tags: &[String], bind: &mut Vec<Sql>) -> String {
     sql
 }
 
+/// The most held rows a list page excludes by id in SQL; more are scanned.
+const MAX_HELD_BOUND: usize = 500;
+
 /// An FTS5 query matching any of `phrases`, each as a quoted phrase.
 fn fts_query(phrases: &[String]) -> String {
     phrases
@@ -379,6 +382,32 @@ impl SqliteTables {
             .query_map([fts_query(phrases)], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(sqlite_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(sqlite_error)
+    }
+
+    /// Ids of the live rows whose metadata holds them in quarantine. Only
+    /// rows whose text names the key, or escapes a character that could
+    /// spell it, are parsed.
+    fn quarantined_live_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, metadata FROM memories WHERE deleted_at IS NULL \
+                 AND (instr(metadata, 'quarantined') > 0 OR instr(metadata, '\\u') > 0)",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(sqlite_error)?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, metadata) = row.map_err(sqlite_error)?;
+            if serde_json::from_str::<Value>(&metadata)
+                .is_ok_and(|m| crate::quarantine::is_quarantined(&m))
+            {
+                held.push(id);
+            }
+        }
+        Ok(held)
     }
 
     /// The ids of one page of rows matching `clause`, newest first.
@@ -873,9 +902,15 @@ impl MemoryStore for SqliteTables {
         }
         let mut clause = with_tags(&clause, &filter.tags, &mut bind);
         // Every filter but a project status is a column test, so the page is
-        // one counted, limited query. Unparseable metadata is not held; only a
-        // JSON `true` holds a row, and an escaped key (`\u0071…`) is parsed.
-        if filter.scope.project_status.is_none() {
+        // one counted, limited query. Quarantine is read as Rust reads it
+        // (`quarantine::is_quarantined`: the last of a repeated key, an
+        // escaped key decoded), from the few rows whose text could hold it;
+        // many held rows take the scan below.
+        let held = match filter.include_quarantined {
+            true => Vec::new(),
+            false => self.quarantined_live_ids()?,
+        };
+        if filter.scope.project_status.is_none() && held.len() <= MAX_HELD_BOUND {
             let scope = &filter.scope;
             if let Some(v) = &scope.project {
                 bind.push(text(v));
@@ -891,12 +926,9 @@ impl MemoryStore for SqliteTables {
                     clause.push_str(&format!(" AND {column} = ?{}", bind.len()));
                 }
             }
-            if !filter.include_quarantined {
-                clause.push_str(
-                    " AND ((instr(metadata, 'quarantined') = 0 AND instr(metadata, '\\u') = 0) \
-                     OR CASE WHEN json_valid(metadata) \
-                     THEN json_type(metadata, '$.quarantined') END IS NOT 'true')",
-                );
+            for id in &held {
+                bind.push(text(id));
+                clause.push_str(&format!(" AND id != ?{}", bind.len()));
             }
             let total: i64 = self
                 .conn
@@ -933,11 +965,11 @@ impl MemoryStore for SqliteTables {
         let (mut total, mut ids) = (0, Vec::new());
         for key in keys {
             let (id, project, branch, session, writer, metadata) = key.map_err(sqlite_error)?;
-            let held = !filter.include_quarantined
+            let quarantined = !filter.include_quarantined
                 && (metadata.contains("quarantined") || metadata.contains("\\u"))
                 && serde_json::from_str::<Value>(&metadata)
                     .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
-            if held
+            if quarantined
                 || !filter.scope.matches(
                     project.as_deref(),
                     branch.as_deref(),
@@ -1274,6 +1306,11 @@ mod tests {
         let cases = [
             ("true", r#"{"quarantined":true}"#, false),
             ("escaped", r#"{"\u0071uarantined":true}"#, false),
+            (
+                "twice",
+                r#"{"quarantined":false,"quarantined":true}"#,
+                false,
+            ),
             ("one", r#"{"quarantined":1}"#, true),
             ("false", r#"{"quarantined":false}"#, true),
             ("plain", "{}", true),
@@ -1306,7 +1343,7 @@ mod tests {
             include_quarantined: true,
             ..Default::default()
         };
-        assert_eq!(listed(&all).len(), 6);
+        assert_eq!(listed(&all).len(), cases.len());
     }
 
     #[test]
