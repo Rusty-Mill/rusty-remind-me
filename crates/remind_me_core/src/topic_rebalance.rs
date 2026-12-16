@@ -10,14 +10,16 @@
 //! and the propose, confirm, reject lifecycle are later work: rename a part
 //! with `topics rename`.
 //!
-//! A run that stops part way is safe to repeat. Members already moved are no
-//! longer in the leaf, and new parts take the next free number, so a part is
-//! never reused for different members.
+//! A run that stops part way is safe to repeat. Any active topic still over
+//! the limit is picked up again, members already in a part are dropped from
+//! it, and new parts take the next free number, so a part is never reused for
+//! different members. Centroids are rebuilt on every `--apply`, even when
+//! nothing is left to split.
 
 use crate::db::memories::Memories;
 use crate::db::Store;
 use crate::topic::{self, Parent, SetInput, Status, TopicName, TopicTree, MAX_LABEL_CHARS};
-use crate::topic_assign::active_leaves;
+use crate::topic_curate::subtree_ids;
 use crate::topic_seed::{cluster_tree, memory_vectors, ClusterNode, SeedParams};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -69,15 +71,23 @@ struct Planned {
 pub fn rebalance(store: &Store<'_>, apply: bool) -> Result<Rebalance, String> {
     let params = SeedParams::default();
     let tree = topic::tree(store).map_err(|e| e.to_string())?;
-    let oversized: Vec<_> = active_leaves(&tree)
-        .into_iter()
-        .filter(|t| t.member_count > params.leaf_max)
+    // Any active topic over the limit, not only a leaf: a split that stopped
+    // after its first part leaves an interior topic with members still on it.
+    let oversized: Vec<_> = tree
+        .topics
+        .iter()
+        .filter(|t| t.status == Status::Active && t.member_count > params.leaf_max)
         .collect();
     let mut out = Rebalance {
         applied: apply,
         ..Rebalance::default()
     };
     if oversized.is_empty() {
+        // A stopped run may have moved every member but not rebuilt the
+        // centroids; rebuilding is cheap and safe to repeat.
+        if apply {
+            crate::topic_assign::rebuild(store)?;
+        }
         return Ok(out);
     }
     let vectors: HashMap<String, Vec<f32>> = memory_vectors(store)
@@ -87,15 +97,23 @@ pub fn rebalance(store: &Store<'_>, apply: bool) -> Result<Rebalance, String> {
     let memories = Memories::new(store);
     let mut taken = HashSet::new();
     for leaf in oversized {
-        let ids: Vec<String> = {
-            let mut ids: Vec<String> = memories
+        let below = child_members(&tree, &memories, &leaf.name)?;
+        let (settled, ids): (Vec<String>, Vec<String>) = {
+            let mut all: Vec<String> = memories
                 .linked_ids(&leaf.entity_id)
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .collect();
-            ids.sort();
-            ids
+            all.sort();
+            all.into_iter().partition(|id| below.contains(id))
         };
+        // A member already in a part but still on the leaf is a move that
+        // stopped between assign and unassign: finish it.
+        if apply {
+            for id in &settled {
+                topic::unassign(store, id, &leaf.name).map_err(|e| format!("{id}: {e}"))?;
+            }
+        }
         let (placeable, without): (Vec<String>, Vec<String>) =
             ids.iter().cloned().partition(|id| vectors.contains_key(id));
         let points: Vec<Vec<f32>> = placeable.iter().map(|id| vectors[id].clone()).collect();
@@ -123,6 +141,19 @@ pub fn rebalance(store: &Store<'_>, apply: bool) -> Result<Rebalance, String> {
         crate::topic_assign::rebuild(store)?;
     }
     Ok(out)
+}
+
+/// Ids of the memories linked to any topic below `name`.
+fn child_members(
+    tree: &TopicTree,
+    memories: &Memories<'_>,
+    name: &TopicName,
+) -> Result<HashSet<String>, String> {
+    let mut all = HashSet::new();
+    for child in tree.children(&Parent::Topic(name.clone())) {
+        all.extend(subtree_ids(tree, memories, &child.name)?);
+    }
+    Ok(all)
 }
 
 /// Levels from the top down to `name`, the top level being 1.
@@ -427,6 +458,66 @@ mod tests {
         assert!(plan.leaves[0].parts.is_empty());
         assert!(plan.leaves[0].unsplit.as_deref().unwrap().contains("alike"));
         assert_eq!(direct(&store, "Same"), 320);
+    }
+
+    #[test]
+    fn a_stopped_split_resumes_and_repairs_the_leaf() {
+        let dir = TempDir::new();
+        let db = on_disk(&dir);
+        let store = db.store();
+        make_leaf(&store, "Big");
+        fill(&store, "Big", 150);
+        // A run that stopped after its first part: one part exists with 150
+        // members, one of them (the interrupted move) still on the leaf too.
+        make_leaf(&store, "Big / part 1");
+        topic::set(
+            &store,
+            &SetInput {
+                topic: topic_name("Big / part 1"),
+                parent: Some(Parent::Topic(topic_name("Big"))),
+                status: Some(Status::Active),
+                evidence: Vec::new(),
+                because: Some("test".into()),
+                confirmed_by: "human".into(),
+            },
+        )
+        .unwrap();
+        let on_leaf = Memories::new(&store)
+            .linked_ids(&topic_name("Big").entity_id())
+            .unwrap();
+        let moved: Vec<String> = on_leaf.iter().take(150).cloned().collect();
+        for id in &moved {
+            topic::assign(&store, id, &topic_name("Big / part 1")).unwrap();
+        }
+        for id in moved.iter().skip(1) {
+            topic::unassign(&store, id, &topic_name("Big")).unwrap();
+        }
+        assert_eq!(
+            direct(&store, "Big"),
+            301,
+            "300 left plus the half-moved one"
+        );
+
+        let done = rebalance(&store, true).unwrap();
+        assert_eq!(done.leaves.len(), 1, "the interior topic is picked up");
+        assert_eq!(direct(&store, "Big"), 0);
+        assert_eq!(direct(&store, "Big / part 1"), 150, "never reused");
+        assert!(done.leaves[0]
+            .parts
+            .iter()
+            .all(|p| p.topic != "topic:Big / part 1"));
+    }
+
+    #[test]
+    fn apply_rebuilds_centroids_even_with_nothing_to_split() {
+        let dir = TempDir::new();
+        let db = on_disk(&dir);
+        let store = db.store();
+        make_leaf(&store, "Small");
+        fill(&store, "Small", 20);
+        assert!(crate::topic_assign::load(&store).unwrap().is_none());
+        rebalance(&store, true).unwrap();
+        assert!(crate::topic_assign::load(&store).unwrap().is_some());
     }
 
     #[test]
