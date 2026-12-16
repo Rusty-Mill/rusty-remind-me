@@ -3,7 +3,7 @@
 # log (Mill Board #1712, pack-switch-plan §4.3). Runs on the store's host, as
 # a daily timer beside `dialogs check`; CI can't reach the store.
 #
-# Usage: check_export_drift.sh [WORKDIR]
+# Usage: check_export_drift.sh
 # Clones each repo below (shallow, default branch), reads its pack map, and
 # for each of its own rows runs `export --check` through the running daemon
 # in the store container. Prints `ok REPO PATH` or `stale: REPO PATH` per row;
@@ -15,8 +15,9 @@ set -euo pipefail
 
 container="${CONTAINER:-remind-me-daemon}"
 podman="${PODMAN:-podman}"
-work="${1:-$(mktemp -d)}"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)"
+inbox="/tmp/drift-$$"
+trap 'rm -rf "$work"; "$podman" exec "$container" rm -rf "$inbox" || true' EXIT
 
 # repo name, clone URL, pack map path in that repo
 repos=(
@@ -25,19 +26,29 @@ repos=(
 )
 
 failed=0
-"$podman" exec "$container" mkdir -p /tmp/drift
+"$podman" exec "$container" mkdir -p "$inbox"
 
 check_row() {
   local repo="$1" dir="$2" path="$3" project="$4" template="$5" filter="$6" n="$7"
-  local inside="/tmp/drift/$n.md"
+  local inside="$inbox/$n.md"
+  local -a args=(--template "$template" --project "$project")
+  if [ -n "$filter" ]; then
+    # `--only VALUE`, the value as the header writes it: one word, or one
+    # single-quoted word ('ref:gui design'), never evaluated.
+    local value="${filter#* }"
+    if [ "${value#\'}" != "$value" ] && [ "${value%\'}" != "$value" ]; then
+      value="${value#\'}"; value="${value%\'}"
+    fi
+    args+=("${filter%% *}" "$value")
+  fi
   if [ ! -f "$dir/$path" ]; then
     echo "stale: $repo $path (missing)"; return 1
   fi
-  "$podman" cp "$dir/$path" "$container:$inside"
-  # The filter is two plain words (`--only tag:default`): split on purpose.
-  # shellcheck disable=SC2086
-  if "$podman" exec "$container" rusty-remind-me export --template "$template" \
-      --project "$project" $filter --out "$inside" --check >/dev/null; then
+  if ! "$podman" cp "$dir/$path" "$container:$inside"; then
+    echo "error: cannot stage $repo $path" >&2; return 1
+  fi
+  if "$podman" exec "$container" rusty-remind-me export "${args[@]}" \
+      --out "$inside" --check >/dev/null; then
     echo "ok $repo $path"
   else
     echo "stale: $repo $path"; return 1
@@ -61,7 +72,6 @@ for entry in "${repos[@]}"; do
   done < <(tail -n +2 "$dir/$map")
 done
 
-"$podman" exec "$container" rm -rf /tmp/drift
 if [ "$n" -eq 0 ]; then
   echo "error: no pack rows found" >&2; failed=1
 fi
