@@ -17,7 +17,9 @@
 //! topic to their part (assign, then unassign), whatever the topic's size is
 //! by then. Memories the plan does not name are never touched, so a link
 //! someone made on purpose between a topic and its part survives. Dry-run
-//! writes nothing. Centroids are rebuilt on every `--apply`, even when
+//! writes nothing. A planned memory that is in neither the topic nor its part
+//! was moved elsewhere (or deleted) since: it is left alone and counted, never
+//! put back. Centroids are rebuilt on every `--apply`, even when
 //! nothing is left to split.
 
 use crate::db::memories::Memories;
@@ -65,6 +67,9 @@ pub struct Rebalance {
     pub leaves: Vec<LeafPlan>,
     pub topics_written: usize,
     pub members_moved: usize,
+    /// Planned members a person moved elsewhere since the plan was saved:
+    /// left where they are, not put back.
+    pub members_changed: usize,
 }
 
 /// A planned part with the members it holds directly (leaf parts only).
@@ -365,6 +370,10 @@ fn check_parts(store: &Store<'_>, plan: &Plan) -> Result<(), String> {
 fn execute(store: &Store<'_>, plan: &Plan, out: &mut Rebalance) -> Result<(), String> {
     let leaf = TopicName::parse(&plan.topic).map_err(|e| e.to_string())?;
     check_parts(store, plan)?;
+    let memories = Memories::new(store);
+    let on_leaf = memories
+        .linked_ids(&leaf.entity_id())
+        .map_err(|e| e.to_string())?;
     for p in &plan.parts {
         let name = TopicName::parse(&p.part.topic).map_err(|e| e.to_string())?;
         let parent = TopicName::parse(&p.part.parent).map_err(|e| e.to_string())?;
@@ -381,15 +390,30 @@ fn execute(store: &Store<'_>, plan: &Plan, out: &mut Rebalance) -> Result<(), St
         )
         .map_err(|e| format!("topic {name}: {e}"))?;
         out.topics_written += usize::from(!outcome.written.is_empty());
+        let in_part = memories
+            .linked_ids(&name.entity_id())
+            .map_err(|e| e.to_string())?;
         for id in &p.direct {
-            let new = match topic::assign(store, id, &name) {
-                Ok(new) => new,
-                // Deleted since the plan was saved: nothing left to move.
-                Err(StoreError::NotFound) => continue,
-                Err(e) => return Err(format!("{id}: {e}")),
-            };
-            let old = topic::unassign(store, id, &leaf).map_err(|e| format!("{id}: {e}"))?;
-            out.members_moved += usize::from(new || old);
+            match (on_leaf.contains(id), in_part.contains(id)) {
+                // Moved already.
+                (false, true) => continue,
+                // In neither: deleted, or moved elsewhere on purpose.
+                (false, false) => {
+                    out.members_changed += 1;
+                    continue;
+                }
+                // Not yet moved.
+                (true, false) => match topic::assign(store, id, &name) {
+                    Ok(_) => {}
+                    // Deleted since the plan was saved: nothing left to move.
+                    Err(StoreError::NotFound) => continue,
+                    Err(e) => return Err(format!("{id}: {e}")),
+                },
+                // Assigned, the old link not yet removed.
+                (true, true) => {}
+            }
+            topic::unassign(store, id, &leaf).map_err(|e| format!("{id}: {e}"))?;
+            out.members_moved += 1;
         }
     }
     let dir = snapshot_dir(store)?;
@@ -740,6 +764,31 @@ mod tests {
             "finished past the deleted memory"
         );
         assert_eq!(direct(&store, "Big / part 1"), 149);
+    }
+
+    #[test]
+    fn replay_does_not_put_back_a_member_moved_elsewhere() {
+        let dir = TempDir::new();
+        let db = on_disk(&dir);
+        let store = db.store();
+        make_leaf(&store, "Big");
+        make_leaf(&store, "Elsewhere");
+        let groups = fill(&store, "Big", 150);
+        saved_plan(&store, &groups, &[]);
+        let moved = groups[0][0].clone();
+        topic::assign(&store, &moved, &topic_name("Elsewhere")).unwrap();
+        topic::unassign(&store, &moved, &topic_name("Big")).unwrap();
+
+        let done = rebalance(&store, true).unwrap();
+        assert_eq!(done.members_changed, 1);
+        assert_eq!(direct(&store, "Big / part 1"), 149);
+        assert_eq!(
+            Memories::new(&store)
+                .linked_ids(&topic_name("Elsewhere").entity_id())
+                .unwrap(),
+            HashSet::from([moved]),
+            "stays where the person put it, and only there"
+        );
     }
 
     #[test]
