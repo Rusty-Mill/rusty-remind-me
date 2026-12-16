@@ -21,7 +21,7 @@
 //! nothing is left to split.
 
 use crate::db::memories::Memories;
-use crate::db::Store;
+use crate::db::{Store, StoreError};
 use crate::topic::{self, Parent, SetInput, Status, TopicName, TopicTree, MAX_LABEL_CHARS};
 use crate::topic_curate::subtree_ids;
 use crate::topic_seed::{cluster_tree, memory_vectors, snapshot_dir, ClusterNode, SeedParams};
@@ -106,8 +106,12 @@ fn pending(store: &Store<'_>) -> Result<Vec<Plan>, String> {
     let Ok(dir) = snapshot_dir(store) else {
         return Ok(Vec::new());
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        // No directory yet means no plan was ever saved. Any other failure
+        // could hide an unfinished split, so it stops the run.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot list {}: {e}", dir.display())),
     };
     let mut plans = Vec::new();
     for entry in entries {
@@ -332,11 +336,35 @@ fn next_free(
     }
 }
 
+/// Refuse to replay over a part someone has since renamed, retired or moved:
+/// setting it active again would undo their curation and double its members.
+/// The plan file stays; fix the part or delete the file once it is settled.
+fn check_parts(store: &Store<'_>, plan: &Plan) -> Result<(), String> {
+    let tree = topic::tree(store).map_err(|e| e.to_string())?;
+    for p in &plan.parts {
+        let name = TopicName::parse(&p.part.topic).map_err(|e| e.to_string())?;
+        let parent = TopicName::parse(&p.part.parent).map_err(|e| e.to_string())?;
+        let Some(found) = tree.get(&name) else {
+            continue;
+        };
+        if found.status != Status::Active || found.parent != Parent::Topic(parent) {
+            return Err(format!(
+                "part {name} of the split of {} was changed after it was planned (retired, \
+                 renamed or moved); rebalance stops. Restore it, or delete plan run {} once \
+                 the split is settled",
+                plan.topic, plan.run
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Carry out `plan`, then delete its file. Safe to run again: topics are
 /// set, members assigned before they are unassigned, and only the members the
 /// plan names are moved off its topic.
 fn execute(store: &Store<'_>, plan: &Plan, out: &mut Rebalance) -> Result<(), String> {
     let leaf = TopicName::parse(&plan.topic).map_err(|e| e.to_string())?;
+    check_parts(store, plan)?;
     for p in &plan.parts {
         let name = TopicName::parse(&p.part.topic).map_err(|e| e.to_string())?;
         let parent = TopicName::parse(&p.part.parent).map_err(|e| e.to_string())?;
@@ -354,7 +382,12 @@ fn execute(store: &Store<'_>, plan: &Plan, out: &mut Rebalance) -> Result<(), St
         .map_err(|e| format!("topic {name}: {e}"))?;
         out.topics_written += usize::from(!outcome.written.is_empty());
         for id in &p.direct {
-            let new = topic::assign(store, id, &name).map_err(|e| format!("{id}: {e}"))?;
+            let new = match topic::assign(store, id, &name) {
+                Ok(new) => new,
+                // Deleted since the plan was saved: nothing left to move.
+                Err(StoreError::NotFound) => continue,
+                Err(e) => return Err(format!("{id}: {e}")),
+            };
             let old = topic::unassign(store, id, &leaf).map_err(|e| format!("{id}: {e}"))?;
             out.members_moved += usize::from(new || old);
         }
@@ -656,6 +689,79 @@ mod tests {
             "the placed member keeps both links"
         );
         assert_eq!(direct(&store, "Keep"), 1);
+    }
+
+    #[test]
+    fn replay_skips_deleted_members_and_refuses_edited_parts() {
+        let dir = TempDir::new();
+        let db = on_disk(&dir);
+        let store = db.store();
+        make_leaf(&store, "Big");
+        let groups = fill(&store, "Big", 150);
+        let plan = saved_plan(&store, &groups, &[]);
+        // One planned memory is deleted before the retry.
+        Memories::new(&store)
+            .delete_live(&groups[0][0], None)
+            .unwrap();
+        // A person retired part 2 after the first run created it.
+        child(&store, "Big / part 2", "Big");
+        topic::set(
+            &store,
+            &SetInput {
+                topic: topic_name("Big / part 2"),
+                parent: None,
+                status: Some(Status::Retired),
+                evidence: Vec::new(),
+                because: Some("curated".into()),
+                confirmed_by: "human".into(),
+            },
+        )
+        .unwrap();
+        let err = rebalance(&store, true).unwrap_err();
+        assert!(err.contains("Big / part 2"), "{err}");
+        assert!(plan_file(&store, &plan).exists(), "plan kept");
+        assert_eq!(direct(&store, "Big"), 450, "nothing moved");
+
+        topic::set(
+            &store,
+            &SetInput {
+                topic: topic_name("Big / part 2"),
+                parent: None,
+                status: Some(Status::Active),
+                evidence: Vec::new(),
+                because: Some("restored".into()),
+                confirmed_by: "human".into(),
+            },
+        )
+        .unwrap();
+        rebalance(&store, true).unwrap();
+        assert!(
+            !plan_file(&store, &plan).exists(),
+            "finished past the deleted memory"
+        );
+        assert_eq!(direct(&store, "Big / part 1"), 149);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unreadable_plan_directory_stops_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let db = on_disk(&dir);
+        let store = db.store();
+        make_leaf(&store, "Big");
+        let groups = fill(&store, "Big", 150);
+        saved_plan(&store, &groups, &[]);
+        let plans = snapshot_dir(&store).unwrap();
+        std::fs::set_permissions(&plans, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let result = rebalance(&store, true);
+        std::fs::set_permissions(&plans, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if std::fs::read_dir(&plans).is_ok() && result.is_ok() {
+            // Running as a user that ignores permissions (root): nothing to check.
+            return;
+        }
+        assert!(result.unwrap_err().contains("cannot list"));
+        assert_eq!(direct(&store, "Big"), 450);
     }
 
     #[test]
