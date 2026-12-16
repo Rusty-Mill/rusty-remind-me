@@ -416,6 +416,7 @@ fn export_template(
         &crate::decisions_log::DecisionsQuery {
             project: project.to_string(),
             include_superseded: input.include_deleted,
+            filter: None,
         },
     )?;
     let result = ExportResult {

@@ -2,6 +2,18 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-16 — export filters rows by tag or ref prefix (Mill Board #1712, D1154, D1155)
+
+### Added
+- `export --only <F>` keeps, and `--except <F>` drops, the rows `F` matches; at most one per export. `F` is `tag:<T>` (`metadata.tag`, brackets and case ignored; decisions and `decisions_jsonl` only, since questions carry no tag) or `ref:<P>` (a `decision_ref` or `question_ref` that starts with `P` and a space, the form `decisions import --ref-prefix` writes). A row with no tag never matches `tag:`, so `--except` keeps it. CLI only; the MCP export tool is unchanged.
+- Lets one project feed two generated files: Millwright's handoff log is `--only tag:default` and Nano's log `--except tag:default`; rusty_term's gui-design legacy rows are `--only ref:gui-design`.
+- The header's command names the filter after the project, so `--check` and a regeneration reproduce it.
+- `scripts/check_export_drift.sh`: the drift check of pack-switch-plan §4.3. On the store's host it shallow-clones both repos, runs `export --check` through the store container's daemon for each repo's own pack-map rows, prints `ok`/`stale:` per file and exits 1 on any stale row. Meant for a daily user timer beside `dialogs check`.
+- `docs/handoff/packs.tsv` gains a last column, `filter`, with the exact flag text (empty for none). `scripts/check_export_seals.sh` reads it and requires the header to name it, so a filtered export copied over its sibling fails.
+
+### Not in this change
+- `ref:` reaches legacy rows only: global `D1xxx`/`Q1xxx` refs carry no prefix (Q1027). Don't switch rusty_term's two logs or Millwright's two question files to generated until it is answered.
+
 ## 2026-12-10 — import-sessions reads Antigravity CLI sessions (Mill Board #1726)
 
 ### Added

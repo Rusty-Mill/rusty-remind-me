@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Check the seal on generated decision and question files (Mill Board #1712, D249).
 # Usage: check_export_seals.sh REPO [MAP]
-# Reads MAP (default docs/handoff/packs.tsv: repo, path, project, template) and,
+# Reads MAP (default docs/handoff/packs.tsv: repo, path, project, template and
+# an optional last column, filter, the exact --only/--except flag, D1155) and,
 # for each row of REPO, recomputes the SHA-256 of every byte before the last
 # line and compares it with the hash that line holds, and checks that the
-# file's header names the row's template and project, so one valid export
+# file's header names the row's template, project and filter, so one valid export
 # copied over another fails. A missing map, or one with no row for REPO,
 # fails too. No remind-me binary needed.
 set -euo pipefail
@@ -20,7 +21,7 @@ if [ ! -r "$map" ]; then
 fi
 body="$(tail -n +2 "$map")"
 
-while IFS=$'\t' read -r row_repo path project template; do
+while IFS=$'\t' read -r row_repo path project template filter; do
   [ "$row_repo" = "$repo" ] || continue
   rows=$((rows + 1))
   if [ ! -f "$path" ]; then
@@ -38,9 +39,10 @@ while IFS=$'\t' read -r row_repo path project template; do
     echo "$path: edited after generation; regenerate it from remind-me" >&2; failed=1
   fi
   header="$(sed -n 3p "$path")"
+  tail_args="${filter:+ $filter}"
   case "$header" in
-    *"--template $template --project $project\`"* | *"--template $template --project '$project'\`"*) ;;
-    *) echo "$path: header is not the $template export of $project" >&2; failed=1 ;;
+    *"--template $template --project $project$tail_args\`"* | *"--template $template --project '$project'$tail_args\`"*) ;;
+    *) echo "$path: header is not the $template export of $project${filter:+ ($filter)}" >&2; failed=1 ;;
   esac
 done <<< "$body"
 

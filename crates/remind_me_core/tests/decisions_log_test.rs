@@ -20,6 +20,7 @@ fn export(db: &Database, include_superseded: bool) -> String {
             project: "Mill".into(),
             include_superseded,
             template: Default::default(),
+            filter: None,
         },
     )
     .into_result()
@@ -357,4 +358,63 @@ fn decisions_jsonl_never_names_a_hidden_successor_by_its_ref() {
     assert_eq!(lines.len(), 1, "the sensitive row stays out");
     assert_eq!(lines[0]["superseded_by"], "m-hidden", "id, not its ref");
     assert!(!out.contains("D2"));
+}
+
+/// One export of the `mill` decisions with `filter` (D1155).
+fn export_filtered(db: &Database, filter: &str) -> String {
+    let (flag, value) = filter.split_once(' ').expect("flag and value");
+    let value = execute(
+        &db.store(),
+        &Op::DecisionsLog {
+            project: "mill".into(),
+            include_superseded: false,
+            template: Default::default(),
+            filter: Some(
+                remind_me_core::export_filter::ExportFilter::parse(flag, value).expect("filter"),
+            ),
+        },
+    )
+    .into_result()
+    .expect("export");
+    serde_json::from_value(value).expect("a string")
+}
+
+#[test]
+fn only_and_except_split_one_project_into_two_logs() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut stated = decision("m-stated", "Nano picked SQLite", "2026-12-01T10:00:00Z");
+        stated.metadata = json!({"decision_ref": "store-backend"});
+        let mut default = decision(
+            "m-default",
+            "Defaults live in handoff",
+            "2026-12-02T10:00:00Z",
+        );
+        default.metadata = json!({"decision_ref": "D1", "tag": "[default]"});
+        let mut gui = decision("m-gui", "Dark theme first", "2026-12-03T10:00:00Z");
+        gui.metadata = json!({"decision_ref": "gui-design D7", "tag": "stated"});
+        for row in [stated, default, gui] {
+            memories.insert(&row).expect("insert");
+        }
+    }
+
+    let only = export_filtered(&db, "--only tag:default");
+    assert!(only.contains(
+        "`rusty-remind-me export --template decisions --project mill --only tag:default`"
+    ));
+    assert!(only.contains("m-default") && !only.contains("m-stated") && !only.contains("m-gui"));
+    verify(&only).expect("sealed");
+
+    let except = export_filtered(&db, "--except tag:default");
+    assert!(except.contains("--project mill --except tag:default`"));
+    assert!(
+        !except.contains("m-default") && except.contains("m-stated") && except.contains("m-gui")
+    );
+
+    let gui_only = export_filtered(&db, "--only ref:gui-design");
+    assert!(gui_only.contains("m-gui") && !gui_only.contains("m-stated"));
+    let rest = export_filtered(&db, "--except ref:gui-design");
+    assert!(!rest.contains("m-gui") && rest.contains("m-stated") && rest.contains("m-default"));
 }

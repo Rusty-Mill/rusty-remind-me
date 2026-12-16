@@ -35,6 +35,8 @@ pub struct DecisionsQuery {
     /// Keep superseded decisions, marked with what replaced them. Off by
     /// default: a log of live decisions.
     pub include_superseded: bool,
+    /// Keep or drop rows by tag or ref prefix (D1155); `None` keeps all.
+    pub filter: Option<crate::export_filter::ExportFilter>,
 }
 
 /// The template name `remind_me_export_memories` takes for this log.
@@ -94,6 +96,11 @@ pub fn export_template(
             template.as_str()
         )));
     }
+    if template == Template::Questions && query.filter.as_ref().is_some_and(|f| f.is_tag()) {
+        return Err(crate::db::StoreError::Invalid(
+            "a tag: filter applies to decisions only; questions carry no tag".to_string(),
+        ));
+    }
     let sealed = |log: DecisionsLog| DecisionsLog {
         markdown: crate::export_seal::seal(&log.markdown),
         ..log
@@ -102,8 +109,10 @@ pub fn export_template(
     // (card #1712); the JSONL form is read by jev, not committed.
     match template {
         Template::Decisions => export(store, query).map(sealed),
-        Template::Questions => crate::questions_log::export(store, &query.project).map(sealed),
-        Template::DecisionsJsonl => export_jsonl(store, &query.project),
+        Template::Questions => {
+            crate::questions_log::export(store, &query.project, query.filter.as_ref()).map(sealed)
+        }
+        Template::DecisionsJsonl => export_jsonl(store, query),
     }
 }
 
@@ -137,11 +146,11 @@ struct JsonlRow<'m> {
 
 /// Every non-sensitive, non-quarantined decision of `project`, superseded
 /// and resolved ones included, one JSON object per line in log order.
-fn export_jsonl(store: &Store<'_>, project: &str) -> crate::db::Result<DecisionsLog> {
+fn export_jsonl(store: &Store<'_>, query: &DecisionsQuery) -> crate::db::Result<DecisionsLog> {
     let all = Memories::new(store).live_of_type("decision")?;
     let query = DecisionsQuery {
-        project: project.to_string(),
         include_superseded: true,
+        ..query.clone()
     };
     let picked = select(&all, &query);
     let mut out = String::new();
@@ -216,6 +225,12 @@ pub fn select<'m>(memories: &'m [Memory], query: &DecisionsQuery) -> Vec<&'m Mem
             m.project
                 .as_deref()
                 .is_some_and(|p| p.trim().eq_ignore_ascii_case(query.project.trim()))
+        })
+        .filter(|m| {
+            query
+                .filter
+                .as_ref()
+                .is_none_or(|f| f.keeps(m, "decision_ref"))
         })
         .collect();
     picked.sort_by_cached_key(|m| order_key(m));
@@ -297,8 +312,13 @@ pub fn command(query: &DecisionsQuery) -> String {
     } else {
         ""
     };
+    let filter = query
+        .filter
+        .as_ref()
+        .map(|f| format!(" {}", f.arg()))
+        .unwrap_or_default();
     format!(
-        "rusty-remind-me export --template {TEMPLATE} --project {}{superseded}",
+        "rusty-remind-me export --template {TEMPLATE} --project {}{filter}{superseded}",
         shell_quote(&query.project)
     )
 }
@@ -488,6 +508,7 @@ mod tests {
         command(&DecisionsQuery {
             project: project.into(),
             include_superseded: false,
+            filter: None,
         })
     }
 
@@ -521,6 +542,7 @@ mod tests {
             &DecisionsQuery {
                 project: "x`y".into(),
                 include_superseded: false,
+                filter: None,
             },
             &[],
         );

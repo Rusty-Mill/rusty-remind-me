@@ -19,6 +19,7 @@ use crate::decision_ref::Log;
 use crate::decisions_log::{
     cell, code, code_span, day, event_day, is_live, metadata_str, shell_quote, DecisionsLog,
 };
+use crate::export_filter::ExportFilter;
 use crate::models::Memory;
 
 /// The header line that tells global numbers from legacy ones.
@@ -36,27 +37,38 @@ enum State {
 
 /// Read `project`'s questions and every live decision from `store`, and
 /// render the list.
-pub fn export(store: &Store<'_>, project: &str) -> crate::db::Result<DecisionsLog> {
+pub fn export(
+    store: &Store<'_>,
+    project: &str,
+    filter: Option<&ExportFilter>,
+) -> crate::db::Result<DecisionsLog> {
     let memories = Memories::new(store);
     let questions = memories.live_of_type(Log::Question.kind())?;
     let decisions = memories.live_of_type("decision")?;
-    Ok(render(project, &questions, &decisions))
+    Ok(render(project, filter, &questions, &decisions))
 }
 
-/// Render `project`'s questions among `questions`, answered by `decisions`.
-pub fn render(project: &str, questions: &[Memory], decisions: &[Memory]) -> DecisionsLog {
+/// Render `project`'s questions among `questions` that `filter` keeps,
+/// answered by `decisions`.
+pub fn render(
+    project: &str,
+    filter: Option<&ExportFilter>,
+    questions: &[Memory],
+    decisions: &[Memory],
+) -> DecisionsLog {
     let answering = answering(decisions);
     let ambiguous = TextRefs::ambiguous(questions);
     let mut rows: Vec<(State, &Memory)> = questions
         .iter()
         .filter(|q| listed(q))
         .filter(|q| in_project(q, project))
+        .filter(|q| filter.is_none_or(|f| f.keeps(q, Log::Question.key())))
         .map(|q| (state(q, &answering, &ambiguous), q))
         .collect();
     rows.sort_by_cached_key(|(state, q)| order_key(state, q));
 
     let mut out = format!("# Open questions: {}\n\n", cell(project));
-    out.push_str(&header_line(project, rows.iter().map(|r| r.1)));
+    out.push_str(&header_line(project, filter, rows.iter().map(|r| r.1)));
     out.push('\n');
     out.push_str(GLOBAL_LINE);
     out.push_str("\n\n");
@@ -120,21 +132,26 @@ fn in_project(memory: &Memory, project: &str) -> bool {
 }
 
 /// The CLI command that renders this list.
-pub fn command(project: &str) -> String {
+pub fn command(project: &str, filter: Option<&ExportFilter>) -> String {
+    let filter = filter.map(|f| format!(" {}", f.arg())).unwrap_or_default();
     format!(
-        "rusty-remind-me export --template questions --project {}",
+        "rusty-remind-me export --template questions --project {}{filter}",
         shell_quote(project)
     )
 }
 
-fn header_line<'m>(project: &str, questions: impl Iterator<Item = &'m Memory>) -> String {
+fn header_line<'m>(
+    project: &str,
+    filter: Option<&ExportFilter>,
+    questions: impl Iterator<Item = &'m Memory>,
+) -> String {
     let when = match questions.map(|m| day(&m.updated_at)).max() {
         Some(newest) => format!(" on {newest}"),
         None => String::new(),
     };
     format!(
         "Generated from remind-me{when} by {}; do not hand-edit.",
-        code_span(&command(project))
+        code_span(&command(project, filter))
     )
 }
 

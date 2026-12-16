@@ -1534,6 +1534,7 @@ fn exported_dates(store: &remind_me_core::db::Store<'_>) -> Vec<(String, String)
         &DecisionsQuery {
             project: "rusty-remind-me".into(),
             include_superseded: true,
+            filter: None,
         },
     )
     .unwrap();
@@ -2284,6 +2285,7 @@ fn an_exported_log_plans_back_as_unchanged() {
         &DecisionsQuery {
             project: "rusty-remind-me".into(),
             include_superseded: false,
+            filter: None,
         },
     )
     .unwrap();
@@ -2351,6 +2353,7 @@ fn an_edited_statement_still_plans_as_changed_after_a_round_trip() {
     let query = DecisionsQuery {
         project: "rusty-remind-me".into(),
         include_superseded: false,
+        filter: None,
     };
     let edited = export(&store, &query)
         .unwrap()

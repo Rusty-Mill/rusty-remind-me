@@ -174,7 +174,8 @@ CI runners can't reach the remindme host. So two checks:
 - **Drift (file differs from the log):** a host timer, like
   `remind-me-dialogs-check`, runs `export --check` for every row of
   `docs/handoff/packs.tsv` (repo, path, project, template) against fresh
-  clones and logs `stale: PATH`. The pack's expert regenerates in a PR.
+  clones and logs `stale: PATH` (`scripts/check_export_drift.sh`). The pack's
+  expert regenerates in a PR.
 - **Hand edit (in CI, store-free):** a markdown export ends with a seal
   line, `<!-- remind-me sha256:<hex>; verify: sed '$d' FILE | sha256sum -->`,
   the SHA-256 of every byte before it. CI in each repo recomputes it with that
