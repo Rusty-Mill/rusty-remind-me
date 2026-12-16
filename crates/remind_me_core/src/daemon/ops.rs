@@ -282,6 +282,11 @@ pub enum Op {
     TopicsAssign,
     /// The rebalance check; see [`crate::topic_curate::report`].
     TopicsReport,
+    /// Split leaves over the split size; `apply` writes, else only the plan.
+    /// See [`crate::topic_rebalance`].
+    TopicsRebalance {
+        apply: bool,
+    },
     /// A tree change; see [`crate::topic_curate`].
     TopicsCurate {
         action: TopicAction,
@@ -660,6 +665,8 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         Op::TopicsAssign => crate::topic_assign::assign_pending(store)
             .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
         Op::TopicsReport => crate::topic_curate::report(store)
+            .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
+        Op::TopicsRebalance { apply } => crate::topic_rebalance::rebalance(store, *apply)
             .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
         Op::TopicsCurate { action, because } => {
             use crate::topic_curate as curate;
