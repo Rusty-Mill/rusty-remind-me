@@ -395,6 +395,7 @@ rusty-remind-me topics name <run> [--max N]\n       \
 rusty-remind-me topics apply <run> [--dry-run]\n       \
 rusty-remind-me topics assign\n       \
 rusty-remind-me topics report\n       \
+rusty-remind-me topics rebalance [--apply]\n       \
 rusty-remind-me topics merge <from> <into> --because TEXT\n       \
 rusty-remind-me topics rename <from> <to> --because TEXT\n       \
 rusty-remind-me topics move <topic> <parent|root> --because TEXT\n       \
@@ -410,6 +411,11 @@ fn parse_topics_args(args: &[String]) -> Result<Op, String> {
         Some("seed") if args.len() == 1 => Ok(Op::TopicsSeed),
         Some("assign") if args.len() == 1 => Ok(Op::TopicsAssign),
         Some("report") if args.len() == 1 => Ok(Op::TopicsReport),
+        Some("rebalance") => match &args[1..] {
+            [] => Ok(Op::TopicsRebalance { apply: false }),
+            [flag] if flag == "--apply" => Ok(Op::TopicsRebalance { apply: true }),
+            _ => Err(usage("topics rebalance takes only --apply")),
+        },
         Some(verb @ ("merge" | "rename" | "move" | "retire")) => {
             parse_topic_change(verb, &args[1..])
         }
@@ -449,7 +455,7 @@ fn parse_topics_args(args: &[String]) -> Result<Op, String> {
             })
         }
         _ => Err(usage(
-            "expected seed, name, apply, assign, report, merge, rename, move or retire",
+            "expected seed, name, apply, assign, report, rebalance, merge, rename, move or retire",
         )),
     }
 }
@@ -3111,6 +3117,14 @@ mod tests {
     #[test]
     fn topics_takes_seed_name_and_apply() {
         assert!(matches!(
+            parse_topics_args(&args(&["rebalance"])),
+            Ok(Op::TopicsRebalance { apply: false })
+        ));
+        assert!(matches!(
+            parse_topics_args(&args(&["rebalance", "--apply"])),
+            Ok(Op::TopicsRebalance { apply: true })
+        ));
+        assert!(matches!(
             parse_topics_args(&args(&["seed"])),
             Ok(Op::TopicsSeed)
         ));
@@ -3161,6 +3175,7 @@ mod tests {
             &["name"],
             &["name", "r1", "--max", "0"],
             &["apply", "r1", "--force"],
+            &["rebalance", "--now"],
         ] {
             assert!(parse_topics_args(&args(bad)).is_err(), "{bad:?}");
         }

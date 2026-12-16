@@ -140,6 +140,15 @@ on demand, timer-able) computes:
 - new leaf: unsorted-pool clusters of 20+ memories;
 - merge: a leaf under 10 members into its nearest sibling.
 
+**Built so far (card #1816, D1152):** `topics rebalance` prints the split plan
+for leaves over `leaf_max` and writes nothing; `topics rebalance --apply` makes
+each part a child named `<Topic> / part N`, moves members from the leaf to its
+part (assign, then unassign) and rebuilds the centroids. Each apply saves its
+plan to `<store>.topics/rebalance-<run>.json` first, so a stopped run is
+finished from that file (only the members it names move) on the next run. Naming by the model,
+new-leaf and merge proposals and the confirm/reject lifecycle below are still
+to do; rename a part with `topics rename`.
+
 Proposals are confirmed or rejected like ADR-0027 project proposals (keyed,
 a rejection is remembered). Moving members on a confirmed split re-links
 them; nothing else moves.
