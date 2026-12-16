@@ -183,6 +183,8 @@ jobs:
         run: scripts/check_export_seals.sh rusty-remind-me
       - name: Unit tests for the question-fold check
         run: python3 -I -m unittest discover -s scripts -p 'test_check_question_fold.py' -v
+      - name: Row validation tests for the drift check
+        run: scripts/test_check_export_drift.sh
 
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.
