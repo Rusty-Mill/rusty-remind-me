@@ -1,8 +1,10 @@
 # Open questions: rusty-remind-me
 
-Generated from remind-me on 2026-12-08 by `rusty-remind-me export --template questions --project rusty-remind-me`; do not hand-edit.
+Generated from remind-me on 2026-12-16 by `rusty-remind-me export --template questions --project rusty-remind-me`; do not hand-edit.
 Q1001 and up are global; lower numbers are this project's legacy numbers.
 
+- [ ] Q1005 (2026-12-09, n): R4 hive switch (cutover plan Q9 follow-up to Q1004, D1072): which tunnel hostname and ingress rule does memory.baileyfam.us point to at the switch, and where does the claude.ai connector (remote MCP) container run on hive? The hive pod shows no connector container, and the current remindme host runs one. Needed: (1) the Cloudflare Tunnel public hostname entry and its service target for memory.baileyfam.us after the repoint (hive's Traefik route to port 5199, as memory-hive.baileyfam.us does today, or the tunnel straight to the pod); (2) whether the connector runs as a fourth container in the pod, as its own rootless container, or stays on the remindme host until retired. Recommend: repoint the existing tunnel hostname to hive's Traefik route (same as memory-hive), connector as a fourth container in the pod, decided when the Quadlets are written (phase C), checked on the dry copy before gate F. Owner of the answer is Nano or whoever holds the tunnel and Traefik config; the caller can read the remindme host's tunnel config and the homelab-images Traefik file to propose exact values. — interim: Build steps do not depend on it; resolve before the Quadlets are written (phase C) and before gate F (the switch). Do not repoint memory.baileyfam.us until answered. recommend: Repoint the tunnel hostname to hive's Traefik route; connector as a fourth container in the pod
+- [ ] Q1027 (2026-12-16, n): Split logs and global numbers (#1712, D1154/D1155): `ref:<P>` only reaches legacy rows. A globally numbered row takes a bare `D1xxx`/`Q1xxx` ref, so it can't carry a prefix. Example: rusty_term gui-design D1087/D1088 (mem_da69ee728b3b40daa248939cfcbf558e, mem_840834fa4a804d31b84c0005c8761351) carry no `gui-design` prefix and inconsistent memory tags (`gui-design` vs `ui-design`), so under `--except ref:gui-design` they would render in rusty_term's handoff log, not gui-design's. Millwright's questions have the same problem: Nano's QUESTIONS.md uses letter codes (E1, M4, X1) and the handoff OPEN_QUESTIONS.md uses Q<n>, but a new question of either kind takes Q1001+, and questions carry no tag. How should new rows be routed to the right file of a split pack? — interim: Build D1155 as specified. The Millwright decisions split (tag:default) is unaffected. Don't switch rusty_term's two logs or Millwright's two question files to generated until this is answered. recommend: The rusty-term expert decides its pack's rule: either new gui-design rows go to one log and gui-design's file freezes at its legacy rows, or gui-design rows must carry the memory tag `gui-design` and F gains a third kind `label:<t>`, added in the PR that first needs it. The millwright-expert decides the questions split the same way, for example by `metadata.blocking` or by a label.
 - [x] Q6 → D1050
 - [x] Q7 → D1024
 - [x] Q8 → D1025
@@ -39,4 +41,5 @@ Q1001 and up are global; lower numbers are this project's legacy numbers.
 - [x] Q1001 → D1002
 - [x] Q1002 → D1003
 - [x] Q1003 → D1004
-<!-- remind-me sha256:094d36c916bfdf6d8dbc853f3efe40f9d7d4fa10ab1b6e7389f1e60ab05bee0e; verify: sed '$d' FILE | sha256sum -->
+- [x] Q1004 → D1072
+<!-- remind-me sha256:f442ee4038f2e4b3c39350ca5716273edd54ccc442e4156cecff566764636014; verify: sed '$d' FILE | sha256sum -->
