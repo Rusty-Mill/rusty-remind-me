@@ -56,6 +56,55 @@ fn parse_reads_tables_sections_and_reports_the_rest() {
     assert_eq!(log.unparsed.len(), 1, "the scoring table has no ref column");
 }
 
+/// rusty_fuse's log breaks its table with a heading and a paragraph, then
+/// carries on with rows and no new header. Those rows used to vanish.
+#[test]
+fn rows_after_a_heading_inside_a_table_carry_on_that_table() {
+    let log = parse_log(
+        "| # | Decision | Why | Rejected | Tag |\n|---|---|---|---|---|\n\
+         | D1 | First | Because | — | [stated] |\n\n\
+         ### Note on D1\n\nD1 came from a review.\n\
+         | D2 | Second | Also | Other | [default] |\n\
+         | D1096 | Third | Global | — | [stated] |\n",
+    );
+    let refs: Vec<&str> = log
+        .entries
+        .iter()
+        .map(|e| e.decision_ref.as_str())
+        .collect();
+    assert_eq!(refs, ["D1", "D2", "D1096"]);
+    assert_eq!(log.entries[1].rationale.as_deref(), Some("Also"));
+    assert_eq!(log.entries[1].rejected.as_deref(), Some("Other"));
+    assert_eq!(log.entries[1].line, 8);
+    assert!(log.unparsed.is_empty(), "{:?}", log.unparsed);
+}
+
+#[test]
+fn rows_that_fit_no_table_are_reported_not_dropped() {
+    let narrow = parse_log(
+        "| # | Decision | Why |\n|---|---|---|\n| D1 | First | Because |\n\n\
+         ## Later\n\n| D2 | Two cells |\n| D3 | Also two |\n",
+    );
+    assert_eq!(narrow.entries.len(), 1);
+    let lines: Vec<usize> = narrow.unparsed.iter().map(|u| u.line).collect();
+    assert_eq!(lines, [7, 8]);
+    assert!(narrow
+        .unparsed
+        .iter()
+        .all(|u| u.reason == "row outside a table"));
+    let headless = parse_log("# Decisions\n\n| D1 | No header anywhere |\n");
+    assert!(headless.entries.is_empty());
+    assert_eq!(headless.unparsed[0].reason, "row outside a table");
+}
+
+#[test]
+fn pipe_lines_in_a_code_block_are_neither_rows_nor_reported() {
+    let log =
+        parse_log("| # | Decision |\n|---|---|\n| D1 | First |\n\n```\n| D9 | Example |\n```\n");
+    assert_eq!(log.entries.len(), 1);
+    assert!(log.unparsed.is_empty(), "{:?}", log.unparsed);
+}
+
 #[test]
 fn slug_keys_are_refs_and_dated_rows_are_unparsed() {
     let slugs = parse_log("| Key | Decision | Why | Date |\n|---|---|---|---|\n| entry-rule | Notes first | Less noise | 2026-11-12 |\n");

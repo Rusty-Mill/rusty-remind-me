@@ -884,11 +884,21 @@ pub fn parse_log_with(text: &str, options: &RefOptions) -> ParsedLog {
     let mut log = ParsedLog::default();
     let sections = parse_sections(&lines);
     let mut dated = Vec::new();
+    let generate = options.generate.as_deref();
+    let mut last: Option<Columns> = None;
+    let mut fenced = false;
     let mut i = 0;
     while i < lines.len() {
-        if is_table_start(&lines, i) {
-            let generate = options.generate.as_deref();
-            i = parse_table(&lines, i, generate, &mut dated, &mut log);
+        let line = lines[i].trim();
+        if is_fence(line) {
+            fenced = !fenced;
+            i += 1;
+        } else if is_table_start(&lines, i) {
+            let (next, cols) = parse_table(&lines, i, generate, &mut dated, &mut log);
+            last = Some(cols);
+            i = next;
+        } else if !fenced && line.starts_with('|') {
+            i = parse_orphan_rows(&lines, i, last.as_ref(), generate, &mut dated, &mut log);
         } else {
             i += 1;
         }
@@ -1071,6 +1081,8 @@ fn is_table_start(lines: &[&str], i: usize) -> bool {
 /// Column positions by header name.
 #[derive(Default)]
 struct Columns {
+    /// Cells in the header row.
+    width: usize,
     reference: Option<usize>,
     decision: Option<usize>,
     why: Option<usize>,
@@ -1084,7 +1096,10 @@ struct Columns {
 }
 
 fn columns(header: &[String]) -> Columns {
-    let mut cols = Columns::default();
+    let mut cols = Columns {
+        width: header.len(),
+        ..Columns::default()
+    };
     for (i, name) in header.iter().enumerate() {
         let name = name.trim_matches('*').to_ascii_lowercase();
         let slot = match name.as_str() {
@@ -1106,19 +1121,20 @@ fn columns(header: &[String]) -> Columns {
     cols
 }
 
-/// Parse the table starting at `start`; returns the line after it. With
-/// `generate`, a table with a date but no ref column takes `<generate>-<date>`
-/// refs, and their lines go into `dated` for [`number_dated`].
+/// Parse the table starting at `start`; returns the line after it and the
+/// table's columns. With `generate`, a table with a date but no ref column
+/// takes `<generate>-<date>` refs, and their lines go into `dated` for
+/// [`number_dated`].
 fn parse_table(
     lines: &[&str],
     start: usize,
     generate: Option<&str>,
     dated: &mut Vec<usize>,
     log: &mut ParsedLog,
-) -> usize {
+) -> (usize, Columns) {
     let header = cells(lines[start]);
     let mut cols = columns(&header);
-    let mut i = start + 2;
+    let i = start + 2;
     // A table whose first column holds refs but has an unnamed header.
     if cols.reference.is_none() {
         let first = lines.get(i).map(|l| cells(l)).unwrap_or_default();
@@ -1126,20 +1142,67 @@ fn parse_table(
             cols.reference = Some(0);
         }
     }
+    let next = parse_rows(lines, i, &cols, generate, dated, log);
+    (next, cols)
+}
+
+/// Read rows from `start` as `cols` says; returns the line after them.
+/// Rows after a stray blank line, with no header of their own, still belong
+/// to the same table.
+fn parse_rows(
+    lines: &[&str],
+    start: usize,
+    cols: &Columns,
+    generate: Option<&str>,
+    dated: &mut Vec<usize>,
+    log: &mut ParsedLog,
+) -> usize {
+    let mut i = start;
     loop {
         while i < lines.len() && lines[i].trim().starts_with('|') {
             let row = cells(lines[i]);
-            read_row(&row, &cols, i + 1, lines[i], generate, dated, log);
+            read_row(&row, cols, i + 1, lines[i], generate, dated, log);
             i += 1;
         }
-        // Rows after a stray blank line, with no header of their own, still
-        // belong to this table.
         let next = (i..lines.len()).find(|&j| !lines[j].trim().is_empty());
         match next {
             Some(j) if lines[j].trim().starts_with('|') && !is_table_start(lines, j) => i = j,
             _ => return i,
         }
     }
+}
+
+/// Rows with no header of their own after something that is not a blank
+/// line, such as a heading or a paragraph inside a log's table. They carry
+/// on the last table when they have its width; otherwise each is reported,
+/// never dropped. Returns the line after them.
+fn parse_orphan_rows(
+    lines: &[&str],
+    start: usize,
+    last: Option<&Columns>,
+    generate: Option<&str>,
+    dated: &mut Vec<usize>,
+    log: &mut ParsedLog,
+) -> usize {
+    let width = cells(lines[start]).len();
+    if let Some(cols) = last.filter(|c| c.width == width) {
+        return parse_rows(lines, start, cols, generate, dated, log);
+    }
+    let mut i = start;
+    while i < lines.len() && lines[i].trim().starts_with('|') && !is_table_start(lines, i) {
+        log.unparsed.push(Unparsed {
+            line: i + 1,
+            reason: "row outside a table".to_string(),
+            snippet: snippet(lines[i]),
+        });
+        i += 1;
+    }
+    i
+}
+
+/// A line that opens or closes a fenced code block.
+fn is_fence(line: &str) -> bool {
+    line.starts_with("```") || line.starts_with("~~~")
 }
 
 /// Strip bold and strike-through marks; `true` when the text was struck.
