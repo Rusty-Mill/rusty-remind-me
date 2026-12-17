@@ -5,11 +5,11 @@ Dated entries, newest first. One entry per merged pull request.
 ## 2026-12-17 — decisions import keeps table rows after a heading (Mill Board #1712)
 
 ### Fixed
-- `decisions import` silently dropped table rows that come after a heading or a paragraph with no header row of their own. rusty_fuse's log has a `### Provenance clarification for D16` note inside its table, and its dry run lost D17 to D25, D1096 and D1108 to D1112. Such rows now carry on the last table when they have its width; a row that fits no table is reported under Unparsed as `row outside a table`, never dropped.
-- `|` lines inside a fenced code block are not read as orphan rows.
+- `decisions import` silently dropped table rows that come after a heading or a paragraph with no header row of their own. rusty_fuse's log has a `### Provenance clarification for D16` note inside its table, and its dry run lost D17 to D25, D1096 and D1108 to D1112. Each such row now carries on the last table when it has that table's width; any other row is reported under Unparsed as `row outside a table`, never dropped. The width is checked row by row, so one wrong row neither lets the next through unchecked nor reports a valid one.
+- A table inside a fenced code block is an example and no longer imports. A fence closes only on its opener's marker (backticks or tildes), at least as long, with nothing after it.
 
 ### Tests
-- Rows after a heading carry on the table; rows of another width, or with no table before them, are reported; pipe lines in a code block are neither.
+- Rows after a heading carry on the table; mixed-width continuation rows in both orders; rows with no table before them; complete tables in ```` ``` ````, `~~~` and longer fences; a different or shorter marker not closing a fence.
 
 ## 2026-12-16 — export filters rows by tag or ref prefix (Mill Board #1712, D1154, D1155)
 

@@ -886,18 +886,24 @@ pub fn parse_log_with(text: &str, options: &RefOptions) -> ParsedLog {
     let mut dated = Vec::new();
     let generate = options.generate.as_deref();
     let mut last: Option<Columns> = None;
-    let mut fenced = false;
+    let mut fence: Option<Fence> = None;
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i].trim();
-        if is_fence(line) {
-            fenced = !fenced;
+        if let Some(open) = fence {
+            // A table inside a code block is an example, never a decision.
+            if closes_fence(line, open) {
+                fence = None;
+            }
+            i += 1;
+        } else if let Some(open) = opens_fence(line) {
+            fence = Some(open);
             i += 1;
         } else if is_table_start(&lines, i) {
             let (next, cols) = parse_table(&lines, i, generate, &mut dated, &mut log);
             last = Some(cols);
             i = next;
-        } else if !fenced && line.starts_with('|') {
+        } else if line.starts_with('|') {
             i = parse_orphan_rows(&lines, i, last.as_ref(), generate, &mut dated, &mut log);
         } else {
             i += 1;
@@ -1173,9 +1179,10 @@ fn parse_rows(
 }
 
 /// Rows with no header of their own after something that is not a blank
-/// line, such as a heading or a paragraph inside a log's table. They carry
-/// on the last table when they have its width; otherwise each is reported,
-/// never dropped. Returns the line after them.
+/// line, such as a heading or a paragraph inside a log's table. Each row
+/// with the last table's width carries on that table; any other row is
+/// reported, never dropped. Like a table's own rows, they run on across
+/// stray blank lines. Returns the line after them.
 fn parse_orphan_rows(
     lines: &[&str],
     start: usize,
@@ -1184,25 +1191,52 @@ fn parse_orphan_rows(
     dated: &mut Vec<usize>,
     log: &mut ParsedLog,
 ) -> usize {
-    let width = cells(lines[start]).len();
-    if let Some(cols) = last.filter(|c| c.width == width) {
-        return parse_rows(lines, start, cols, generate, dated, log);
-    }
     let mut i = start;
-    while i < lines.len() && lines[i].trim().starts_with('|') && !is_table_start(lines, i) {
-        log.unparsed.push(Unparsed {
-            line: i + 1,
-            reason: "row outside a table".to_string(),
-            snippet: snippet(lines[i]),
-        });
-        i += 1;
+    loop {
+        while i < lines.len() && lines[i].trim().starts_with('|') && !is_table_start(lines, i) {
+            let row = cells(lines[i]);
+            match last.filter(|c| c.width == row.len()) {
+                Some(cols) => read_row(&row, cols, i + 1, lines[i], generate, dated, log),
+                None => log.unparsed.push(Unparsed {
+                    line: i + 1,
+                    reason: "row outside a table".to_string(),
+                    snippet: snippet(lines[i]),
+                }),
+            }
+            i += 1;
+        }
+        let next = (i..lines.len()).find(|&j| !lines[j].trim().is_empty());
+        match next {
+            Some(j) if lines[j].trim().starts_with('|') && !is_table_start(lines, j) => i = j,
+            _ => return i,
+        }
     }
-    i
 }
 
-/// A line that opens or closes a fenced code block.
-fn is_fence(line: &str) -> bool {
-    line.starts_with("```") || line.starts_with("~~~")
+/// An open fenced code block: its marker and how many of it opened it.
+#[derive(Clone, Copy)]
+struct Fence {
+    marker: char,
+    len: usize,
+}
+
+/// The fence `line` opens, if any: three or more backticks or tildes. A
+/// backtick fence's info string holds no backtick, as in CommonMark.
+fn opens_fence(line: &str) -> Option<Fence> {
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = line.chars().take_while(|&c| c == marker).count();
+    let info = &line[len..];
+    match len >= 3 && !(marker == '`' && info.contains('`')) {
+        true => Some(Fence { marker, len }),
+        false => None,
+    }
+}
+
+/// Whether `line` closes `open`: the same marker, at least as many, and
+/// nothing after them.
+fn closes_fence(line: &str, open: Fence) -> bool {
+    let len = line.chars().take_while(|&c| c == open.marker).count();
+    len >= open.len && line[len..].trim().is_empty()
 }
 
 /// Strip bold and strike-through marks; `true` when the text was struck.

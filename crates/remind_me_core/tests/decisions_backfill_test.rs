@@ -97,12 +97,62 @@ fn rows_that_fit_no_table_are_reported_not_dropped() {
     assert_eq!(headless.unparsed[0].reason, "row outside a table");
 }
 
+fn refs(log: &remind_me_core::decisions_backfill::ParsedLog) -> Vec<&str> {
+    log.entries
+        .iter()
+        .map(|e| e.decision_ref.as_str())
+        .collect()
+}
+
+fn unparsed_lines(log: &remind_me_core::decisions_backfill::ParsedLog) -> Vec<usize> {
+    log.unparsed.iter().map(|u| u.line).collect()
+}
+
+/// A row with the last table's width carries it on, whatever the row
+/// before it was; a row of another width is reported, in either order.
 #[test]
-fn pipe_lines_in_a_code_block_are_neither_rows_nor_reported() {
-    let log =
-        parse_log("| # | Decision |\n|---|---|\n| D1 | First |\n\n```\n| D9 | Example |\n```\n");
-    assert_eq!(log.entries.len(), 1);
-    assert!(log.unparsed.is_empty(), "{:?}", log.unparsed);
+fn each_continuation_row_is_checked_for_the_tables_width() {
+    let head = "| # | Decision | Why |\n|---|---|---|\n| D1 | First | Because |\n\n## Note\n\n";
+    let valid_first = parse_log(&format!("{head}| D2 | Fits | Yes |\n| D3 | Too narrow |\n"));
+    assert_eq!(refs(&valid_first), ["D1", "D2"]);
+    assert_eq!(unparsed_lines(&valid_first), [8]);
+    let wrong_first = parse_log(&format!("{head}| D3 | Too narrow |\n| D2 | Fits | Yes |\n"));
+    assert_eq!(refs(&wrong_first), ["D1", "D2"]);
+    assert_eq!(unparsed_lines(&wrong_first), [7]);
+    assert!(wrong_first
+        .unparsed
+        .iter()
+        .all(|u| u.reason == "row outside a table"));
+}
+
+/// A whole table inside a code block is an example: it imports nothing
+/// and is not reported, and the real table after the block still reads.
+#[test]
+fn a_complete_table_in_a_code_block_is_an_example() {
+    for marker in ["```", "~~~", "````markdown"] {
+        let close = &marker[..marker.find('m').unwrap_or(marker.len())];
+        let log = parse_log(&format!(
+            "{marker}\n| # | Decision | Why |\n|---|---|---|\n| D9 | Example | Shown |\n{close}\n\n\
+             | # | Decision | Why |\n|---|---|---|\n| D1 | Real | Because |\n"
+        ));
+        assert_eq!(refs(&log), ["D1"], "{marker}");
+        assert!(log.unparsed.is_empty(), "{marker}: {:?}", log.unparsed);
+    }
+}
+
+/// Only the opener's own marker, at least as long, closes a code block.
+#[test]
+fn a_different_or_shorter_fence_does_not_close_the_block() {
+    let table = "| # | Decision | Why |\n|---|---|---|\n| D9 | Example | Shown |\n";
+    for (open, wrong) in [("```", "~~~"), ("~~~", "```"), ("````", "```")] {
+        let log = parse_log(&format!(
+            "{open}\n{wrong}\n{table}{open}\n\n| # | Decision | Why |\n|---|---|---|\n| D1 | Real | Because |\n"
+        ));
+        assert_eq!(refs(&log), ["D1"], "{open} then {wrong}");
+        assert!(log.unparsed.is_empty(), "{:?}", log.unparsed);
+    }
+    let unclosed = parse_log(&format!("```\n{table}~~~\n"));
+    assert!(unclosed.entries.is_empty());
 }
 
 #[test]
