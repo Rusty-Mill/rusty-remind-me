@@ -81,6 +81,9 @@ pub enum Op {
         /// Which view; `decisions` for a client that names none.
         #[serde(default)]
         template: crate::decisions_log::Template,
+        /// Keep or drop rows by tag or ref prefix (D1155).
+        #[serde(default)]
+        filter: Option<crate::export_filter::ExportFilter>,
     },
     Search {
         input: MemorySearchInput,
@@ -468,6 +471,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             project,
             include_superseded,
             template,
+            filter,
         } => to_value(
             crate::decisions_log::export_template(
                 store,
@@ -475,6 +479,7 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
                 &crate::decisions_log::DecisionsQuery {
                     project: project.clone(),
                     include_superseded: *include_superseded,
+                    filter: filter.clone(),
                 },
             )
             .map(|log| log.markdown),

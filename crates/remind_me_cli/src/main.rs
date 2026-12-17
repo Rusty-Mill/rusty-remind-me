@@ -1134,13 +1134,17 @@ fn daemon_plan<T: serde::de::DeserializeOwned>(
 
 const EXPORT_USAGE: &str = "\
 Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
+                              [--only <F> | --except <F>]
                               [--include-superseded] [--out <PATH> [--check]]
        rusty-remind-me export --verify <PATH>
   Renders one project's view; prints to stdout unless --out names a file.
   TEMPLATE is decisions (the markdown DECISIONS.md log), questions (the
   OPEN_QUESTIONS.md list: open, then answered, then abandoned) or
   decisions_jsonl (one JSON object per decision, non-live ones included
-  with \"live\": false). --include-superseded applies to decisions only. --check writes nothing: it exits 0 when
+  with \"live\": false). --include-superseded applies to decisions only.
+  --only F keeps, --except F drops, the rows F matches: F is tag:<T>
+  (metadata.tag, brackets and case ignored; decisions only) or ref:<P>
+  (a ref that starts with P and a space). --check writes nothing: it exits 0 when
   PATH already holds the rendered log, else prints \"stale: PATH\" and
   exits 1 (a missing file is stale). It reads through a daemon that is
   already running and fails closed without one. A markdown export ends with
@@ -1184,6 +1188,8 @@ struct ExportArgs {
     out: Option<std::path::PathBuf>,
     /// Compare `out` with the rendered log instead of writing it (D178).
     check: bool,
+    /// `--only` or `--except` (D1155).
+    filter: Option<remind_me_core::export_filter::ExportFilter>,
 }
 
 /// `export`'s flags. `--template` is required: one of
@@ -1194,6 +1200,7 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
     let mut include_superseded = false;
     let mut out: Option<std::path::PathBuf> = None;
     let mut check = false;
+    let mut filter: Option<remind_me_core::export_filter::ExportFilter> = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -1211,6 +1218,18 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
             "--template" => template = Some(flag_value(args, i, flag, EXPORT_USAGE)?),
             "--project" => project = Some(flag_value(args, i, flag, EXPORT_USAGE)?),
             "--out" => out = Some(flag_value(args, i, flag, EXPORT_USAGE)?.into()),
+            "--only" | "--except" => {
+                if filter.is_some() {
+                    return Err(format!(
+                        "Error: one --only or --except per export.\n{EXPORT_USAGE}"
+                    ));
+                }
+                let value = flag_value(args, i, flag, EXPORT_USAGE)?;
+                filter = Some(
+                    remind_me_core::export_filter::ExportFilter::parse(flag, &value)
+                        .map_err(|why| format!("Error: {why}.\n{EXPORT_USAGE}"))?,
+                );
+            }
             other => {
                 return Err(format!(
                     "Error: unexpected argument {other:?}.\n{EXPORT_USAGE}"
@@ -1236,12 +1255,20 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
     if check && out.is_none() {
         return Err(format!("Error: --check needs --out.\n{EXPORT_USAGE}"));
     }
+    if template == remind_me_core::decisions_log::Template::Questions
+        && filter.as_ref().is_some_and(|f| f.is_tag())
+    {
+        return Err(format!(
+            "Error: a tag: filter applies to decisions only; questions carry no tag.\n{EXPORT_USAGE}"
+        ));
+    }
     Ok(ExportArgs {
         template,
         project,
         include_superseded,
         out,
         check,
+        filter,
     })
 }
 
@@ -1497,6 +1524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     project: parsed.project,
                     include_superseded: parsed.include_superseded,
                     template: parsed.template,
+                    filter: parsed.filter,
                 };
                 // `--check` promises to write nothing, and opening the store
                 // runs housekeeping that writes: it reads through a daemon
@@ -3018,6 +3046,7 @@ mod tests {
                 include_superseded: true,
                 out: Some("D.md".into()),
                 check: false,
+                filter: None,
             })
         );
         for (name, template) in [
@@ -3066,6 +3095,52 @@ mod tests {
         ] {
             assert!(parse_export_args(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn export_takes_one_only_or_except_filter() {
+        use remind_me_core::export_filter::{ExportFilter, FilterKey};
+        let parse = |extra: &[&str]| {
+            let mut all = vec!["--template", "decisions", "--project", "mill"];
+            all.extend_from_slice(extra);
+            parse_export_args(&args(&all)).map(|a| a.filter)
+        };
+        assert_eq!(
+            parse(&["--only", "tag:default"]),
+            Ok(Some(ExportFilter::Only(FilterKey::Tag("default".into()))))
+        );
+        assert_eq!(
+            parse(&["--except", "ref:gui-design"]),
+            Ok(Some(ExportFilter::Except(FilterKey::Ref(
+                "gui-design".into()
+            ))))
+        );
+        for bad in [
+            &["--only", "tag:default", "--except", "tag:stated"][..],
+            &["--only", "default"],
+            &["--only", "tag:"],
+            &["--only"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_export_args(&args(&[
+            "--template",
+            "questions",
+            "--project",
+            "mill",
+            "--only",
+            "tag:default"
+        ]))
+        .is_err());
+        assert!(parse_export_args(&args(&[
+            "--template",
+            "questions",
+            "--project",
+            "mill",
+            "--only",
+            "ref:gui-design"
+        ]))
+        .is_ok());
     }
 
     #[test]
