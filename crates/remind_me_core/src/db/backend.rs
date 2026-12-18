@@ -609,7 +609,7 @@ mod tests {
             std::env::temp_dir().join(format!("remind_me_backend_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Database::open(dir.join("memory.db")).unwrap();
+        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
         (db, dir)
     }
 
@@ -671,7 +671,7 @@ mod tests {
         assert!(write_page(&db.store(), Fault::JournalSync, false).is_err());
         refuses_everyone(&db);
         drop(db);
-        let db = crate::db::Database::open(dir.join("memory.db")).unwrap();
+        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
         assert_eq!(page_state(&db.store()).unwrap(), (true, true));
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -686,7 +686,7 @@ mod tests {
         assert!(write_page(&db.store(), Fault::JournalWritePrefix(7), false).is_err());
         refuses_everyone(&db);
         drop(db);
-        let db = crate::db::Database::open(dir.join("memory.db")).unwrap();
+        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
         assert_eq!(page_state(&db.store()).unwrap(), (false, false));
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -702,7 +702,7 @@ mod tests {
         assert!(gave_up.unwrap_err().to_string().contains("give up"));
         refuses_everyone(&db);
         drop(db);
-        let db = crate::db::Database::open(dir.join("memory.db")).unwrap();
+        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
         assert_eq!(page_state(&db.store()).unwrap(), (false, false));
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();

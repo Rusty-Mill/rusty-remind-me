@@ -1,7 +1,7 @@
 //! Which store a database opens (R4, card #1756; D1007).
 //!
-//! `REMIND_ME_STORE` picks `engine` (the default, today's behaviour) or
-//! `sqlite`. The setting feeds which files a node opens, so it is an
+//! `REMIND_ME_STORE` picks `sqlite` (the default) or `engine` (the store
+//! being retired; slice 1 of card #1756 phase H flipped the default). The setting feeds which files a node opens, so it is an
 //! identity: set but blank, or any other value, is refused with the value
 //! named, never read as the default (that would open an empty store beside
 //! the real one).
@@ -17,9 +17,9 @@ pub const ENV: &str = "REMIND_ME_STORE";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StoreKind {
     /// The multimodal engine directory, `memory.engine`.
-    #[default]
     Engine,
     /// One SQLite file in a directory, `memory.sqlite`.
+    #[default]
     Sqlite,
 }
 
@@ -32,16 +32,18 @@ impl StoreKind {
         }
     }
 
-    /// The kind [`ENV`] names: [`StoreKind::Engine`] when unset.
+    /// The kind [`ENV`] names, `None` when it is unset: an unset node picks
+    /// by what is on disk ([`Database::open`](crate::db::Database::open)),
+    /// a set one is taken at its word.
     ///
     /// # Errors
     ///
     /// [`StoreError::Invalid`] naming the value when it is blank, not
     /// Unicode or not a store.
-    pub fn from_env() -> Result<Self> {
+    pub fn from_env() -> Result<Option<Self>> {
         match std::env::var_os(ENV) {
-            None => Ok(Self::default()),
-            Some(raw) => Self::parse(&raw),
+            None => Ok(None),
+            Some(raw) => Self::parse(&raw).map(Some),
         }
     }
 
@@ -97,8 +99,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_engine() {
-        assert_eq!(StoreKind::default(), StoreKind::Engine);
+    fn the_default_is_sqlite() {
+        assert_eq!(StoreKind::default(), StoreKind::Sqlite);
     }
 
     #[test]
@@ -106,6 +108,84 @@ mod tests {
         let db = Path::new("/n/memory.db");
         assert_eq!(StoreKind::Engine.dir(db), Path::new("/n/memory.engine"));
         assert_eq!(StoreKind::Sqlite.dir(db), Path::new("/n/memory.sqlite"));
+    }
+
+    fn node_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "remind_me_default_{tag}_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// With no setting, a node that has nothing yet starts on a fresh SQLite
+    /// store, and the next start reopens it.
+    #[test]
+    fn an_unset_fresh_node_creates_sqlite_and_reopens_it() {
+        let dir = node_dir("fresh");
+        let path = dir.join("memory.db");
+        let db = crate::db::Database::open_default(&path).unwrap();
+        assert_eq!(db.store().path(), Some(path.as_path()));
+        drop(db);
+        assert!(sqlite_dir(&path).join(crate::db::sqlite::FILE).is_file());
+        assert!(!engine_dir(&path).exists());
+        crate::db::Database::open_default(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With no setting, a node that still has an engine store or an old
+    /// SQLite file is refused with the remedy, and nothing is created beside
+    /// it: an empty SQLite store must never pass for the node's data.
+    #[test]
+    fn an_unset_node_with_an_engine_or_old_file_is_refused_and_left_alone() {
+        let dir = node_dir("legacy");
+        let path = dir.join("memory.db");
+        std::fs::create_dir_all(engine_dir(&path)).unwrap();
+        let err = crate::db::Database::open_default(&path).err().unwrap();
+        let text = err.to_string();
+        assert!(text.contains(ENV) && text.contains("engine"), "{text}");
+        assert!(!sqlite_dir(&path).exists(), "nothing created");
+        std::fs::remove_dir_all(engine_dir(&path)).unwrap();
+
+        std::fs::write(&path, b"an old sqlite file").unwrap();
+        assert!(crate::db::Database::open_default(&path).is_err());
+        assert!(!sqlite_dir(&path).exists(), "nothing created");
+        assert_eq!(std::fs::read(&path).unwrap(), b"an old sqlite file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A half-present store or an unreadable probe is not a new node: nothing
+    /// is created beside it.
+    #[test]
+    fn an_unset_node_with_an_ambiguous_path_is_refused_and_left_alone() {
+        let dir = node_dir("ambiguous");
+        let path = dir.join("memory.db");
+        std::fs::create_dir_all(sqlite_dir(&path)).unwrap();
+        assert!(crate::db::Database::open_default(&path).is_err());
+        assert_eq!(std::fs::read_dir(sqlite_dir(&path)).unwrap().count(), 0);
+        std::fs::remove_dir_all(sqlite_dir(&path)).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("gone"), engine_dir(&path)).unwrap();
+            assert!(crate::db::Database::open_default(&path).is_err());
+            assert!(!sqlite_dir(&path).exists(), "nothing created");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With no setting, a node that has both a SQLite store and an old engine
+    /// directory opens the SQLite store, as the migrated hive node does.
+    #[test]
+    fn an_unset_node_with_a_sqlite_store_opens_it_beside_a_leftover_engine() {
+        let dir = node_dir("both");
+        let path = dir.join("memory.db");
+        crate::db::Database::create_sqlite(&path).unwrap();
+        std::fs::create_dir_all(engine_dir(&path)).unwrap();
+        crate::db::Database::open_default(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A missing expected store fails and creates nothing, not even its

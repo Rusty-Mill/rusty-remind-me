@@ -308,13 +308,12 @@ pub use crate::sync_state_conformance;
 mod tests {
     use super::*;
     use crate::db::engine;
-    use crate::db::Database;
 
     /// The facade reaches the engine through the port, and a send sent again
     /// replaces its record in the engine's send table.
     #[test]
     fn sends_replace_and_the_facade_reads_through_the_port() {
-        let db = Database::open_in_memory().unwrap();
+        let db = crate::db::engine::testing::database();
         let store = db.store();
         let state = SyncState::new(&store);
         state.set_flag("k", "1").unwrap();

@@ -115,7 +115,7 @@ fn an_in_memory_database_has_no_path_or_backup_directory() {
 fn an_on_disk_database_reports_its_path_and_size() {
     let dir = scratch("ondisk");
     let path = dir.join("memories.db");
-    let db = Database::open(&path).unwrap();
+    let db = Database::open_engine(&path).unwrap();
     let store = db.store();
     add(&store, "a memory");
 
@@ -149,7 +149,7 @@ fn an_on_disk_database_reports_its_path_and_size() {
 fn backups_are_inventoried_newest_first() {
     let dir = scratch("backups");
     let path = dir.join("memories.db");
-    let db = Database::open(&path).unwrap();
+    let db = Database::open_engine(&path).unwrap();
     let store = db.store();
     add(&store, "a memory");
 
@@ -271,7 +271,7 @@ fn the_report_names_the_build_that_produced_it() {
 fn a_legacy_file_beside_the_engine_directory_is_flagged() {
     let dir = scratch("legacy");
     let path = dir.join("memories.db");
-    let db = Database::open(&path).unwrap();
+    let db = Database::open_engine(&path).unwrap();
     let store = db.store();
     add(&store, "a memory");
     // Opened and copied once, then left behind: the stale SQLite file.
