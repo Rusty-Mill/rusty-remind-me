@@ -351,6 +351,9 @@ impl Database {
     #[cfg(feature = "engine")]
     pub fn open_engine<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
+        // The same fence `open` applies first (D229): a stripped store must not
+        // be read back as text in shadow or off.
+        crate::dialog_strip::refuse_unless_primary(path)?;
         if node_mode::from_env()? {
             return Err(StoreError::Invalid(format!(
                 "{} needs {}=sqlite: the engine cannot be opened without writing",
