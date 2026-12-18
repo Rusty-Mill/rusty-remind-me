@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-18 — drift check covers Expert-Agents (Mill Board #1712)
+
+### Changed
+- `scripts/check_export_drift.sh` also checks baileyrd/Expert-Agents, whose `docs/handoff/DECISIONS.md` and `OPEN_QUESTIONS.md` became remind-me exports in Expert-Agents #39 (map `docs/handoff/packs.tsv`, project `expert-agents`).
+
 ## 2026-12-17 — decisions import keeps table rows after a heading (Mill Board #1712)
 
 ### Fixed

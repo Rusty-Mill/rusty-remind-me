@@ -88,6 +88,7 @@ trap 'rm -rf "$work"; "$podman" exec "$container" rm -rf "$inbox" || true' EXIT
 repos=(
   "rusty-remind-me https://github.com/Rusty-Mill/rusty-remind-me docs/handoff/packs.tsv"
   "rusty_mill https://github.com/Rusty-Mill/rusty_mill docs/projects/packs.tsv"
+  "Expert-Agents https://github.com/baileyrd/Expert-Agents docs/handoff/packs.tsv"
 )
 
 failed=0
