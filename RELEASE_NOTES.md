@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-18 — open questions keep their blocking condition (Mill Board #1712, D1180)
+
+### Added
+- A question may carry `metadata.blocking_until` (text). The questions export renders its blocking cell as `n until <text>`, for example `- [ ] Q3 (2026-11-20, n until Phase 3): …`. `blocking` itself stays `y` or `n`, so validation and the blocking view are unchanged. Without the key a line renders as before; answered and abandoned lines ignore it. Lets hand-written packs such as rusty_fuse's keep conditions like "n until Phase 3" when they become generated files.
+
+### Tests
+- Unit tests for a line with and without `blocking_until`, and an answered line.
+
 ## 2026-12-18 — drift check covers Expert-Agents (Mill Board #1712)
 
 ### Changed
