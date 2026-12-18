@@ -71,6 +71,11 @@ class LossesTest(unittest.TestCase):
             ["Q3: blocking condition lost: 'n until Phase 3 (QA): sign-off and release approval'"],
         )
 
+    def test_dateless_cell_keeps_its_commas(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until QA, then wait until release): Who owns it?\n"
+        new = "- [ ] Q3 (n until QA, then wait until release): Who owns it?\n"
+        self.assertEqual(losses(old, new, DECISIONS), [])
+
     def test_missing_question_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])

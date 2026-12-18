@@ -63,6 +63,23 @@ class Listed:
     until: str | None = None
 
 
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2},\s*")
+FLAG_START = re.compile(r"^[yn](?:$|[\s;])")
+
+
+def without_date(cell: str) -> str:
+    """A blocking cell without its leading "when" part (a date, or "scheduled").
+
+    The cell is "<when>, <blocking>" or just "<blocking>"; the first part is
+    dropped only when what follows it starts with a y or n flag, so commas
+    inside a dateless condition survive.
+    """
+    if DATE.match(cell):
+        return DATE.sub("", cell, count=1).strip()
+    head, sep, rest = cell.partition(", ")
+    return rest.strip() if sep and FLAG_START.match(rest.strip()) else cell.strip()
+
+
 def balanced(line: str, start: int) -> str | None:
     """The text from `start` up to the ")" that closes the "(" before it.
 
@@ -90,8 +107,7 @@ def asked(text: str) -> dict[str, Asked]:
         note = balanced(line, match.end())
         if note is None:
             continue
-        parts = [p.strip() for p in note.split(",", 1)]
-        note = parts[1] if len(parts) == 2 else parts[0]
+        note = without_date(note)
         flag = note[:1] if note[:1] in {"y", "n"} else ""
         found[match["ref"]] = Asked(flag, "" if note in {"y", "n"} else note)
     return found
@@ -112,7 +128,7 @@ def rendered_until(line: str) -> str | None:
     cell = balanced(line, match.end()) if match else None
     if cell is None:
         return None
-    note = cell.split(", ", 1)[-1]
+    note = without_date(cell)
     return note if " until " in note else None
 
 
