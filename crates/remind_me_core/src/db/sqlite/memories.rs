@@ -9,14 +9,13 @@
 
 use super::{sqlite_error, SqliteTables};
 use crate::db::derived::Origin;
-use crate::db::engine::memories::{
-    distinct, is_after, newest_in_window, queued_operation, Edit, MemoryRow,
-};
-use crate::db::engine::outbox::now_iso;
 use crate::db::memories::{
     by_fields, hydrate, merged_page, tags_json, AccessInputs, CreatedMemory, KeywordFilter,
     ListFilter, MemoryEdit, MemoryStore, NewMemory, PageFilter, PageKey, SyncView, Triple,
 };
+use crate::db::memory_row::MemoryRow;
+use crate::db::row_rules::now_iso;
+use crate::db::row_rules::{distinct, is_after, newest_in_window, queued_operation, Edit};
 use crate::db::{Result, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
 use crate::testing::MEMORY_COLUMNS;
@@ -989,7 +988,7 @@ impl MemoryStore for SqliteTables {
 
     fn apply_edit(&mut self, id: &str, edit: &MemoryEdit) -> Result<()> {
         self.update_memory(id, Origin::Local, |row| {
-            crate::db::engine::memories::apply_edit_to(row, edit);
+            crate::db::row_rules::apply_edit_to(row, edit);
             Ok(())
         })
     }
@@ -1258,7 +1257,7 @@ impl MemoryStore for SqliteTables {
         let ids = self.ids("doc_id = ?1", &[text(doc_id)])?;
         for id in &ids {
             self.update_memory(id, Origin::Local, |row| {
-                crate::db::engine::memories::stamp_ingest(row, marker)
+                crate::db::row_rules::stamp_ingest(row, marker)
             })?;
         }
         Ok(ids.len())

@@ -256,7 +256,7 @@ mod tests {
         row.memory_type = "dead_end".into();
         row.metadata = json!({ "tried": tried, "why_failed": "it broke", "cost": 30 });
         row.project = project.map(str::to_string);
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     fn now() -> DateTime<Utc> {

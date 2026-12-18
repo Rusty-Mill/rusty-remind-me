@@ -249,7 +249,7 @@ mod tests {
 
     fn mem(id: &str, created: &str) -> Memory {
         let new = crate::db::memories::NewMemory::new(id, id, created);
-        crate::db::engine::memories::MemoryRow::from_new(&new).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&new).to_memory()
     }
 
     fn t(s: &str) -> DateTime<Utc> {

@@ -417,7 +417,7 @@ mod tests {
         let mut row = NewMemory::new(id, format!("we chose {id}"), NOW);
         row.memory_type = DECISION.into();
         row.metadata = metadata;
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     fn insert(store: &Store<'_>, id: &str, f: impl FnOnce(&mut NewMemory)) {

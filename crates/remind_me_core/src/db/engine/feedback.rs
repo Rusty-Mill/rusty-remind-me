@@ -6,6 +6,7 @@ use super::core::{Change, CoreTables};
 use super::memories::{self, MemoryRow};
 use super::{core_ref, engine_error, engine_id, EngineTables};
 use crate::db::feedback::{FeedbackEvent, FeedbackStore, Importance, ReviewFilter};
+pub(crate) use crate::db::row_rules::days_since;
 use crate::db::Result;
 use crate::models::RecalibrateCandidate;
 use rusty_multimodal_db_engine::generic::query::{FilterEq, GetById};
@@ -74,27 +75,6 @@ fn events_of(core: &CoreTables, memory_id: &str) -> Vec<FeedbackRecord> {
             .collect();
     events.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
     events
-}
-
-/// Days from `timestamp` to `now`, as `julianday('now') - julianday(ts)`
-/// computes them, or `None` where SQLite's `julianday` would be `NULL`.
-pub(crate) fn days_since(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f64> {
-    use chrono::{NaiveDate, NaiveDateTime};
-    let at = chrono::DateTime::parse_from_rfc3339(timestamp)
-        .map(|t| t.naive_utc())
-        .ok()
-        .or_else(|| {
-            ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
-                .iter()
-                .find_map(|f| NaiveDateTime::parse_from_str(timestamp, f).ok())
-        })
-        .or_else(|| {
-            NaiveDate::parse_from_str(timestamp, "%Y-%m-%d")
-                .ok()
-                .and_then(|d| d.and_hms_opt(0, 0, 0))
-        })?;
-    let micros = (now.naive_utc() - at).num_microseconds()?;
-    Some(micros as f64 / 86_400_000_000.0)
 }
 
 /// The memories `filter` makes due for review: live, unsuperseded, weighty

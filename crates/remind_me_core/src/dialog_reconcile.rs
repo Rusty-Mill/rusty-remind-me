@@ -623,7 +623,7 @@ mod tests {
         let mut row = crate::db::memories::NewMemory::new("mem_later", body, at);
         row.category = DIALOG_CATEGORY.into();
         row.session_id = session.map(str::to_owned);
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     #[test]

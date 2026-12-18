@@ -3,8 +3,8 @@
 
 use super::memories::rows_where;
 use super::{sqlite_error, SqliteTables};
-use crate::db::engine::imports::extracted_text;
 use crate::db::imports::{DbsKey, DbsTracked, ImportStore};
+use crate::db::row_rules::extracted_text;
 use crate::db::{Result, StoreError};
 use rusqlite::params;
 use std::collections::HashMap;

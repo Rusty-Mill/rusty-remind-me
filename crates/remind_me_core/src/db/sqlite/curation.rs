@@ -8,11 +8,11 @@ use crate::db::curation::{
     Backlog, CaptureActivity, CaptureRow, CurationStore, ImportRow, NormalizationSource,
     RefineObservation,
 };
-use crate::db::engine::curation::{
+use crate::db::memory_row::MemoryRow;
+use crate::db::row_rules::{
     capture_revisions, count_settled_captures, drawn_at, pairs_in, same_claim, same_project,
     standing_decision, tags, undecomposed_rows_in, unnormalized_in,
 };
-use crate::db::engine::memories::MemoryRow;
 use crate::db::{Result, StoreError};
 use crate::models::{ContradictionSide, Memory};
 use std::collections::{BTreeMap, BTreeSet};

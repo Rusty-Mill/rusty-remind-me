@@ -183,8 +183,8 @@ fn upgrade(path: &Path) -> Result<MemoryTable> {
 mod tests {
     use super::*;
     use crate::db::engine::engine_id;
-    use crate::db::engine::memories::MemoryRow;
     use crate::db::memories::NewMemory;
+    use crate::db::memory_row::MemoryRow;
     use rusty_multimodal_db_engine::durability::record_blob::TEMP_SUFFIX;
     use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
     use rusty_multimodal_db_engine::generic::{insert_log, record_blob, GenericMmapStore};

@@ -3,9 +3,9 @@
 use super::memories::rows_where;
 use super::{sqlite_error, SqliteTables};
 use crate::db::derived::Origin;
-use crate::db::engine::feedback::days_since;
-use crate::db::engine::memories::MemoryRow;
 use crate::db::feedback::{FeedbackEvent, FeedbackStore, Importance, ReviewFilter};
+use crate::db::memory_row::MemoryRow;
+use crate::db::row_rules::days_since;
 use crate::db::{Result, StoreError};
 use crate::models::RecalibrateCandidate;
 use rusqlite::params;

@@ -4,8 +4,8 @@
 use super::imports::json_list;
 use super::memories::{memory_row, rows_where, text};
 use super::{sqlite_error, SqliteTables};
-use crate::db::engine::related::relative;
 use crate::db::related::{CoRetrieved, DocumentChunk, EntityRelative, RelatedStore};
+use crate::db::row_rules::relative;
 use crate::db::Result;
 use crate::testing::MEMORY_COLUMNS;
 use rusqlite::params;

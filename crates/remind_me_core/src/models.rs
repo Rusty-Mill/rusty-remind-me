@@ -2770,7 +2770,7 @@ mod tests {
             let mut new = NewMemory::new(id, content, "2026-11-21T10:00:00Z");
             new.category = DIALOG_CATEGORY.into();
             new.metadata = serde_json::json!({"type": CONTINUATION_TYPE, SEQUENCE_KEY: sequence});
-            crate::db::engine::memories::MemoryRow::from_new(&new).to_memory()
+            crate::db::memory_row::MemoryRow::from_new(&new).to_memory()
         };
         let mut first = row("mem_first", 0, "**user:** one");
         first.metadata = serde_json::json!({"type": "dialog"});

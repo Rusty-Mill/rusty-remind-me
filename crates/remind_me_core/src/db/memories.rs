@@ -12,7 +12,7 @@
 //! a [`NewMemory`] or a field value.
 
 use super::backend::BackendLock;
-use super::engine::memories::MemoryRow;
+use super::memory_row::MemoryRow;
 use super::{Result, Store, StoreError};
 use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory};
 use crate::sync::TOMBSTONE_CONTENT;

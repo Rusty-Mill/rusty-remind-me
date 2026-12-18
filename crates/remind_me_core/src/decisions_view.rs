@@ -350,8 +350,8 @@ fn entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::engine::memories::MemoryRow;
     use crate::db::memories::NewMemory;
+    use crate::db::memory_row::MemoryRow;
     use serde_json::json;
 
     fn now() -> DateTime<Utc> {

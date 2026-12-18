@@ -108,7 +108,7 @@ mod tests {
 
     fn memory(metadata: serde_json::Value) -> Memory {
         let new = crate::db::memories::NewMemory::new("m", "m", "2026-12-16T00:00:00Z");
-        let mut memory = crate::db::engine::memories::MemoryRow::from_new(&new).to_memory();
+        let mut memory = crate::db::memory_row::MemoryRow::from_new(&new).to_memory();
         memory.metadata = metadata;
         memory
     }

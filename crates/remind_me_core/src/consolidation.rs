@@ -908,7 +908,7 @@ mod tests {
     fn row(id: &str, metadata: Json, memory_type: Option<&str>, outcome: Option<&str>) -> Memory {
         let mut row = crate::db::memories::NewMemory::new(id, id, "2026-11-15T00:00:00Z");
         row.metadata = metadata;
-        let mut m = crate::db::engine::memories::MemoryRow::from_new(&row).to_memory();
+        let mut m = crate::db::memory_row::MemoryRow::from_new(&row).to_memory();
         m.memory_type = memory_type.map(str::to_string);
         m.outcome = outcome.map(str::to_string);
         m

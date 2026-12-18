@@ -3,7 +3,7 @@
 
 use super::memories::{rows_where, text};
 use super::SqliteTables;
-use crate::db::engine::analytics::utc_day;
+use crate::db::row_rules::utc_day;
 use crate::db::stats::{decode_json, encode_json, GroupBy, SnapshotStore, StatsStore};
 use crate::db::Result;
 use crate::models::{AnalyticsSnapshot, DigestRecentMemory};
