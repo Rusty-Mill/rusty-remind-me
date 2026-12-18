@@ -13,7 +13,8 @@ them; a table row carries no blocking flag or condition):
 - NEW lists the same ref;
 - if NEW still lists it open, its blocking flag equals OLD's (the leading y or
   n of OLD's note), and a conditional note ("n for the fix; y before X") appears
-  word for word on the line;
+  word for word on the line; the export renders a `blocking_until` condition
+  as `(<date>, n until <text>)` (D1180);
 - if NEW lists it closed (`- [x] Q6 → D34`), that is a status change a person
   must confirm: it is reported unless REF is passed with `--allow-closed`
   after checking that the decision really answers it, and even then every
@@ -39,7 +40,7 @@ from pathlib import Path
 REF = r"(?P<ref>[A-Za-z][\w-]*)"
 OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>[^)]*)\)")
 OLD_ROW = re.compile(r"^\| (?P<ref>[A-Za-z][\w-]*\d[\w-]*) \|")
-NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])\)")
+NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?: until [^)]+)?\)")
 NEW_CLOSED = re.compile(rf"^- \[x\] {REF} → (?P<targets>.+)$")
 DECISION_ROW = re.compile(r"^\| (?P<ref>[^|\s][^|]*?) \|")
 

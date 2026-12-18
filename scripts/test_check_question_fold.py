@@ -21,6 +21,17 @@ class LossesTest(unittest.TestCase):
     def test_kept_questions_pass(self) -> None:
         self.assertEqual(losses(OLD, KEPT, DECISIONS), [])
 
+    def test_blocking_until_condition_passes(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3): Who owns it?\n"
+        self.assertEqual(losses(old, old, DECISIONS), [])
+
+    def test_lost_blocking_until_condition_is_reported(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3): Who owns it?\n"
+        new = "- [ ] Q3 (2026-11-20, n): Who owns it?\n"
+        self.assertEqual(
+            losses(old, new, DECISIONS), ["Q3: blocking condition lost: 'n until Phase 3'"]
+        )
+
     def test_missing_question_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])
