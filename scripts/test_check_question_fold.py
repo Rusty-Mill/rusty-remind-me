@@ -32,6 +32,15 @@ class LossesTest(unittest.TestCase):
             losses(old, new, DECISIONS), ["Q3: blocking condition lost: 'n until Phase 3'"]
         )
 
+    def test_condition_with_parentheses_keeps_its_suffix(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3 (QA) and release approval): Who owns it?\n"
+        self.assertEqual(losses(old, old, DECISIONS), [])
+        new = "- [ ] Q3 (2026-11-20, n until Phase 3 (QA)): Who owns it?\n"
+        self.assertEqual(
+            losses(old, new, DECISIONS),
+            ["Q3: blocking condition lost: 'n until Phase 3 (QA) and release approval'"],
+        )
+
     def test_missing_question_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])

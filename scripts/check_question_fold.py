@@ -38,9 +38,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REF = r"(?P<ref>[A-Za-z][\w-]*)"
-OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>[^)]*)\)")
+# The cell ends at the first "): ", so a condition may hold its own parentheses.
+OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>.*?)\): ")
 OLD_ROW = re.compile(r"^\| (?P<ref>[A-Za-z][\w-]*\d[\w-]*) \|")
-NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?: until [^)]+)?\)")
+NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?: until .+?)?\): ")
 NEW_CLOSED = re.compile(rf"^- \[x\] {REF} → (?P<targets>.+)$")
 DECISION_ROW = re.compile(r"^\| (?P<ref>[^|\s][^|]*?) \|")
 
