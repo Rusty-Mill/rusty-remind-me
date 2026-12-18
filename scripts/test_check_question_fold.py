@@ -53,6 +53,10 @@ class LossesTest(unittest.TestCase):
             ["Q3: blocking condition lost: 'n until Phase 3 (QA): sign-off and release approval'"],
         )
 
+    def test_an_unclosed_old_cell_is_reported(self) -> None:
+        old = OLD + "- [ ] Q9 (2026-11-20, n until Phase 3 (QA: Who owns it?\n"
+        self.assertIn("Q9: blocking cell in OLD never closes", losses(old, KEPT, DECISIONS))
+
     def test_missing_question_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])

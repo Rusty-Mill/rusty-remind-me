@@ -96,6 +96,15 @@ def asked(text: str) -> dict[str, Asked]:
     return found
 
 
+def unclosed(text: str) -> list[str]:
+    """Refs of open questions whose "(" cell never closes, so none is skipped."""
+    return [
+        m["ref"]
+        for line in text.splitlines()
+        if (m := OLD_OPEN.match(line)) and balanced(line, m.end()) is None
+    ]
+
+
 def listed(text: str) -> dict[str, Listed]:
     """Every ref the export lists, open or closed."""
     found: dict[str, Listed] = {}
@@ -130,6 +139,7 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
     if not questions:
         return ["OLD: no open question found; check its format"]
     problems = [f"{ref}: listed more than once in OLD" for ref in repeated(old, OLD_OPEN, OLD_ROW)]
+    problems += [f"{ref}: blocking cell in OLD never closes" for ref in unclosed(old)]
     problems += [
         f"{ref}: listed more than once in NEW" for ref in repeated(new, NEW_OPEN, NEW_CLOSED)
     ]
