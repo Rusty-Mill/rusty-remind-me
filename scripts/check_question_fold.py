@@ -13,7 +13,8 @@ them; a table row carries no blocking flag or condition):
 - NEW lists the same ref;
 - if NEW still lists it open, its blocking flag equals OLD's (the leading y or
   n of OLD's note), and a conditional note ("n for the fix; y before X") appears
-  word for word on the line;
+  word for word on the line; the export renders a `blocking_until` condition
+  as `(<date>, n until <text>)` (D1180);
 - if NEW lists it closed (`- [x] Q6 → D34`), that is a status change a person
   must confirm: it is reported unless REF is passed with `--allow-closed`
   after checking that the decision really answers it, and even then every
@@ -37,9 +38,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REF = r"(?P<ref>[A-Za-z][\w-]*)"
-OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>[^)]*)\)")
+OLD_OPEN = re.compile(rf"^- \[ \] {REF} \(")
 OLD_ROW = re.compile(r"^\| (?P<ref>[A-Za-z][\w-]*\d[\w-]*) \|")
-NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])\)")
+NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?:\)| until )")
 NEW_CLOSED = re.compile(rf"^- \[x\] {REF} → (?P<targets>.+)$")
 DECISION_ROW = re.compile(r"^\| (?P<ref>[^|\s][^|]*?) \|")
 
@@ -59,6 +60,38 @@ class Listed:
     flag: str | None
     targets: tuple[str, ...]
     line: str
+    until: str | None = None
+
+
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2},\s*")
+FLAG_START = re.compile(r"^[yn](?:$|[\s;])")
+
+
+def without_date(cell: str) -> str:
+    """A blocking cell without its leading "when" part (a date, or "scheduled").
+
+    The cell is "<when>, <blocking>" or just "<blocking>"; the first part is
+    dropped only when what follows it starts with a y or n flag, so commas
+    inside a dateless condition survive.
+    """
+    if DATE.match(cell):
+        return DATE.sub("", cell, count=1).strip()
+    head, sep, rest = cell.partition(", ")
+    return rest.strip() if sep and FLAG_START.match(rest.strip()) else cell.strip()
+
+
+def balanced(line: str, start: int) -> str | None:
+    """The text from `start` up to the ")" that closes the "(" before it.
+
+    Nested parentheses are counted, so a condition such as
+    "n until Phase 3 (QA): sign-off" stays whole. None if it never closes.
+    """
+    depth = 1
+    for index in range(start, len(line)):
+        depth += {"(": 1, ")": -1}.get(line[index], 0)
+        if depth == 0:
+            return line[start:index]
+    return None
 
 
 def asked(text: str) -> dict[str, Asked]:
@@ -71,11 +104,32 @@ def asked(text: str) -> dict[str, Asked]:
         match = OLD_OPEN.match(line)
         if not match:
             continue
-        parts = [p.strip() for p in match["note"].split(",", 1)]
-        note = parts[1] if len(parts) == 2 else parts[0]
+        note = balanced(line, match.end())
+        if note is None:
+            continue
+        note = without_date(note)
         flag = note[:1] if note[:1] in {"y", "n"} else ""
         found[match["ref"]] = Asked(flag, "" if note in {"y", "n"} else note)
     return found
+
+
+def unclosed(text: str) -> list[str]:
+    """Refs of open questions whose "(" cell never closes, so none is skipped."""
+    return [
+        m["ref"]
+        for line in text.splitlines()
+        if (m := OLD_OPEN.match(line)) and balanced(line, m.end()) is None
+    ]
+
+
+def rendered_until(line: str) -> str | None:
+    """The "n until <text>" part of an export line's cell, if it has one."""
+    match = OLD_OPEN.match(line)
+    cell = balanced(line, match.end()) if match else None
+    if cell is None:
+        return None
+    note = without_date(cell)
+    return note if " until " in note else None
 
 
 def listed(text: str) -> dict[str, Listed]:
@@ -83,7 +137,7 @@ def listed(text: str) -> dict[str, Listed]:
     found: dict[str, Listed] = {}
     for line in text.splitlines():
         if match := NEW_OPEN.match(line):
-            found.setdefault(match["ref"], Listed(match["flag"], (), line))
+            found.setdefault(match["ref"], Listed(match["flag"], (), line, rendered_until(line)))
         elif match := NEW_CLOSED.match(line):
             targets = tuple(t.strip() for t in match["targets"].split(","))
             found.setdefault(match["ref"], Listed(None, targets, line))
@@ -112,6 +166,7 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
     if not questions:
         return ["OLD: no open question found; check its format"]
     problems = [f"{ref}: listed more than once in OLD" for ref in repeated(old, OLD_OPEN, OLD_ROW)]
+    problems += [f"{ref}: blocking cell in OLD never closes" for ref in unclosed(old)]
     problems += [
         f"{ref}: listed more than once in NEW" for ref in repeated(new, NEW_OPEN, NEW_CLOSED)
     ]
@@ -133,7 +188,12 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
             continue
         if question.flag and entry.flag != question.flag:
             problems.append(f"{ref}: blocking flag {question.flag} became {entry.flag}")
-        if question.condition and question.condition not in entry.line:
+        if entry.until is not None and question.condition:
+            # A rendered condition (blocking_until) must match the cell itself,
+            # so text copied into the question cannot hide a shortened cell.
+            if entry.until != question.condition:
+                problems.append(f"{ref}: blocking condition lost: {question.condition!r}")
+        elif question.condition and question.condition not in entry.line:
             problems.append(f"{ref}: blocking condition lost: {question.condition!r}")
     return problems
 

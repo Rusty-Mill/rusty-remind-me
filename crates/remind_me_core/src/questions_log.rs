@@ -242,6 +242,16 @@ pub(crate) fn answers(decision: &Memory, question: &Memory, ambiguous: &TextRefs
     })
 }
 
+/// The blocking cell: `y` or `n`, followed by ` until <condition>` when
+/// the question carries `blocking_until` (D1180).
+fn blocking_cell(question: &Memory) -> Option<String> {
+    let blocking = metadata_str(question, "blocking")?;
+    Some(match metadata_str(question, "blocking_until") {
+        Some(until) => cell(&format!("{blocking} until {until}")),
+        None => cell(blocking),
+    })
+}
+
 /// One list line: `- [ ] Q1004 (2026-12-03, y): <question> — options: …`
 /// while open, `- [x] Q1004 → D1010` once answered, `- [x] Q1004 →
 /// abandoned` when abandoned.
@@ -256,8 +266,8 @@ fn line(question: &Memory, state: &State) -> String {
             if let Some(day) = event_day(question) {
                 when.push(day);
             }
-            if let Some(blocking) = metadata_str(question, "blocking") {
-                when.push(cell(blocking));
+            if let Some(blocking) = blocking_cell(question) {
+                when.push(blocking);
             }
             let when = match when.is_empty() {
                 true => String::new(),
@@ -278,5 +288,44 @@ fn line(question: &Memory, state: &State) -> String {
                 cell(&question.content)
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(metadata: serde_json::Value) -> Memory {
+        let new = crate::db::memories::NewMemory::new("q", "Who owns it?", "2026-11-20T00:00:00Z");
+        let mut memory = crate::db::engine::memories::MemoryRow::from_new(&new).to_memory();
+        memory.metadata = metadata;
+        memory
+    }
+
+    #[test]
+    fn blocking_until_renders_after_the_blocking_value() {
+        let open = question(serde_json::json!({
+            "question_ref": "Q3", "blocking": "n", "blocking_until": "Phase 3"
+        }));
+        assert!(line(&open, &State::Open).contains(", n until Phase 3): Who owns it?"));
+    }
+
+    #[test]
+    fn without_blocking_until_the_line_is_unchanged() {
+        let open = question(serde_json::json!({ "question_ref": "Q3", "blocking": "n" }));
+        let rendered = line(&open, &State::Open);
+        assert!(rendered.contains(", n): Who owns it?"), "{rendered}");
+        assert!(!rendered.contains("until"));
+    }
+
+    #[test]
+    fn answered_lines_ignore_blocking_until() {
+        let answered = question(serde_json::json!({
+            "question_ref": "Q14", "blocking": "n", "blocking_until": "passthrough is built"
+        }));
+        assert_eq!(
+            line(&answered, &State::Answered(vec!["D23".into()])),
+            "- [x] Q14 → D23\n"
+        );
     }
 }
