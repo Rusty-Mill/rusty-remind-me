@@ -28,21 +28,21 @@ One ADR is one decision row (`memory_type: decision`, project = the repo's proje
 |---|---|
 | `adr` | `true`; selects the row for the template |
 | `adr_ref` | `ADR-0041`, unique per project; sets the file name |
+| `title` | the heading text after `# ADR-NNNN: ` (existing field), verbatim |
 | `adr_status` | the `Status:` text as written (links kept) |
 | `adr_date` | the `Date:` line |
 | `adr_preamble` | lines between header and first `##`, verbatim |
-| `context`, `consequences` | the two section bodies |
-| `content` | the `## Decision` body (the row's existing field) |
-| `adr_sections` | ordered `[{heading, body}]` for every other section, verbatim, kept in file order |
-| `adr_repo`, `adr_path` | target repo and path, e.g. `docs/adr/0041-global-...md`; title slug is frozen at import so renames are explicit |
+| `adr_sections` | **every** `##` section in file order, `[{heading, body}]`, verbatim; this is what the file is rendered from |
+| `content`, `context`, `consequences` | search copies of the Decision, Context and Consequences bodies, written from `adr_sections` at import and on edit; never rendered |
+| `adr_repo`, `adr_path` | target repo and path, e.g. `docs/adr/0041-global-...md`; the slug is frozen at import (it cannot rebuild the title) |
 
-Section order is fixed by the template: Context, Decision, Consequences, then
-`adr_sections` as stored (so `Alternatives` before `Related` is preserved if that was the
-file order; a file whose Consequences sat after Alternatives is the one case to flag in
-the dry run). Supersession: the successor link is the row's existing `superseded_by`;
-`adr_status` still shows partial supersession in prose. The index lists live status from
-`adr_status`, plus the successor when `superseded_by` is set (acceptance: "superseded ADRs
-show status and successor").
+Layout is lossless by construction: position and presence of each section live in
+`adr_sections`, so ADR-0001 (Alternatives before Consequences), ADR-0010 (Investigation
+before Decision) and ADR-0037/0039 (no Consequences section, versus an empty one) render
+as they are. Rendering is title, status, date, preamble, then the sections in stored
+order. The export template adds no section of its own. Supersession: the successor link is
+the row's existing `superseded_by`; `adr_status` still shows partial supersession in prose.
+The index lists status from `adr_status`, plus the successor when `superseded_by` is set.
 
 ## Template `adr` (#1880)
 
@@ -77,8 +77,10 @@ directory: `rusty-remind-me	docs/adr	rusty-remind-me	adr`.
 - `check_export_drift.sh`: `row_problem` accepts `adr`, requires a directory instead of a
   regular file, copies the directory into the container, runs `export --check`.
 - `test_check_export_drift.sh` gets the new cases (ok, edited, missing, extra).
-- CI step in rusty-remind-me: `export --verify` on every `docs/adr/*.md` (store-free,
-  as CI cannot reach the store).
+- CI in rusty-remind-me: the existing step runs `scripts/check_export_seals.sh`, which
+  rejects any path that is not a regular file (line 27), so it fails on a directory row.
+  The same gated change teaches it directory rows (run `--verify` on each `*.md` in the
+  directory); no second step. Add a test for it beside `test_check_export_drift.sh`.
 - Goes live only after #1881 has been applied, or the first run reports 43 stale files.
 
 ## Questions for Nano
