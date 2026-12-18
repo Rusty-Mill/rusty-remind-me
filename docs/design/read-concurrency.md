@@ -19,8 +19,10 @@ Three layers serialise, not one:
    Every request takes it, read or write, `/health` included.
 2. `BackendLock` (db/backend.rs:219) adds a mutex per backend call plus a per-thread transaction gate.
    `SecondarySource::store()` skips layer 1 only; background threads still lock per call.
-3. `remind_me_api` accepts one connection at a time and runs routes synchronously (lib.rs:226), so
-   the dashboard's 16-44 boot calls also queue at the socket.
+3. `remind_me_api`'s in-process fallback (`ApiServer::run`, lib.rs:226) accepts one connection at a time.
+   With the daemon on, `serve_api_via_daemon` (remind_me_cli main.rs:1633, daemon.rs:321) spawns a worker
+   per connection, so there the socket is not a serialisation point; the process lock (layer 1) still is.
+   The host measurements must record which path the host runs, so latency is attributed to the right layer.
 
 The production backend since 2026-12-12 (D1007, card #1756) is SQLite: `SqliteTables` owns **one**
 `rusqlite::Connection` opened with `locking_mode = EXCLUSIVE` and WAL (db/sqlite/mod.rs:115). EXCLUSIVE
@@ -44,11 +46,13 @@ idle writer; the writer's own 2.7 s hold still blocks reads. A needs B's second 
 ## B in outline (only if C misses)
 
 - Open the writer without EXCLUSIVE; keep `synchronous = FULL`. Open a small pool of `SQLITE_OPEN_READ_ONLY` connections
-  (`SqliteTables::open_existing_read_only` already exists, db/sqlite/mod.rs:213).
+  through a **new live-WAL opener**: no `immutable=1`, no sidecar refusal. The existing
+  `SqliteTables::open_existing_read_only` (db/sqlite/mod.rs:213) rejects `-wal`/`-shm` and opens immutable, for
+  read-only node mode and cleanly closed copies, so it cannot serve here and stays as it is.
 - Route by trait method: read-only `*Store` methods to the pool, writes and `Store::transaction` to the writer.
   The ports (ADR-0035) already separate them; a read inside a write transaction stays on the writer so it sees its own writes.
 - Keep the process mutex for writers and for the API's read-modify-write routes; take no lock for pure reads.
-- Make the API accept loop hand reads to workers, or the socket queue remains the bottleneck (layer 3).
+- On the in-process fallback path only, hand reads to workers too; the daemon path already has a worker per connection.
 - Two GETs write (`/analytics/trend`, `/wiki` reconcile, #1720 cause 7): route them as writers or move the writes off the GET.
 - The engine backend stays single-lock; B is SQLite-only behind the port.
 
