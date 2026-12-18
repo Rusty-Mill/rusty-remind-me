@@ -156,6 +156,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A half-present store or an unreadable probe is not a new node: nothing
+    /// is created beside it.
+    #[test]
+    fn an_unset_node_with_an_ambiguous_path_is_refused_and_left_alone() {
+        let dir = node_dir("ambiguous");
+        let path = dir.join("memory.db");
+        std::fs::create_dir_all(sqlite_dir(&path)).unwrap();
+        assert!(crate::db::Database::open_default(&path).is_err());
+        assert_eq!(std::fs::read_dir(sqlite_dir(&path)).unwrap().count(), 0);
+        std::fs::remove_dir_all(sqlite_dir(&path)).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("gone"), engine_dir(&path)).unwrap();
+            assert!(crate::db::Database::open_default(&path).is_err());
+            assert!(!sqlite_dir(&path).exists(), "nothing created");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// With no setting, a node that has both a SQLite store and an old engine
     /// directory opens the SQLite store, as the migrated hive node does.
     #[test]

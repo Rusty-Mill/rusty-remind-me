@@ -253,6 +253,19 @@ fn copy_logging_progress(file: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether anything, even a dangling link, stands at `p`; any probe error
+/// other than "not found" is returned, never read as absent.
+fn present(p: &Path) -> Result<bool> {
+    match p.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(StoreError::Invalid(format!(
+            "cannot probe {}: {e}",
+            p.display()
+        ))),
+    }
+}
+
 /// The node's store: its backend (the engine tables, in production), the
 /// process-wide lock, and the file it stands beside.
 pub struct Database {
@@ -319,6 +332,13 @@ impl Database {
     /// engine (card #1756 phase H).
     pub fn open_engine<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
+        if node_mode::from_env()? {
+            return Err(StoreError::Invalid(format!(
+                "{} needs {}=sqlite: the engine cannot be opened without writing",
+                node_mode::ENV,
+                store_kind::ENV
+            )));
+        }
         let dir = engine_dir(path);
         let copied = !dir.exists() && path.is_file();
         if copied {
@@ -343,19 +363,25 @@ impl Database {
     /// (A node that sets `REMIND_ME_STORE=sqlite` is stricter: it never
     /// creates one.)
     fn open_default(path: &Path) -> Result<Self> {
-        if sqlite::holds_store(&store_kind::sqlite_dir(path)) {
+        let sqlite = store_kind::sqlite_dir(path);
+        if sqlite::holds_store(&sqlite) {
             return Self::open_sqlite(path);
         }
+        // Create only when every path is confirmed absent: a probe error or
+        // a half-present store (dir without its file, dangling link) is
+        // refused, never replaced.
         let engine = engine_dir(path);
-        if engine.exists() || path.is_file() {
-            return Err(StoreError::Invalid(format!(
-                "{} holds an engine store or an old SQLite file, but {} is not set and the \
-                 default is now sqlite. Set {}=engine to keep opening it, or move it with \
-                 `rusty-remind-me store copy`",
-                path.display(),
-                store_kind::ENV,
-                store_kind::ENV
-            )));
+        for p in [&sqlite, &engine, path] {
+            if present(p)? {
+                return Err(StoreError::Invalid(format!(
+                    "{} is already there but is not a SQLite store, and {} is not set (the \
+                     default is now sqlite). Set {}=engine to keep opening an engine store, \
+                     or move it with `rusty-remind-me store copy`; nothing was created",
+                    p.display(),
+                    store_kind::ENV,
+                    store_kind::ENV
+                )));
+            }
         }
         Self::create_sqlite(path)
     }
