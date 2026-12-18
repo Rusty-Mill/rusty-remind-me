@@ -60,6 +60,7 @@ class Listed:
     flag: str | None
     targets: tuple[str, ...]
     line: str
+    until: str | None = None
 
 
 def balanced(line: str, start: int) -> str | None:
@@ -105,12 +106,22 @@ def unclosed(text: str) -> list[str]:
     ]
 
 
+def rendered_until(line: str) -> str | None:
+    """The "n until <text>" part of an export line's cell, if it has one."""
+    match = OLD_OPEN.match(line)
+    cell = balanced(line, match.end()) if match else None
+    if cell is None:
+        return None
+    note = cell.split(", ", 1)[-1]
+    return note if " until " in note else None
+
+
 def listed(text: str) -> dict[str, Listed]:
     """Every ref the export lists, open or closed."""
     found: dict[str, Listed] = {}
     for line in text.splitlines():
         if match := NEW_OPEN.match(line):
-            found.setdefault(match["ref"], Listed(match["flag"], (), line))
+            found.setdefault(match["ref"], Listed(match["flag"], (), line, rendered_until(line)))
         elif match := NEW_CLOSED.match(line):
             targets = tuple(t.strip() for t in match["targets"].split(","))
             found.setdefault(match["ref"], Listed(None, targets, line))
@@ -161,7 +172,12 @@ def losses(old: str, new: str, decisions: str, allow_closed: frozenset[str] = fr
             continue
         if question.flag and entry.flag != question.flag:
             problems.append(f"{ref}: blocking flag {question.flag} became {entry.flag}")
-        if question.condition and question.condition not in entry.line:
+        if entry.until is not None and question.condition:
+            # A rendered condition (blocking_until) must match the cell itself,
+            # so text copied into the question cannot hide a shortened cell.
+            if entry.until != question.condition:
+                problems.append(f"{ref}: blocking condition lost: {question.condition!r}")
+        elif question.condition and question.condition not in entry.line:
             problems.append(f"{ref}: blocking condition lost: {question.condition!r}")
     return problems
 
