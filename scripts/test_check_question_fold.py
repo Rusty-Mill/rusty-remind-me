@@ -21,6 +21,61 @@ class LossesTest(unittest.TestCase):
     def test_kept_questions_pass(self) -> None:
         self.assertEqual(losses(OLD, KEPT, DECISIONS), [])
 
+    def test_blocking_until_condition_passes(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3): Who owns it?\n"
+        self.assertEqual(losses(old, old, DECISIONS), [])
+
+    def test_lost_blocking_until_condition_is_reported(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3): Who owns it?\n"
+        new = "- [ ] Q3 (2026-11-20, n): Who owns it?\n"
+        self.assertEqual(
+            losses(old, new, DECISIONS), ["Q3: blocking condition lost: 'n until Phase 3'"]
+        )
+
+    def test_condition_with_parentheses_keeps_its_suffix(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until Phase 3 (QA) and release approval): Who owns it?\n"
+        self.assertEqual(losses(old, old, DECISIONS), [])
+        new = "- [ ] Q3 (2026-11-20, n until Phase 3 (QA)): Who owns it?\n"
+        self.assertEqual(
+            losses(old, new, DECISIONS),
+            ["Q3: blocking condition lost: 'n until Phase 3 (QA) and release approval'"],
+        )
+
+    def test_condition_with_an_embedded_delimiter_keeps_its_suffix(self) -> None:
+        old = (
+            "- [ ] Q3 (2026-11-20, n until Phase 3 (QA): sign-off and release approval): "
+            "Who owns it?\n"
+        )
+        self.assertEqual(losses(old, old, DECISIONS), [])
+        new = "- [ ] Q3 (2026-11-20, n until Phase 3 (QA)): Who owns it?\n"
+        self.assertEqual(
+            losses(old, new, DECISIONS),
+            ["Q3: blocking condition lost: 'n until Phase 3 (QA): sign-off and release approval'"],
+        )
+
+    def test_an_unclosed_old_cell_is_reported(self) -> None:
+        old = OLD + "- [ ] Q9 (2026-11-20, n until Phase 3 (QA: Who owns it?\n"
+        self.assertIn("Q9: blocking cell in OLD never closes", losses(old, KEPT, DECISIONS))
+
+    def test_condition_copied_into_the_text_does_not_hide_a_short_cell(self) -> None:
+        old = (
+            "- [ ] Q3 (2026-11-20, n until Phase 3 (QA): sign-off and release approval): "
+            "Who owns it?\n"
+        )
+        new = (
+            "- [ ] Q3 (2026-11-20, n until Phase 3 (QA)): Who owns it? "
+            "Blocking: n until Phase 3 (QA): sign-off and release approval\n"
+        )
+        self.assertEqual(
+            losses(old, new, DECISIONS),
+            ["Q3: blocking condition lost: 'n until Phase 3 (QA): sign-off and release approval'"],
+        )
+
+    def test_dateless_cell_keeps_its_commas(self) -> None:
+        old = "- [ ] Q3 (2026-11-20, n until QA, then wait until release): Who owns it?\n"
+        new = "- [ ] Q3 (n until QA, then wait until release): Who owns it?\n"
+        self.assertEqual(losses(old, new, DECISIONS), [])
+
     def test_missing_question_is_reported(self) -> None:
         new = KEPT.replace("- [ ] Q6 (2026-11-16, n): Plain question.\n", "")
         self.assertEqual(losses(OLD, new, DECISIONS), ["Q6: missing"])
