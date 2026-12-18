@@ -78,7 +78,7 @@ fn identity(target: &Store<'_>, configured: ConfiguredEmbedder) -> Result<Option
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
     use crate::db::engine::EngineTables;

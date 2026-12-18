@@ -443,7 +443,7 @@ impl Drop for Transaction<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
     use crate::db::engine::EngineTables;

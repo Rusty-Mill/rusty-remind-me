@@ -13,6 +13,7 @@ pub mod backend;
 pub mod curation;
 pub mod derived;
 pub mod dialogs;
+#[cfg(feature = "engine")]
 pub mod engine;
 pub mod entities;
 pub mod feedback;
@@ -44,6 +45,7 @@ pub use legacy_sqlite::SCHEMA_VERSION;
 pub use store::{Result, SecondarySource, Store, StoreError};
 
 use backend::{Backend, BackendHandle, BackendLock};
+#[cfg(feature = "engine")]
 use engine::EngineTables;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
@@ -228,6 +230,7 @@ pub fn partial_dir(dir: &Path) -> PathBuf {
 /// takes minutes on a large store (two for a real 15,000-memory node), so a
 /// node that went quiet for that long would look hung. A daemon's stderr is
 /// its `.daemon.log`.
+#[cfg(feature = "engine")]
 fn copy_logging_progress(file: &Path, dir: &Path) -> Result<()> {
     let started = std::time::Instant::now();
     eprintln!(
@@ -325,15 +328,32 @@ impl Database {
             None => return Self::open_default(path),
             Some(store_kind::StoreKind::Engine) => {}
         }
+        Self::open_engine_or_refuse(path)
+    }
+
+    #[cfg(feature = "engine")]
+    fn open_engine_or_refuse(path: &Path) -> Result<Self> {
         Self::open_engine(path)
+    }
+
+    #[cfg(not(feature = "engine"))]
+    fn open_engine_or_refuse(_: &Path) -> Result<Self> {
+        Err(StoreError::Invalid(format!(
+            "{}=engine needs a build with the `engine` feature (the engine store is retired)",
+            store_kind::ENV
+        )))
     }
 
     /// The engine store beside `path`, the retiring store (`REMIND_ME_STORE=engine`):
     /// its directory is [`engine_dir`], created on the first open, and an old SQLite
     /// file there with no engine directory is copied onto it first. Removed with the
     /// engine (card #1756 phase H).
+    #[cfg(feature = "engine")]
     pub fn open_engine<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
+        // The same fence `open` applies first (D229): a stripped store must not
+        // be read back as text in shadow or off.
+        crate::dialog_strip::refuse_unless_primary(path)?;
         if node_mode::from_env()? {
             return Err(StoreError::Invalid(format!(
                 "{} needs {}=sqlite: the engine cannot be opened without writing",

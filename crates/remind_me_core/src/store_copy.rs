@@ -383,7 +383,7 @@ fn row(m: Memory) -> NewMemory {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
     use crate::db::engine::EngineTables;

@@ -740,4 +740,24 @@ mod tests {
             "edits stay refused"
         );
     }
+
+    /// `Database::open_engine` is public, so it carries the same D229 fence as
+    /// `open`: a stripped store is refused outside primary, and nothing is
+    /// created beside it.
+    #[cfg(feature = "engine")]
+    #[test]
+    fn open_engine_refuses_a_stripped_store_outside_primary() {
+        if crate::dialog_shadow::mode() == crate::dialog_shadow::Mode::Primary {
+            return;
+        }
+        let dir = scratch("open_engine");
+        let path = dir.join("memory.db");
+        let dialogs = crate::db::dialogs::dir_beside(&path).unwrap();
+        std::fs::create_dir_all(&dialogs).unwrap();
+        std::fs::write(dialogs.join(super::MARKER), b"2026-12-01T00:00:00Z").unwrap();
+        let err = Database::open_engine(&path).err().unwrap().to_string();
+        assert!(err.contains("a dialog strip has run"), "{err}");
+        assert!(!crate::db::engine_dir(&path).exists(), "nothing created");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

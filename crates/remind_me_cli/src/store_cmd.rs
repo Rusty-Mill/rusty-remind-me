@@ -4,7 +4,9 @@
 //! that writes), and none touches a running daemon: they read files and
 //! write only a new directory. Exit status is 1 on any finding.
 
+#[cfg(feature = "engine")]
 use crate::store_compare::{self, Kind};
+#[cfg(feature = "engine")]
 use crate::store_copy_cmd;
 use remind_me_core::{artifact_backup, dialog_backup, store_tools};
 use std::path::{Path, PathBuf};
@@ -45,7 +47,9 @@ pub enum Verb {
     Verify {
         package: PathBuf,
     },
+    #[cfg(feature = "engine")]
     Compare(store_compare::Args),
+    #[cfg(feature = "engine")]
     Copy(store_copy_cmd::Args),
 }
 
@@ -74,8 +78,11 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
         ["verify", package] => Ok(Verb::Verify {
             package: package.into(),
         }),
+        #[cfg(feature = "engine")]
         ["copy", "--from", from, "--to", to] => copy_args(from, to, false),
+        #[cfg(feature = "engine")]
         ["copy", "--from", from, "--to", to, "--apply"] => copy_args(from, to, true),
+        #[cfg(feature = "engine")]
         [kind @ ("parity" | "preflight"), "--source", source, "--target", target] => {
             let kind = if *kind == "parity" {
                 Kind::Parity
@@ -86,10 +93,16 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
                 .map(Verb::Compare)
                 .map_err(|e| format!("Error: {e}\n{USAGE}"))
         }
+        #[cfg(not(feature = "engine"))]
+        ["copy" | "parity" | "preflight", ..] => Err(format!(
+            "`store {}` reads an engine store and needs a build with the `engine` feature\n{USAGE}",
+            args[0]
+        )),
         _ => Err(usage()),
     }
 }
 
+#[cfg(feature = "engine")]
 fn copy_args(from: &str, to: &str, apply: bool) -> Result<Verb, String> {
     store_copy_cmd::Args::new(from, to, apply)
         .map(Verb::Copy)
@@ -100,7 +113,9 @@ fn copy_args(from: &str, to: &str, apply: bool) -> Result<Verb, String> {
 pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     let (report, failed) = match verb {
         // Parity and preflight print text, not JSON.
+        #[cfg(feature = "engine")]
         Verb::Compare(args) => return store_compare::run(args),
+        #[cfg(feature = "engine")]
         Verb::Copy(args) => return store_copy_cmd::run(args),
         Verb::Check { backup: None } => {
             let report = store_tools::check(db_path)?;
@@ -216,6 +231,19 @@ mod tests {
                 package: "b.dialogs".into()
             })
         );
+        for bad in [
+            &[][..],
+            &["restore", "b"],
+            &["restore", "b", "--to", "n"],
+            &["check", "x"],
+        ] {
+            assert!(parse(&args(bad)).unwrap_err().contains("Usage"), "{bad:?}");
+        }
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_engine_verbs_parse() {
         assert!(matches!(
             parse(&args(&["copy", "--from", "e", "--to", "s", "--apply"])),
             Ok(Verb::Copy(a)) if a.apply
@@ -229,16 +257,26 @@ mod tests {
             Ok(Verb::Compare(a)) if a.kind == Kind::Preflight
         ));
         for bad in [
-            &[][..],
-            &["restore", "b"],
-            &["restore", "b", "--to", "n"],
-            &["check", "x"],
-            &["parity"],
+            &["parity"][..],
             &["copy", "--from", "e"],
             &["copy", "--from", "d", "--to", "d"],
             &["parity", "--source", "d", "--target", "d"],
         ] {
             assert!(parse(&args(bad)).unwrap_err().contains("Usage"), "{bad:?}");
+        }
+    }
+
+    #[cfg(not(feature = "engine"))]
+    #[test]
+    fn the_engine_verbs_say_they_need_the_feature() {
+        for verb in [
+            &["copy", "--from", "e", "--to", "s"][..],
+            &["parity", "--source", "a", "--target", "b"],
+        ] {
+            assert!(
+                parse(&args(verb)).unwrap_err().contains("`engine` feature"),
+                "{verb:?}"
+            );
         }
     }
 

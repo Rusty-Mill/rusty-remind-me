@@ -297,7 +297,7 @@ mod tests {
 
     fn question(metadata: serde_json::Value) -> Memory {
         let new = crate::db::memories::NewMemory::new("q", "Who owns it?", "2026-11-20T00:00:00Z");
-        let mut memory = crate::db::engine::memories::MemoryRow::from_new(&new).to_memory();
+        let mut memory = crate::db::memory_row::MemoryRow::from_new(&new).to_memory();
         memory.metadata = metadata;
         memory
     }
