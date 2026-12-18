@@ -39,7 +39,7 @@ fn sqlite_memories(file: &Path) -> usize {
 }
 
 fn open(file: &Path) -> Database {
-    retry_while_locked(|| Database::open(file)).unwrap()
+    retry_while_locked(|| Database::open_engine(file)).unwrap()
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_refused_row_leaves_no_engine_store() {
     assert!(dir.path().join("memory.engine.partial").is_dir());
     assert_eq!(sqlite_memories(&file), 3);
     // `Database::open` reports the same and leaves the file as it was.
-    let opened = Database::open(&file).map(|_| ());
+    let opened = Database::open_engine(&file).map(|_| ());
     assert!(matches!(opened, Err(StoreError::Invalid(_))), "{opened:?}");
     assert_eq!(sqlite_memories(&file), 3);
 }
@@ -116,7 +116,7 @@ fn a_file_the_copy_cannot_read_is_refused_with_the_remedy() {
     let dir = TemporaryDir::fresh();
     let file = sqlite_node(&dir);
     fixture(&file, "PRAGMA user_version = 29;").unwrap();
-    let opened = Database::open(&file);
+    let opened = Database::open_engine(&file);
     let why = opened.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(
         why.contains("schema version 29") && why.contains("0.2.x"),
@@ -160,7 +160,7 @@ fn a_store_written_under_another_layout_is_refused_in_plain_words() {
     bytes[TAG_OFFSET] ^= 0xff;
     std::fs::write(&blob, &bytes).unwrap();
 
-    let refused = match retry_while_locked(|| Database::open(&file)) {
+    let refused = match retry_while_locked(|| Database::open_engine(&file)) {
         Err(e) => e,
         Ok(_) => panic!("a store under another layout opened"),
     };

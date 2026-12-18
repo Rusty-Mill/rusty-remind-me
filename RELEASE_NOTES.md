@@ -6,11 +6,19 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Added
 - A question may carry `metadata.blocking_until` (text). The questions export renders its blocking cell as `n until <text>`, for example `- [ ] Q3 (2026-11-20, n until Phase 3): …`. `blocking` itself stays `y` or `n`, so validation and the blocking view are unchanged. Without the key a line renders as before; answered and abandoned lines ignore it. Lets hand-written packs such as rusty_fuse's keep conditions like "n until Phase 3" when they become generated files.
-
 - `scripts/check_question_fold.py` reads `(<date>, n until <text>)` as an open question with flag `n`, so a kept condition passes and a dropped one is reported.
 
 ### Tests
 - Unit tests for a line with and without `blocking_until`, and an answered line; fold-check tests for a kept and a lost `until` condition.
+
+## 2026-12-18 — default store is SQLite; engine retirement slice 1 (Mill Board #1756 phase H, D1173, D1178)
+
+### Changed
+- `REMIND_ME_STORE` unset now means `sqlite` (it meant `engine`). Unset, a node opens its SQLite store; a node with nothing yet creates one; a node that has `memory.engine` or an old `memory.db` and no SQLite store is refused with the remedy (set `REMIND_ME_STORE=engine`, or `store copy`), and nothing is created beside it. `REMIND_ME_STORE=sqlite` still never creates a store.
+- `Database::open_in_memory` is an in-memory SQLite database, not temporary engine tables. The engine-only tests use `Database::open_engine` (the old engine open, now its own function) or `db::engine::testing::database()`.
+
+### Tests
+- Fresh unset node creates and reopens SQLite; an unset node with an engine directory or an old file is refused and left alone; an unset node with both a SQLite store and a leftover engine opens SQLite. The rest of the suite passes unchanged on in-memory SQLite.
 
 ## 2026-12-18 — drift check covers Expert-Agents (Mill Board #1712)
 

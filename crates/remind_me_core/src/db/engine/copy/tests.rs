@@ -57,7 +57,7 @@ fn scratch_copy(name: &str, test: &str) -> PathBuf {
 /// at `source`.
 fn copied_store(source: &Path) -> (Database, CopyReport) {
     let source = LegacyDb::open(source).unwrap();
-    let target = Database::open_in_memory().unwrap();
+    let target = crate::db::engine::testing::database();
     let report = {
         let store = target.store();
         let mut done = Vec::new();
@@ -82,7 +82,7 @@ fn copied_store(source: &Path) -> (Database, CopyReport) {
 /// A database on the engine whose core alone holds a copy of `source`.
 fn copied_core(source: &Path) -> (Database, CopyReport) {
     let source = LegacyDb::open(source).unwrap();
-    let target = Database::open_in_memory().unwrap();
+    let target = crate::db::engine::testing::database();
     let report = copy_core(
         &source,
         crate::db::engine::testing::tables(&mut target.store().backend().lock().unwrap()).unwrap(),
@@ -504,7 +504,7 @@ fn the_copy_refuses_a_filled_target_and_a_source_it_cannot_read() {
     let old = scratch_copy("legacy_v32.db", "old");
     fixture(&old, "PRAGMA user_version = 3;").unwrap();
     let old = LegacyDb::open(&old).unwrap();
-    let fresh = Database::open_in_memory().unwrap();
+    let fresh = crate::db::engine::testing::database();
     let refused = copy_core(
         &old,
         crate::db::engine::testing::tables(&mut fresh.store().backend().lock().unwrap()).unwrap(),
@@ -522,7 +522,7 @@ fn the_copy_never_writes_to_its_source() {
 
 #[test]
 fn the_whole_copy_refuses_a_target_with_any_group_filled() {
-    let target = Database::open_in_memory().unwrap();
+    let target = crate::db::engine::testing::database();
     {
         let store = target.store();
         WikiIndex::new(&store).set_meta("k", "v").unwrap();

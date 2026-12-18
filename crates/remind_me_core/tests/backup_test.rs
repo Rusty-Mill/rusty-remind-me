@@ -69,7 +69,7 @@ fn count_memories(backup: &Path) -> i64 {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), engine.join(entry.file_name())).unwrap();
     }
-    let db = Database::open(restored.db_path()).unwrap();
+    let db = Database::open_engine(restored.db_path()).unwrap();
     let store = db.store();
     remind_me_core::testing::count(&store, remind_me_core::testing::Table::Memories).unwrap()
 }
@@ -91,7 +91,7 @@ fn backup_of_an_in_memory_database_is_refused_clearly() {
 #[test]
 fn backup_lands_beside_the_database_and_round_trips() {
     let tmp = TempDir::new("roundtrip");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "first");
     add(&store, "second");
@@ -126,7 +126,7 @@ fn backup_lands_beside_the_database_and_round_trips() {
 #[test]
 fn a_backup_taken_before_a_write_does_not_contain_it() {
     let tmp = TempDir::new("snapshot");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "before");
 
@@ -148,7 +148,7 @@ fn a_backup_taken_before_a_write_does_not_contain_it() {
 #[test]
 fn successive_backups_do_not_collide_on_filename() {
     let tmp = TempDir::new("collide");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
 
@@ -163,7 +163,7 @@ fn successive_backups_do_not_collide_on_filename() {
 #[test]
 fn retention_prunes_the_oldest_backups() {
     let tmp = TempDir::new("retention");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
 
@@ -197,7 +197,7 @@ fn retention_prunes_the_oldest_backups() {
 #[test]
 fn backups_from_the_sqlite_days_still_list_and_are_pruned_in_turn() {
     let tmp = TempDir::new("legacy");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
     let dir = backup_dir(&store).unwrap();
@@ -221,7 +221,7 @@ fn backups_from_the_sqlite_days_still_list_and_are_pruned_in_turn() {
 #[test]
 fn listing_a_missing_backup_directory_is_empty_not_an_error() {
     let tmp = TempDir::new("missing");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
 
     let dir = backup_dir(&db.store()).unwrap();
     assert!(!dir.exists());
@@ -231,7 +231,7 @@ fn listing_a_missing_backup_directory_is_empty_not_an_error() {
 #[test]
 fn a_label_cannot_escape_the_backup_directory() {
     let tmp = TempDir::new("traversal");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
 
@@ -251,7 +251,7 @@ fn a_label_cannot_escape_the_backup_directory() {
 #[test]
 fn an_empty_label_falls_back_rather_than_producing_a_bare_timestamp() {
     let tmp = TempDir::new("emptylabel");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
 
@@ -267,7 +267,7 @@ fn an_empty_label_falls_back_rather_than_producing_a_bare_timestamp() {
 #[test]
 fn a_partial_copy_left_by_a_crash_does_not_list_as_a_backup() {
     let tmp = TempDir::new("partial");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let store = db.store();
     add(&store, "content");
     let dir = backup_dir(&store).unwrap();
@@ -303,7 +303,7 @@ fn seed_dialog_store(db_path: &Path) {
 #[test]
 fn a_node_without_a_dialog_store_writes_no_package() {
     let tmp = TempDir::new("nodialogs");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     let outcome = create_backup(&db.store(), "manual").unwrap();
     assert_eq!(outcome.dialogs, DialogPackage::NoStore);
     let json = serde_json::to_value(&outcome).unwrap();
@@ -316,7 +316,7 @@ fn a_node_without_a_dialog_store_writes_no_package() {
 #[test]
 fn a_dialog_store_gets_its_own_verified_package_with_the_same_stem() {
     let tmp = TempDir::new("dialogs");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     seed_dialog_store(&tmp.db_path());
     let outcome = create_backup(&db.store(), "nightly").unwrap();
     let DialogPackage::Written { path, dialogs } = &outcome.dialogs else {
@@ -341,7 +341,7 @@ fn a_dialog_store_gets_its_own_verified_package_with_the_same_stem() {
 #[test]
 fn a_failed_dialog_package_is_reported_and_the_engine_backup_stands() {
     let tmp = TempDir::new("dialogfail");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     seed_dialog_store(&tmp.db_path());
     let dir = remind_me_core::db::dialogs::dir_beside(&tmp.db_path()).unwrap();
     // A row whose body blob is gone cannot be packaged.
@@ -362,7 +362,7 @@ fn a_failed_dialog_package_is_reported_and_the_engine_backup_stands() {
 #[test]
 fn dialog_packages_are_pruned_to_the_retention_count() {
     let tmp = TempDir::new("dialogprune");
-    let db = Database::open(tmp.db_path()).unwrap();
+    let db = Database::open_engine(tmp.db_path()).unwrap();
     seed_dialog_store(&tmp.db_path());
     for _ in 0..BACKUP_RETENTION_COUNT + 2 {
         create_backup(&db.store(), "manual").unwrap();
