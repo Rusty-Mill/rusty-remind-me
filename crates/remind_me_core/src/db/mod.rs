@@ -267,10 +267,10 @@ pub struct Database {
 }
 
 impl Database {
-    /// A database that lives only as long as this value: temporary engine
-    /// tables, removed when it is dropped.
+    /// A database that lives only as long as this value: an in-memory SQLite
+    /// database, gone when it is dropped.
     pub fn open_in_memory() -> Result<Self> {
-        Self::open_backend(Box::new(EngineTables::open_temporary()?), None)
+        Self::open_backend(Box::new(sqlite::SqliteTables::open_in_memory()?), None)
     }
 
     /// The database named by `path`, the old SQLite file's path: its store
@@ -297,17 +297,28 @@ impl Database {
         let kind = store_kind::StoreKind::from_env()?;
         if node_mode::from_env()? {
             return match kind {
-                store_kind::StoreKind::Sqlite => Self::open_sqlite_read_only(path),
-                store_kind::StoreKind::Engine => Err(StoreError::Invalid(format!(
+                Some(store_kind::StoreKind::Engine) => Err(StoreError::Invalid(format!(
                     "{} needs {}=sqlite: the engine cannot be opened without writing",
                     node_mode::ENV,
                     store_kind::ENV
                 ))),
+                _ => Self::open_sqlite_read_only(path),
             };
         }
-        if kind == store_kind::StoreKind::Sqlite {
-            return Self::open_sqlite(path);
+        match kind {
+            Some(store_kind::StoreKind::Sqlite) => return Self::open_sqlite(path),
+            None => return Self::open_default(path),
+            Some(store_kind::StoreKind::Engine) => {}
         }
+        Self::open_engine(path)
+    }
+
+    /// The engine store beside `path`, the retiring store (`REMIND_ME_STORE=engine`):
+    /// its directory is [`engine_dir`], created on the first open, and an old SQLite
+    /// file there with no engine directory is copied onto it first. Removed with the
+    /// engine (card #1756 phase H).
+    pub fn open_engine<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let path = path.as_ref();
         let dir = engine_dir(path);
         let copied = !dir.exists() && path.is_file();
         if copied {
@@ -323,6 +334,30 @@ impl Database {
             crate::entity::renormalize_entity_ids(&db.store())?;
         }
         Ok(db)
+    }
+
+    /// A node with no `REMIND_ME_STORE`: its SQLite store if it has one;
+    /// a fresh one if nothing of the node exists yet; and an error when an
+    /// engine store or an old SQLite file stands there, so a node that
+    /// still runs on the engine is never given an empty store beside it.
+    /// (A node that sets `REMIND_ME_STORE=sqlite` is stricter: it never
+    /// creates one.)
+    fn open_default(path: &Path) -> Result<Self> {
+        if sqlite::holds_store(&store_kind::sqlite_dir(path)) {
+            return Self::open_sqlite(path);
+        }
+        let engine = engine_dir(path);
+        if engine.exists() || path.is_file() {
+            return Err(StoreError::Invalid(format!(
+                "{} holds an engine store or an old SQLite file, but {} is not set and the \
+                 default is now sqlite. Set {}=engine to keep opening it, or move it with \
+                 `rusty-remind-me store copy`",
+                path.display(),
+                store_kind::ENV,
+                store_kind::ENV
+            )));
+        }
+        Self::create_sqlite(path)
     }
 
     /// The SQLite store beside `path` (R4): `memory.db` has `memory.sqlite/`.

@@ -21,6 +21,14 @@ pub(crate) fn tables<'g>(guard: &'g mut BackendGuard<'_>) -> Result<&'g mut Engi
     })
 }
 
+/// A database on the engine in temporary tables, for the tests that read
+/// raw engine rows ([`Database::open_in_memory`] is SQLite now).
+#[cfg(test)]
+pub(crate) fn database() -> crate::db::Database {
+    crate::db::Database::open_backend(Box::new(EngineTables::open_temporary().unwrap()), None)
+        .unwrap()
+}
+
 /// The row's columns as JSON, with the flag as 0 or 1 as SQLite stores it.
 pub(crate) fn columns(row: &MemoryRow) -> Result<serde_json::Map<String, Value>> {
     let Value::Object(mut map) = serde_json::to_value(row).map_err(super::engine_error)? else {

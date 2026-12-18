@@ -331,11 +331,16 @@ Each setup option safely merges the `"rusty-remind-me"` MCP server configuration
 
 ## Database Location
 
-By default the store is `~/.remind-me/memory.engine`, a directory of engine
-tables (ADR-0023, ADR-0025). It is still located by the path of the old
-SQLite file, `~/.remind-me/memory.db`: the engine directory stands beside
-that path, and the file itself is only read once, to copy an existing store
-onto the engine (see [The Engine Store](#12-the-engine-store)).
+By default the store is `~/.remind-me/memory.sqlite/`, one SQLite file
+(`REMIND_ME_STORE=sqlite`, the default since the engine's retirement began,
+card #1756 phase H). It is located by the path `~/.remind-me/memory.db`: the
+store stands beside that path. A new node creates its SQLite store on first
+start. A node that still has an engine store (`memory.engine`) or an old
+`memory.db` and no `REMIND_ME_STORE` is refused with the remedy: set
+`REMIND_ME_STORE=engine` to keep opening the engine, or move it with
+`rusty-remind-me store copy`. A node that sets `REMIND_ME_STORE=sqlite`
+opens an existing store and never creates one. The engine store is described
+in [The Engine Store](#12-the-engine-store).
 
 Two environment variables override the path, most specific first:
 
