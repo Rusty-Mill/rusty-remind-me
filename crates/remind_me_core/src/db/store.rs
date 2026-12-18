@@ -355,7 +355,9 @@ mod tests {
         assert_eq!(from_db.path(), path.as_path());
         assert_eq!(from_store.path(), path.as_path());
         assert_eq!(db.store().path(), Some(path.as_path()));
-        drop(db);
+        // The secondary sources hold SQLite handles; Windows cannot remove the
+        // directory while any is open.
+        drop((from_db, from_store, db));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
