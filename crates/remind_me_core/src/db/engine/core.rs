@@ -400,8 +400,8 @@ impl EngineTables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::engine::memories::MemoryRow;
     use crate::db::memories::NewMemory;
+    use crate::db::memory_row::MemoryRow;
     use rusty_multimodal_db_engine::journal::Batch;
 
     fn memory(id: &str) -> MemoryRecord {

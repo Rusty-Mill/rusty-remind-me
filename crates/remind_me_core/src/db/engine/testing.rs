@@ -1,10 +1,11 @@
 //! The core side of [`crate::testing`]: raw reads and writes of stored rows.
 
 use super::core::{Change, CoreTables};
-use super::memories::{self, MemoryRecord, MemoryRow};
+use super::memories::{self, MemoryRecord};
 use super::{core_ref, engine_id, EngineTables};
 #[cfg(test)]
 use crate::db::backend::BackendGuard;
+pub(crate) use crate::db::row_rules::{columns, with_column};
 use crate::db::{Result, StoreError};
 use crate::testing::{stored_columns, OutboxRow, RowVisitor, Table, TestRows};
 use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
@@ -27,33 +28,6 @@ pub(crate) fn tables<'g>(guard: &'g mut BackendGuard<'_>) -> Result<&'g mut Engi
 pub(crate) fn database() -> crate::db::Database {
     crate::db::Database::open_backend(Box::new(EngineTables::open_temporary().unwrap()), None)
         .unwrap()
-}
-
-/// The row's columns as JSON, with the flag as 0 or 1 as SQLite stores it.
-pub(crate) fn columns(row: &MemoryRow) -> Result<serde_json::Map<String, Value>> {
-    let Value::Object(mut map) = serde_json::to_value(row).map_err(super::engine_error)? else {
-        return Err(StoreError::Engine(
-            "a memory row is not an object".to_string(),
-        ));
-    };
-    if let Some(Value::Bool(flag)) = map.get("sensitive").cloned() {
-        map.insert("sensitive".to_string(), Value::from(i64::from(flag)));
-    }
-    Ok(map)
-}
-
-/// `row` with `column` set to `value`, a flag given as 0 or 1.
-pub(crate) fn with_column(row: &MemoryRow, column: &str, value: Value) -> Result<MemoryRow> {
-    let mut map = columns(row)?;
-    map.insert(column.to_string(), value);
-    if let Some(Value::Number(flag)) = map.get("sensitive").cloned() {
-        map.insert(
-            "sensitive".to_string(),
-            Value::Bool(flag.as_i64().unwrap_or(0) != 0),
-        );
-    }
-    serde_json::from_value(Value::Object(map))
-        .map_err(|e| StoreError::Invalid(format!("memories.{column} cannot hold that: {e}")))
 }
 
 impl TestRows for EngineTables {

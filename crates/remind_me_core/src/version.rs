@@ -175,7 +175,7 @@ mod tests {
 
     fn memory(content: &str) -> Memory {
         let row = crate::db::memories::NewMemory::new("m1", content, "2026-11-27T00:00:00Z");
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     #[test]

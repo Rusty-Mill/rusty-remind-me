@@ -11,6 +11,7 @@
 use super::core::{Change, CoreTables};
 use super::{core_ref, engine_id, pair_engine_id, EngineTables};
 use crate::db::outbox::{OutboxEntry, OutboxStore};
+pub(crate) use crate::db::row_rules::now_iso;
 use crate::db::Result;
 use rusty_multimodal_db_engine::generic::query::{AllIds, FilterEq, GetById};
 use rusty_multimodal_db_engine::generic::traits::{
@@ -122,14 +123,6 @@ record!(
     key,
     slot
 );
-
-/// Now, in the shape SQLite's `strftime('%Y-%m-%dT%H:%M:%f000', 'now') ||
-/// '+00:00'` gives every outbox stamp.
-pub(crate) fn now_iso() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3f000+00:00")
-        .to_string()
-}
 
 // --- flags ----------------------------------------------------------------
 

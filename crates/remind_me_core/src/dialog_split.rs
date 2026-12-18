@@ -507,7 +507,7 @@ mod tests {
             metadata: serde_json::json!({ "import_id": "imp1" }),
             ..crate::db::memories::NewMemory::new(id, content, "2026-07-01T00:00:00Z")
         };
-        crate::db::engine::memories::MemoryRow::from_new(&new).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&new).to_memory()
     }
 
     fn export(conversations: serde_json::Value) -> Vec<u8> {

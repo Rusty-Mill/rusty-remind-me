@@ -3,7 +3,7 @@
 
 use super::memories::{replace, stored};
 use super::{all, sqlite_error, SqliteTables};
-use crate::db::engine::testing::{columns, with_column};
+use crate::db::row_rules::{columns, with_column};
 use crate::db::{Result, StoreError};
 use crate::testing::{stored_columns, OutboxRow, RowVisitor, Table, TestRows};
 use rusqlite::params;

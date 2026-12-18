@@ -3,11 +3,11 @@
 
 use super::memories::{rows_where, text};
 use super::SqliteTables;
-use crate::db::engine::curation::undecomposed_rows_in;
-use crate::db::engine::memories::MemoryRow;
+use crate::db::memory_row::MemoryRow;
 use crate::db::promotions::{
     EntityFactGroup, IdContent, PromotionStore, ScoredMemory, StatementRow,
 };
+use crate::db::row_rules::undecomposed_rows_in;
 use crate::db::Result;
 use rusqlite::params;
 use std::collections::HashSet;

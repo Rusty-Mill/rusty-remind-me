@@ -2166,7 +2166,7 @@ mod tests {
 
     fn hit(id: &str, score: f64) -> (Memory, f64) {
         let row = crate::db::memories::NewMemory::new(id, "text", "2026-12-04T00:00:00Z");
-        let memory = crate::db::engine::memories::MemoryRow::from_new(&row).to_memory();
+        let memory = crate::db::memory_row::MemoryRow::from_new(&row).to_memory();
         (memory, score)
     }
 

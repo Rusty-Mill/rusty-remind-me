@@ -5,7 +5,8 @@
 use super::core::{Change, CoreTables};
 use super::memories::{self, MemoryRow};
 use super::{core_ref, pair_engine_id, EngineTables};
-use crate::db::related::{CoRetrieved, DocumentChunk, EntityRelative, RelatedStore, Relative};
+use crate::db::related::{CoRetrieved, DocumentChunk, EntityRelative, RelatedStore};
+pub(crate) use crate::db::row_rules::relative;
 use crate::db::Result;
 use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
 use rusty_multimodal_db_engine::generic::traits::{
@@ -67,15 +68,6 @@ fn associations(core: &CoreTables) -> Vec<AssociationRecord> {
         .into_iter()
         .filter_map(|id| core.associations.get(id))
         .collect()
-}
-
-pub(crate) fn relative(row: &MemoryRow) -> Relative {
-    Relative {
-        id: row.id.clone(),
-        content: row.content.clone(),
-        category: row.category.clone(),
-        created_at: row.created_at.clone(),
-    }
 }
 
 fn live(core: &CoreTables, id: &str) -> Option<MemoryRow> {

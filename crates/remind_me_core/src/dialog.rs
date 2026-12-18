@@ -90,7 +90,7 @@ mod tests {
     fn memory(category: &str) -> Memory {
         let mut row = crate::db::memories::NewMemory::new("m1", "said", "2026-11-21T00:00:00Z");
         row.category = category.into();
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     #[test]

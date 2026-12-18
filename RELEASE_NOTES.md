@@ -2,6 +2,10 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-18 — engine retirement slice 2: shared row code leaves `db::engine`
+
+No behaviour change. `MemoryRow` (now `db::memory_row`) and the rules both stores run over it (`db::row_rules`: review-queue and contradiction rules, window and cursor helpers, timestamp shapes) moved out of `db::engine`, which re-exports them. The SQLite store no longer imports from the engine module (Mill Board #1756 phase H, D1185). The engine crate's tokenizer is still used by `fts::words` (Q1041).
+
 ## 2026-12-18 — open questions keep their blocking condition (Mill Board #1712, D1180)
 
 ### Added

@@ -8,6 +8,7 @@
 
 use super::capture;
 use super::{engine_error, EngineTables};
+pub(crate) use crate::db::row_rules::utc_day;
 use crate::db::stats::{decode_json, encode_json, SnapshotStore};
 use crate::db::Result;
 use crate::models::AnalyticsSnapshot;
@@ -129,25 +130,6 @@ pub(crate) fn max_id(table: &SnapshotTable) -> u64 {
         .into_iter()
         .max()
         .map_or(0, |id| u64::try_from(id).unwrap_or(0))
-}
-
-/// `date(timestamp)` as SQLite computes it: the UTC calendar day of an RFC
-/// 3339 timestamp, or of a plain `YYYY-MM-DD[ T]HH:MM:SS` or `YYYY-MM-DD`
-/// one taken as UTC. Empty when it is none of those, as SQLite's is `NULL`,
-/// which no day matches.
-pub(crate) fn utc_day(timestamp: &str) -> String {
-    use chrono::{NaiveDate, NaiveDateTime};
-    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(timestamp) {
-        return t.naive_utc().date().to_string();
-    }
-    for format in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"] {
-        if let Ok(t) = NaiveDateTime::parse_from_str(timestamp, format) {
-            return t.date().to_string();
-        }
-    }
-    NaiveDate::parse_from_str(timestamp, "%Y-%m-%d")
-        .map(|d| d.to_string())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

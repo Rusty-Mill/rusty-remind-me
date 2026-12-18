@@ -210,8 +210,8 @@ fn order_key(e: &QuestionEntry) -> (QuestionGroup, bool, Option<(u32, String)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::engine::memories::MemoryRow;
     use crate::db::memories::NewMemory;
+    use crate::db::memory_row::MemoryRow;
     use serde_json::{json, Value};
 
     fn memory(id: &str, kind: &str, project: &str, metadata: Value) -> Memory {

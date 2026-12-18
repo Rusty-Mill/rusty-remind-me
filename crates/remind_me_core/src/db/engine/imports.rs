@@ -10,6 +10,7 @@ use super::core::{Change, CoreTables};
 use super::memories::{self, ByDoc, MemoryRecord, MemoryRow};
 use super::{core_ref, engine_id, ensure_same_id, pair_engine_id, EngineTables};
 use crate::db::imports::{DbsKey, DbsTracked, ImportStore};
+pub(crate) use crate::db::row_rules::extracted_text;
 use crate::db::{Result, StoreError};
 use rusty_multimodal_db_engine::generic::query::{AllIds, FilterEq, GetById};
 use rusty_multimodal_db_engine::generic::traits::{
@@ -17,7 +18,6 @@ use rusty_multimodal_db_engine::generic::traits::{
 };
 use rusty_multimodal_db_engine::generic::GenericMmapStore;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -209,22 +209,6 @@ fn drawer(core: &CoreTables, drawer_id: &str) -> Option<MempalaceImportRecord> {
     core.mempalace_imports
         .get(engine_id(drawer_id))
         .filter(|r| r.drawer_id == drawer_id)
-}
-
-/// `json_extract(metadata, '$.<key>')` as text for `LIKE`: a string as
-/// itself, a number as its digits, a boolean as 1 or 0, a container as its
-/// JSON; `None` for null or a missing key. Malformed JSON fails, as
-/// `json_extract` does.
-pub(crate) fn extracted_text(metadata: &str, key: &str) -> Result<Option<String>> {
-    let parsed: Value = serde_json::from_str(metadata)
-        .map_err(|e| StoreError::Engine(format!("malformed JSON: {e}")))?;
-    Ok(match parsed.get(key) {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Bool(b)) => Some(if *b { "1" } else { "0" }.to_string()),
-        Some(Value::Number(n)) => Some(n.to_string()),
-        Some(other) => Some(other.to_string()),
-    })
 }
 
 // --- undo -------------------------------------------------------------------

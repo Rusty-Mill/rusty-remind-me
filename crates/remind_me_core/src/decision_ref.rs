@@ -559,7 +559,7 @@ mod tests {
         row.memory_type = DECISION.to_string();
         row.project = project.map(str::to_string);
         row.metadata = json!({ REF_KEY: reference });
-        crate::db::engine::memories::MemoryRow::from_new(&row).to_memory()
+        crate::db::memory_row::MemoryRow::from_new(&row).to_memory()
     }
 
     fn new_row(project: Option<&str>, reference: &str) -> NewMemory {
