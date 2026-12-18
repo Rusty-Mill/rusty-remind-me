@@ -1,6 +1,6 @@
 # Review list for decisions and questions found in saved sessions (Mill Board #1878)
 
-Status: **proposed, not built.** No code, migration or schedule until Nano approves (D3, gate:owner).
+Status: **answers recorded (D1192); build waits for Nano's go.** No code, migration or schedule until Nano approves (D3, gate:owner).
 Date: 2026-12-18 · main @ `d8568d0`. Part 5 of the capture plan D1167.
 Builds on quarantine (D202, `quarantine.rs`), basis (`stated-vs-inferred.md`), the global log
 (D205, ADR-0041) and the settled-session queue (`refine.rs`, `docs/routines/session-ladder.md`).
@@ -140,19 +140,16 @@ the note is corrected from them. A run is capped at 20 dialogs, so the worst day
 input tokens. Nano's review time, not tokens, is the real cost: at 2 to 5 candidates per session the list
 could grow 30 to 100 rows a day, which is why the prompt prefers silence and the list groups by project.
 
-## Open questions for Nano
+## Decided by Nano (D1192, 2026-12-18)
 
-1. **Backfill the 766 waiting captures?** Recommend no: start from approval, and run an opt-in slice
-   (newest first, 20 a day) only if the list proves worth reading.
-2. **Does keeping an agent's inference count as `agreed`?** Recommend yes: it is his approval, not his
-   words, and the tag says which.
-3. **Who counts as human on the dashboard?** Keep needs a trusted identity (D1161). The dashboard has no
-   login today (`clients.registry: off`); recommend the CLI keep path first and the dashboard button only
-   after its identity is settled.
+1. **Backfill: no.** The run starts from approval; the waiting captures are not scanned.
+2. **Keeping an inference is tagged `agreed`.**
+3. **CLI first.** Keep and drop ship as `rusty-remind-me candidates keep|drop`. The dashboard button
+   waits until its identity is settled; the screen is read-only until then.
 
 ## Build plan if approved (three PRs, each with tests)
 
 1. Candidate shape, server-side `basis` check against the dialog, dedup, `remind_me_candidates` add.
 2. Keep/drop operations and the CLI, with the transaction tests (unregistered project, taken number,
    non-human refusal, replay).
-3. Candidates screen, the routine file, and the schedule.
+3. Read-only Candidates screen, the routine file, and the schedule. The dashboard keep/drop buttons are out until dashboard identity is settled (D1192).
