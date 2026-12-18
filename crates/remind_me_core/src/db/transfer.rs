@@ -371,6 +371,7 @@ pub(crate) fn text<'r>(row: &'r Row, column: &str) -> Result<&'r str> {
         .ok_or_else(|| StoreError::Invalid(format!("column {column} must be text")))
 }
 
+#[cfg(feature = "engine")]
 pub(crate) fn int(row: &Row, column: &str) -> Result<i64> {
     row.get(column)
         .and_then(Value::as_i64)

@@ -326,12 +326,14 @@ fn drawn_from(row: &MemoryRow) -> String {
 
 /// What the settled-capture count reads from a row: nothing but ids and
 /// times, so no body, tags or revision is carried past this point.
+#[cfg(feature = "engine")]
 pub(crate) enum Stamp {
     Fact(FactStamp),
     Capture(CaptureStamp),
 }
 
 /// The [`Stamp`] row `row` contributes to the settled-capture count, if any.
+#[cfg(feature = "engine")]
 pub(crate) fn stamp(row: &MemoryRow) -> Option<Stamp> {
     if let Some(source) = &row.source_capture_id {
         return Some(Stamp::Fact((source.clone(), drawn_from(row))));

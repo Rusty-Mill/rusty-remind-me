@@ -304,7 +304,7 @@ macro_rules! sync_state_conformance {
 #[doc(hidden)]
 pub use crate::sync_state_conformance;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
     use crate::db::engine;

@@ -1,6 +1,8 @@
 //! `store parity` and `store preflight` on a real engine directory and a real
 //! SQLite directory, run through the binary.
 
+#![cfg(feature = "engine")]
+
 use remind_me_core::db::engine::EngineTables;
 use remind_me_core::db::sqlite::SqliteTables;
 use remind_me_core::db::vectors::Vectors;

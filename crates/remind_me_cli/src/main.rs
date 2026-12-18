@@ -2,11 +2,14 @@
 #[path = "../../remind_me_core/src/test_env.rs"]
 mod test_env;
 
+#[cfg(feature = "engine")]
 mod copy_store;
 mod daemon;
 mod session;
 mod store_cmd;
+#[cfg(feature = "engine")]
 mod store_compare;
+#[cfg(feature = "engine")]
 mod store_copy_cmd;
 
 use daemon::Store;
@@ -1546,6 +1549,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => print!("{log}"),
                 }
             }
+            "copy-store" if cfg!(not(feature = "engine")) => {
+                eprintln!("copy-store needs a build with the `engine` feature (the engine store is retired)");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "engine")]
             "copy-store" => match copy_store::parse(&args[2..], &db_path) {
                 Ok(parsed) => copy_store::run(&parsed)?,
                 Err(message) => {

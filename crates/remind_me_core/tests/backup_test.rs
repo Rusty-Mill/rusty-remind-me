@@ -1,6 +1,8 @@
 //! Coverage for `remind_me_backup`: a backup is a copy of the engine
 //! directory, taken while the tables are held, beside the database file.
 
+#![cfg(feature = "engine")]
+
 use remind_me_core::backup::{
     backup_dir, create_backup, list_backups, list_dialog_packages, BackupError, DialogPackage,
     BACKUP_RETENTION_COUNT,

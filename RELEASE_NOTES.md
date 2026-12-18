@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-18 — engine retirement slice 3: the engine is a cargo feature, off by default
+
+### Changed
+- `remind_me_core` and `rusty-remind-me` gain an `engine` feature (off by default). Without it the engine module is not compiled: `REMIND_ME_STORE=engine`, `store copy|parity|preflight` and `copy-store` answer that they need a build with the feature, and nothing is opened or written. A node on the SQLite store (hive) is unaffected.
+- A node that still runs on the engine store must build with `--features engine` until it moves to SQLite.
+- Engine-only tests, the `store_bench` example and two integration tests need the feature. CI gains a `feature engine` leg that tests core and the CLI with it on; the other legs run without it.
+- The engine crate stays a plain dependency: `fts::words` still uses its tokenizer (Q1041). Slice 4 deletes the engine (Mill Board #1756 phase H, D1185).
+
 ## 2026-12-18 — engine retirement slice 2: shared row code leaves `db::engine`
 
 No behaviour change. `MemoryRow` (now `db::memory_row`) and the rules both stores run over it (`db::row_rules`: review-queue and contradiction rules, window and cursor helpers, timestamp shapes) moved out of `db::engine`, which re-exports them. The SQLite store no longer imports from the engine module (Mill Board #1756 phase H, D1185). The engine crate's tokenizer is still used by `fts::words` (Q1041).

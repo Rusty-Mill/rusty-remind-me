@@ -79,6 +79,11 @@ rusty_multimodal_db_engine = { workspace = true, features = ["test-support"] }
 
 [features]
 default = []
+# The retiring engine store: `REMIND_ME_STORE=engine`, `store copy` and `store compare`
+# from an engine or an old SQLite file. Off by default; the engine code is deleted in
+# the next slice, leaving only an import build (card #1756 phase H, D1070, D1185). Its
+# tokenizer crate stays a plain dependency until Q1041 is answered (`fts::words`).
+engine = []
 # PDF text extraction. Optional so a build that does not want a PDF parser
 # does not carry one (71 transitive crates), matching the reference's own
 # lazily-imported `pdf` extra. Feature-off, `.pdf` import reports the format
@@ -167,6 +172,7 @@ required-features = ["stack-dumps"]
 [[example]]
 name = "store_bench"
 test = true
+required-features = ["engine"]
 
 # R3's query embedder for G2 on D1 (D59); its tests run with `cargo test`.
 [[example]]

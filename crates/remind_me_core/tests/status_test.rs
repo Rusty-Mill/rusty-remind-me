@@ -1,5 +1,7 @@
 //! Coverage for `remind_me_server_status`.
 
+#![cfg(feature = "engine")]
+
 #[path = "../src/test_env.rs"]
 mod test_env;
 
