@@ -38,10 +38,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REF = r"(?P<ref>[A-Za-z][\w-]*)"
-# The cell ends at the first "): ", so a condition may hold its own parentheses.
-OLD_OPEN = re.compile(rf"^- \[ \] {REF} \((?P<note>.*?)\): ")
+OLD_OPEN = re.compile(rf"^- \[ \] {REF} \(")
 OLD_ROW = re.compile(r"^\| (?P<ref>[A-Za-z][\w-]*\d[\w-]*) \|")
-NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?: until .+?)?\): ")
+NEW_OPEN = re.compile(rf"^- \[ \] {REF} \((?:[^,)]*, )?(?P<flag>[yn])(?:\)| until )")
 NEW_CLOSED = re.compile(rf"^- \[x\] {REF} → (?P<targets>.+)$")
 DECISION_ROW = re.compile(r"^\| (?P<ref>[^|\s][^|]*?) \|")
 
@@ -63,6 +62,20 @@ class Listed:
     line: str
 
 
+def balanced(line: str, start: int) -> str | None:
+    """The text from `start` up to the ")" that closes the "(" before it.
+
+    Nested parentheses are counted, so a condition such as
+    "n until Phase 3 (QA): sign-off" stays whole. None if it never closes.
+    """
+    depth = 1
+    for index in range(start, len(line)):
+        depth += {"(": 1, ")": -1}.get(line[index], 0)
+        if depth == 0:
+            return line[start:index]
+    return None
+
+
 def asked(text: str) -> dict[str, Asked]:
     """Open questions of a hand-written file, by ref."""
     found: dict[str, Asked] = {}
@@ -73,7 +86,10 @@ def asked(text: str) -> dict[str, Asked]:
         match = OLD_OPEN.match(line)
         if not match:
             continue
-        parts = [p.strip() for p in match["note"].split(",", 1)]
+        note = balanced(line, match.end())
+        if note is None:
+            continue
+        parts = [p.strip() for p in note.split(",", 1)]
         note = parts[1] if len(parts) == 2 else parts[0]
         flag = note[:1] if note[:1] in {"y", "n"} else ""
         found[match["ref"]] = Asked(flag, "" if note in {"y", "n"} else note)
