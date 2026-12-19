@@ -30,16 +30,23 @@ fn is_symlink(path: &Path) -> bool {
 /// destination that became a symlink is replaced, never written through.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
-    let tmp = path.with_extension("md.tmp");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("adr");
+    // A hidden, per-process name created exclusively: an existing file of the
+    // same name makes the write fail instead of being removed or reused.
+    let tmp = path.with_file_name(format!(".{name}.adr-tmp-{}", std::process::id()));
     let fail = |e: std::io::Error| format!("Error: cannot write {}: {e}", path.display());
-    let _ = std::fs::remove_file(&tmp);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
         .map_err(fail)?;
-    file.write_all(text.as_bytes()).map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(fail)
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(fail)
 }
 
 /// Write the bundle into `dir`, or with `check` write nothing and print a
@@ -241,6 +248,24 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn writing_keeps_unrelated_files_even_ones_named_like_temporaries() {
+        let dir = scratch("keep");
+        std::fs::create_dir_all(&dir).expect("dir");
+        for name in ["0001-a.md.tmp", "README.md.tmp", "notes.txt"] {
+            std::fs::write(dir.join(name), "mine\n").expect("seed");
+        }
+        assert_eq!(run(&dir, &bundle(), false), Ok(false));
+        for name in ["0001-a.md.tmp", "README.md.tmp", "notes.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).expect("read"),
+                "mine\n",
+                "{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -88,22 +88,24 @@ fn export_seals_each_file_and_lists_successors_in_the_index() {
 
 #[test]
 fn a_malformed_or_duplicate_row_refuses_the_export() {
-    let db = Database::open_in_memory().expect("db");
-    adr_row(&db, "m1", 1, "0001-first.md", json!({}));
-    adr_row(&db, "m2", 1, "0002-second.md", json!({}));
-    assert!(bundle(&db)
-        .expect_err("duplicate number")
-        .contains("ADR-0001"));
-
-    let db = Database::open_in_memory().expect("db");
-    adr_row(
-        &db,
-        "m1",
-        1,
-        "0001-first.md",
-        json!({"adr_path": "docs/adr/../../x.md"}),
-    );
-    assert!(bundle(&db).expect_err("bad path").contains("adr_path"));
+    let refused = |rows: &[(u32, &str, Value)]| {
+        let db = Database::open_in_memory().expect("db");
+        for (i, (number, name, extra)) in rows.iter().enumerate() {
+            adr_row(&db, &format!("m{i}"), *number, name, extra.clone());
+        }
+        bundle(&db).expect_err("refused")
+    };
+    // Two rows with one number, and so (names carry the number) a clash.
+    let two = [
+        (1, "0001-first.md", json!({})),
+        (1, "0001-second.md", json!({})),
+    ];
+    assert!(refused(&two).contains("ADR-0001"));
+    // The file's number must be the reference's number.
+    assert!(refused(&[(2, "0001-first.md", json!({}))]).contains("must match"));
+    // A path that leaves the directory.
+    let escape = json!({"adr_path": "docs/adr/../../x.md"});
+    assert!(refused(&[(1, "0001-first.md", escape)]).contains("adr_path"));
 }
 
 #[test]

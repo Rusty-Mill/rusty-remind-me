@@ -113,6 +113,9 @@ fn record(memory: &Memory) -> Result<(Adr, String), StoreError> {
         .and_then(|p| p.rsplit('/').next())
         .filter(|n| valid_name(n))
         .ok_or_else(|| bad("adr_path must end in NNNN-slug.md"))?;
+    if name[..4].parse::<u32>().ok() != Some(number) {
+        return Err(bad("adr_path's number must match adr_ref"));
+    }
     let adr = Adr {
         number,
         title: text("title")
