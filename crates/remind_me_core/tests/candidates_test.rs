@@ -7,8 +7,8 @@ mod test_env;
 
 use chrono::{Duration, Utc};
 use remind_me_core::candidates::{
-    add, drop_candidate, due, keep, list_held, mark_scanned, Added, Basis, CandidateInput, Kind,
-    Skip, KEY, SCAN_CATEGORY,
+    add, drop_candidate, due, keep, key, list_held, mark_scanned, Added, Basis, CandidateInput,
+    Kind, Skip, KEY, SCAN_CATEGORY,
 };
 use remind_me_core::context::WRITTEN_BY_ENV;
 use remind_me_core::project::{self, ClaimValue, SetInput, Stage, Status};
@@ -263,6 +263,28 @@ fn separators_and_signs_make_distinct_claims() {
         add(&store, &decision(&cap, "use  FOO-bar.", "keep SQLite")).unwrap(),
         Added::Skipped(Skip::AlreadyCandidate(held))
     );
+}
+
+#[test]
+fn a_legacy_key_collision_does_not_suppress_a_different_claim() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let old = written(add(&store, &decision(&cap, "Use foo-bar", "keep SQLite")).unwrap());
+    // Simulate a dropped row from before the identity change: it carries the
+    // key that "Use foo bar" produces now, though its text differs.
+    let mut metadata = queries::get_memory_by_id(&store, &old)
+        .unwrap()
+        .unwrap()
+        .metadata;
+    let turn = metadata[KEY]["turn"].as_u64().map(|t| t as usize);
+    metadata[KEY]["key"] = json!(key(&cap, turn, "Use foo bar"));
+    metadata[KEY]["state"] = json!("dropped");
+    testing::set_memory_column(&store, &old, "metadata", metadata.to_string()).unwrap();
+    assert!(matches!(
+        add(&store, &decision(&cap, "Use foo bar", "keep SQLite")).unwrap(),
+        Added::Written { .. }
+    ));
 }
 
 #[test]
