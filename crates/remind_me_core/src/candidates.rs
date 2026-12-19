@@ -548,6 +548,169 @@ pub fn mark_scanned(store: &Store<'_>, capture_id: &str, revision: &str) -> Resu
     queries::add_memory(store, add).map(drop)
 }
 
+/// A held candidate, for the list.
+#[derive(Debug, Clone, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub kind: String,
+    pub content: String,
+    pub project: Option<String>,
+    pub basis: Option<String>,
+    pub quote: Option<String>,
+    pub capture_id: Option<String>,
+    pub turn: Option<u64>,
+    pub found_at: Option<String>,
+    /// Near records (a hint, not a match): ids of candidates or live records.
+    pub similar: Vec<String>,
+}
+
+/// Held candidates, stated before inferred, then newest first.
+///
+/// # Errors
+/// Any store error.
+pub fn list_held(store: &Store<'_>) -> Result<Vec<Listed>> {
+    let mut held: Vec<Memory> = retained(store)?
+        .into_iter()
+        .filter(|m| state_of(m) == Some(State::Held))
+        .collect();
+    held.sort_by(|a, b| {
+        let rank = |m: &Memory| m.metadata.get("basis").and_then(|b| b.as_str()) != Some("stated");
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    Ok(held
+        .into_iter()
+        .map(|m| Listed {
+            kind: m.memory_type.clone().unwrap_or_default(),
+            basis: m
+                .metadata
+                .get("basis")
+                .and_then(|b| b.as_str())
+                .map(String::from),
+            quote: candidate_field(&m, "quote").map(String::from),
+            capture_id: candidate_field(&m, "capture_id").map(String::from),
+            turn: m
+                .metadata
+                .get(KEY)
+                .and_then(|c| c.get("turn"))
+                .and_then(|t| t.as_u64()),
+            found_at: candidate_field(&m, "found_at").map(String::from),
+            similar: m
+                .metadata
+                .get(KEY)
+                .and_then(|c| c.get("similar"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            project: m.project,
+            content: m.content,
+            id: m.id,
+        })
+        .collect())
+}
+
+/// The held candidate `id`, or why it is not one.
+fn held(store: &Store<'_>, id: &str) -> Result<Memory> {
+    let memory = Memories::new(store)
+        .get_live(id)?
+        .ok_or_else(|| invalid(format!("no live memory {id}")))?;
+    if !memory.tags.iter().any(|t| t == TAG) || state_of(&memory) != Some(State::Held) {
+        return Err(invalid(format!("{id} is not a held candidate")));
+    }
+    Ok(memory)
+}
+
+/// Only a person decides a candidate's fate: the same rule as releasing a
+/// quarantine (D202), checked before anything is allocated.
+fn require_human() -> Result<()> {
+    if quarantine::Editor::current().tier < crate::trust::Tier::Human {
+        return Err(invalid(quarantine::RELEASE_REFUSED));
+    }
+    Ok(())
+}
+
+fn edit(
+    store: &Store<'_>,
+    id: &str,
+    metadata: serde_json::Value,
+    project: Option<String>,
+) -> Result<()> {
+    let mut edit = crate::db::memories::MemoryEdit::at(Utc::now().to_rfc3339());
+    edit.metadata = Some(metadata);
+    edit.project = project;
+    Memories::new(store).apply_edit(id, &edit)
+}
+
+/// Keep a held candidate: in one transaction, resolve its project through
+/// the registry, issue its D or Q number from the global sequence, lift the
+/// hold and tag it. A `stated` candidate keeps `stated`; an `inferred` one
+/// is tagged `agreed`, a person's approval and not their words (D1192).
+/// `source` says where the person kept it.
+///
+/// # Errors
+/// [`StoreError::Invalid`] below the human tier, for a memory that is not a
+/// held candidate, an empty `source`, an unregistered project, or numbering
+/// paused; any store error. Nothing is written on failure.
+pub fn keep(store: &Store<'_>, id: &str, source: &str) -> Result<Memory> {
+    require_human()?;
+    if source.trim().is_empty() {
+        return Err(invalid("keep needs a source: where the person kept it"));
+    }
+    store.transaction(|tx| -> Result<()> {
+        let stored = held(tx, id)?;
+        let log = match stored.memory_type.as_deref() {
+            Some("question") => crate::decision_ref::Log::Question,
+            _ => crate::decision_ref::Log::Decision,
+        };
+        let tag = match stored.metadata.get("basis").and_then(|b| b.as_str()) {
+            Some("stated") => "stated",
+            _ => "agreed",
+        };
+        let mut metadata = stored.metadata.clone();
+        metadata[quarantine::KEY] = json!(false);
+        metadata["tag"] = json!(tag);
+        metadata["source"] = json!(source.trim());
+        metadata[KEY]["state"] = json!(State::Kept);
+        metadata[KEY]["kept_at"] = json!(Utc::now().to_rfc3339());
+        let canonical =
+            crate::decision_ref::check_numbered(tx, log, stored.project.as_deref(), &metadata)?;
+        let holding = Memories::new(tx).ever_holding(log.key())?;
+        metadata[log.key()] = json!(crate::decision_ref::next_ref(log, &holding)?);
+        if log == crate::decision_ref::Log::Decision {
+            if let Some(review) = crate::review::schedule_if_decision(Some("decision"), &metadata) {
+                metadata["review"] = review;
+            }
+        }
+        edit(tx, id, metadata, Some(canonical))
+    })?;
+    Memories::new(store)
+        .get_live(id)?
+        .ok_or_else(|| invalid(format!("candidate {id} disappeared while being kept")))
+}
+
+/// Drop a held candidate. The row stays, still held and marked dropped, so
+/// the same claim is never proposed again ([`add`] reports `Dropped`).
+///
+/// # Errors
+/// [`StoreError::Invalid`] below the human tier or for a memory that is not
+/// a held candidate; any store error.
+pub fn drop_candidate(store: &Store<'_>, id: &str, reason: Option<&str>) -> Result<()> {
+    require_human()?;
+    let stored = held(store, id)?;
+    let mut metadata = stored.metadata;
+    metadata[KEY]["state"] = json!(State::Dropped);
+    metadata[KEY]["dropped_at"] = json!(Utc::now().to_rfc3339());
+    if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
+        metadata[KEY]["drop_reason"] = json!(reason.trim());
+    }
+    edit(store, id, metadata, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

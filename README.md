@@ -634,6 +634,15 @@ rusty-remind-me quarantine release mem_4b307c2bd6ec4deb8c891a4b28cc592a
 ```
 A model or hook that sets `quarantined: false` is refused, and a metadata replacement or a revert that leaves the keys out keeps them. Whatever the capture-only token rewrites, such as a session summary, is held again, and a held fact is never promotion evidence.
 
+#### Decision and question candidates
+Candidates are decisions and questions proposed from saved sessions and held back (quarantined, no D or Q number) until a person reviews them (`docs/design/decision-candidates.md`, D1167, D1192). Only a person can decide, from the CLI:
+```bash
+rusty-remind-me candidates list
+rusty-remind-me candidates keep mem_... "Nano, CLI, 2026-12-19"
+rusty-remind-me candidates drop mem_... "not a decision"
+```
+`keep` issues the next global number in the same transaction, lifts the hold, and tags the row `stated` (the server found the words in your own turn) or `agreed` (an inference you approved); the project must be registered. `drop` keeps the row so the same claim is not proposed again. A model or hook is refused.
+
 ### 9. Knowledge Graph Entity Management
 Upserts an entity with optional category/kind classification:
 ```bash

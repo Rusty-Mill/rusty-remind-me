@@ -2,10 +2,19 @@
 //! numbered, attributed by the server, deduplicated across held and dropped
 //! rows, and selected by their own predicate.
 
+#[path = "../src/test_env.rs"]
+mod test_env;
+
 use chrono::{Duration, Utc};
 use remind_me_core::candidates::{
-    add, due, key, mark_scanned, Added, Basis, CandidateInput, Kind, Skip, KEY, SCAN_CATEGORY,
+    add, drop_candidate, due, keep, key, list_held, mark_scanned, Added, Basis, CandidateInput,
+    Kind, Skip, KEY, SCAN_CATEGORY,
 };
+use remind_me_core::context::WRITTEN_BY_ENV;
+use remind_me_core::project::{self, ClaimValue, SetInput, Stage, Status};
+use std::sync::Mutex;
+
+static ENV: Mutex<()> = Mutex::new(());
 use remind_me_core::capture::auto_capture;
 use remind_me_core::db::queries;
 use remind_me_core::db::Store;
@@ -398,5 +407,292 @@ fn due_honours_its_limit_before_anything_else() {
             .unwrap()
             .len(),
         2
+    );
+}
+
+fn register(store: &Store<'_>, name: &str) {
+    project::set(
+        store,
+        &SetInput {
+            project: name.into(),
+            claims: vec![
+                ClaimValue::Stage(Stage::Built),
+                ClaimValue::Status(Status::Active),
+            ],
+            evidence: Vec::new(),
+            because: Some(format!("{name} is a project in this test")),
+            confirmed_by: "human".into(),
+            proposal: None,
+        },
+    )
+    .unwrap();
+}
+
+fn capture_in(store: &Store<'_>, project: &str) -> String {
+    auto_capture(
+        store,
+        &AutoCaptureInput {
+            conversation: DIALOG.into(),
+            summary: "a session".into(),
+            title: String::new(),
+            tags: vec![],
+            category: "conversation".into(),
+            metadata: json!({}),
+            project: Some(project.into()),
+        },
+    )
+    .unwrap()
+    .capture_id
+}
+
+#[test]
+fn only_a_person_keeps_and_keeping_numbers_the_candidate() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    register(&store, "cand-proj");
+    let cap = capture_in(&store, "cand-proj");
+    let id = written(
+        add(
+            &store,
+            &decision(
+                &cap,
+                "Keep SQLite as remind-me's store",
+                "keep SQLite as the store",
+            ),
+        )
+        .unwrap(),
+    );
+    assert_eq!(list_held(&store).unwrap().len(), 1);
+
+    test_env::set_var(WRITTEN_BY_ENV, "model");
+    let err = keep(&store, &id, "Nano, CLI").unwrap_err();
+    assert!(err.to_string().contains("only a human"), "{err}");
+    assert_eq!(
+        list_held(&store).unwrap().len(),
+        1,
+        "a refused keep changes nothing"
+    );
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    assert!(keep(&store, &id, "  ").is_err(), "a keep needs its source");
+    let kept = keep(&store, &id, "Nano kept it on the CLI").unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    let n = kept.metadata["decision_ref"].as_str().unwrap();
+    assert!(
+        n.starts_with('D') && n[1..].parse::<u32>().unwrap() >= 1001,
+        "{n}"
+    );
+    assert_eq!(kept.metadata["tag"], "stated");
+    assert_eq!(kept.metadata["source"], "Nano kept it on the CLI");
+    assert_eq!(kept.metadata["quarantined"], false);
+    assert_eq!(kept.metadata[KEY]["state"], "kept");
+    assert!(
+        kept.metadata.get("review").is_some(),
+        "keep schedules the review"
+    );
+    assert_eq!(kept.project.as_deref(), Some("cand-proj"));
+    assert!(list_held(&store).unwrap().is_empty());
+    // Kept once: a second keep is refused.
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    assert!(keep(&store, &id, "again").is_err());
+    test_env::remove_var(WRITTEN_BY_ENV);
+}
+
+#[test]
+fn keeping_an_inference_tags_it_agreed_and_a_question_gets_a_q_number() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    register(&store, "cand-proj");
+    let cap = capture_in(&store, "cand-proj");
+    let q = CandidateInput {
+        capture_id: cap,
+        kind: Kind::Question,
+        content: "Should the dashboard show a candidates list?".into(),
+        quote: "Should the dashboard show a candidates list?".into(),
+        rationale: None,
+        blocking: Some(true),
+    };
+    let id = written(add(&store, &q).unwrap());
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    let kept = keep(&store, &id, "Nano kept it").unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    assert_eq!(kept.metadata["tag"], "agreed");
+    let n = kept.metadata["question_ref"].as_str().unwrap();
+    assert!(n.starts_with('Q'), "{n}");
+    assert!(kept.metadata.get("decision_ref").is_none());
+}
+
+#[test]
+fn keeping_in_an_unregistered_project_is_refused_and_leaves_the_candidate_held() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture_in(&store, "never-registered");
+    let id = written(add(&store, &decision(&cap, "Keep SQLite", "keep SQLite")).unwrap());
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    let err = keep(&store, &id, "Nano").unwrap_err();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    assert!(err.to_string().contains("register"), "{err}");
+    assert_eq!(list_held(&store).unwrap().len(), 1);
+}
+
+#[test]
+fn dropping_keeps_the_row_held_and_blocks_a_reproposal() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let id = written(
+        add(
+            &store,
+            &decision(&cap, "Keep SQLite as the store", "keep SQLite"),
+        )
+        .unwrap(),
+    );
+
+    test_env::set_var(WRITTEN_BY_ENV, "model");
+    assert!(
+        drop_candidate(&store, &id, None).is_err(),
+        "a model cannot drop"
+    );
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    drop_candidate(&store, &id, Some("not a decision")).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    let row = queries::get_memory_by_id(&store, &id).unwrap().unwrap();
+    assert_eq!(row.metadata[KEY]["state"], "dropped");
+    assert_eq!(row.metadata[KEY]["drop_reason"], "not a decision");
+    assert_eq!(row.metadata["quarantined"], true);
+    assert!(list_held(&store).unwrap().is_empty());
+    let again = add(
+        &store,
+        &decision(&cap, "Keep SQLite as the store", "the store"),
+    )
+    .unwrap();
+    assert_eq!(again, Added::Skipped(Skip::Dropped(id)));
+}
+
+#[test]
+fn the_list_puts_stated_first() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let inferred = CandidateInput {
+        kind: Kind::Question,
+        content: "Should the dashboard show a candidates list?".into(),
+        quote: "Should the dashboard show a candidates list?".into(),
+        rationale: None,
+        blocking: Some(false),
+        ..decision(&cap, "", "")
+    };
+    written(add(&store, &inferred).unwrap());
+    let stated = written(
+        add(
+            &store,
+            &decision(&cap, "Keep SQLite as the store", "keep SQLite"),
+        )
+        .unwrap(),
+    );
+
+    let listed = list_held(&store).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, stated);
+    assert_eq!(listed[0].basis.as_deref(), Some("stated"));
+}
+
+const TWO_DECISIONS: &str = "**user:** We will keep SQLite as the store for remind-me, and \
+    we will route every merge through the Dottius queue instead of merging by hand.";
+
+#[test]
+fn two_claims_from_one_turn_both_survive_and_each_is_judged_alone() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, TWO_DECISIONS);
+    let store_claim = |quote: &str| decision(&cap, "Keep SQLite as the store for remind-me", quote);
+    let queue_claim = |quote: &str| {
+        decision(
+            &cap,
+            "Route every merge through the Dottius queue instead of merging by hand",
+            quote,
+        )
+    };
+
+    // Both come from the same turn of the same dialog: both are written.
+    let first = written(add(&store, &store_claim("keep SQLite as the store")).unwrap());
+    let second = written(
+        add(
+            &store,
+            &queue_claim("route every merge through the Dottius queue"),
+        )
+        .unwrap(),
+    );
+    assert_ne!(first, second);
+    assert_eq!(list_held(&store).unwrap().len(), 2);
+
+    // Dropping the first changes nothing about the second.
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    drop_candidate(&store, &first, Some("not a decision")).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+    let held: Vec<String> = list_held(&store)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(held, vec![second.clone()]);
+
+    // Re-quoting the dropped claim does not revive it, however the quote is cut.
+    for quote in [
+        "keep SQLite as the store",
+        "SQLite as the store for remind-me",
+    ] {
+        assert_eq!(
+            add(&store, &store_claim(quote)).unwrap(),
+            Added::Skipped(Skip::Dropped(first.clone())),
+            "{quote}"
+        );
+    }
+    // The other claim is still a held repeat, not a suppressed or revived one.
+    assert_eq!(
+        add(
+            &store,
+            &queue_claim("the Dottius queue instead of merging by hand")
+        )
+        .unwrap(),
+        Added::Skipped(Skip::AlreadyCandidate(second))
+    );
+}
+
+#[test]
+fn dropping_12_strips_leaves_64_held_and_listed_with_a_similar_hint() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let strips = |n: u32, quote: &str| {
+        decision(&cap, &format!("Draw the glass wash with {n} strips"), quote)
+    };
+    let twelve = written(add(&store, &strips(12, "keep SQLite")).unwrap());
+    let sixty_four = written(add(&store, &strips(64, "keep SQLite")).unwrap());
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    drop_candidate(&store, &twelve, Some("wrong number")).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    let listed = list_held(&store).unwrap();
+    assert_eq!(listed.len(), 1, "only 64 is still held");
+    assert_eq!(listed[0].id, sixty_four);
+    assert_eq!(listed[0].similar, vec![twelve.clone()]);
+    assert_eq!(
+        add(&store, &strips(12, "the store for remind-me")).unwrap(),
+        Added::Skipped(Skip::Dropped(twelve)),
+        "a re-quote of 12 stays dropped"
     );
 }
