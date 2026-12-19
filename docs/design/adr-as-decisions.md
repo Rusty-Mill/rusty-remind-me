@@ -1,7 +1,7 @@
 # ADRs as views of remind-me decisions
 
 Cards #1880 (fields and `adr` template), #1881 (import), #1882 (packs.tsv rows).
-Status: plan, awaiting Nano's go (all three are `gate:owner`). Nano, 2026-12-18:
+Status: built through the dry run on Nano's "go" (2026-12-19); the store import and live drift activation still wait for his separate go. Nano, 2026-12-18:
 rusty-remind-me is the first repo (43 ADRs in `docs/adr`); AAMS follows.
 
 ## What the 43 files look like (measured, not assumed)
@@ -29,9 +29,7 @@ One ADR is one decision row (`memory_type: decision`, project = the repo's proje
 | `adr` | `true`; selects the row for the template |
 | `adr_ref` | `ADR-0041`, unique per project; sets the file name |
 | `title` | the heading text after `# ADR-NNNN: ` (existing field), verbatim |
-| `adr_status` | the `Status:` text as written (links kept) |
-| `adr_date` | the `Date:` line |
-| `adr_preamble` | lines between header and first `##`, verbatim |
+| `adr_header` | every line between the heading and the first `##`, verbatim (`Status:` can wrap over lines, so it is not split); the index reads the `Status:` line from it |
 | `adr_sections` | **every** `##` section in file order, `[{heading, body}]`, verbatim; this is what the file is rendered from |
 | `content`, `context`, `consequences` | search copies of the Decision, Context and Consequences bodies, written from `adr_sections` at import and on edit; never rendered |
 | `adr_repo`, `adr_path` | target repo and path, e.g. `docs/adr/0041-global-...md`; the slug is frozen at import (it cannot rebuild the title) |
