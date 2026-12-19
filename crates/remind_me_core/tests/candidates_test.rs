@@ -622,3 +622,30 @@ fn two_claims_from_one_turn_both_survive_and_each_is_judged_alone() {
         Added::Skipped(Skip::AlreadyCandidate(second))
     );
 }
+
+#[test]
+fn dropping_12_strips_leaves_64_held_and_listed_with_a_similar_hint() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let strips = |n: u32, quote: &str| {
+        decision(&cap, &format!("Draw the glass wash with {n} strips"), quote)
+    };
+    let twelve = written(add(&store, &strips(12, "keep SQLite")).unwrap());
+    let sixty_four = written(add(&store, &strips(64, "keep SQLite")).unwrap());
+
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    drop_candidate(&store, &twelve, Some("wrong number")).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+
+    let listed = list_held(&store).unwrap();
+    assert_eq!(listed.len(), 1, "only 64 is still held");
+    assert_eq!(listed[0].id, sixty_four);
+    assert_eq!(listed[0].similar, vec![twelve.clone()]);
+    assert_eq!(
+        add(&store, &strips(12, "the store for remind-me")).unwrap(),
+        Added::Skipped(Skip::Dropped(twelve)),
+        "a re-quote of 12 stays dropped"
+    );
+}

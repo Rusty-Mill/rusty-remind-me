@@ -553,6 +553,8 @@ pub struct Listed {
     pub capture_id: Option<String>,
     pub turn: Option<u64>,
     pub found_at: Option<String>,
+    /// Near records (a hint, not a match): ids of candidates or live records.
+    pub similar: Vec<String>,
 }
 
 /// Held candidates, stated before inferred, then newest first.
@@ -587,6 +589,17 @@ pub fn list_held(store: &Store<'_>) -> Result<Vec<Listed>> {
                 .and_then(|c| c.get("turn"))
                 .and_then(|t| t.as_u64()),
             found_at: candidate_field(&m, "found_at").map(String::from),
+            similar: m
+                .metadata
+                .get(KEY)
+                .and_then(|c| c.get("similar"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
             project: m.project,
             content: m.content,
             id: m.id,
