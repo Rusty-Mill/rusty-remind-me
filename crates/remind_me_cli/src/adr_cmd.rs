@@ -108,11 +108,36 @@ pub fn dry_run(dir: &Path) -> Result<bool, String> {
         .collect();
     names.sort();
     let mut problems = false;
+    let mut seen: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for name in &names {
+        if is_symlink(&dir.join(name)) {
+            problems = true;
+            println!("error  {name}: is a symlink");
+            continue;
+        }
         let text = std::fs::read_to_string(dir.join(name))
             .map_err(|e| format!("Error: cannot read {name}: {e}"))?;
         match adr_log::dry_run(&text) {
+            // Directory-level checks: the heading number is the file's
+            // number, and no two files hold the same one.
+            Ok(run) if name[..4].parse::<u32>().ok() != Some(run.adr.number) => {
+                problems = true;
+                println!(
+                    "error  {name}: heading is {}, file name says {}",
+                    run.adr.reference(),
+                    &name[..4]
+                );
+            }
+            Ok(run) if seen.contains_key(&run.adr.number) => {
+                problems = true;
+                println!(
+                    "error  {name}: {} is also {}",
+                    run.adr.reference(),
+                    seen[&run.adr.number]
+                );
+            }
             Ok(run) if run.diff.is_empty() => {
+                seen.insert(run.adr.number, name.clone());
                 println!(
                     "ok     {name}  {} {} sections",
                     run.adr.reference(),
@@ -120,6 +145,7 @@ pub fn dry_run(dir: &Path) -> Result<bool, String> {
                 );
             }
             Ok(run) => {
+                seen.insert(run.adr.number, name.clone());
                 problems = true;
                 println!("differs {name}  {}", run.adr.reference());
                 for line in &run.diff {
@@ -233,6 +259,30 @@ mod tests {
         )
         .expect("w");
         assert_eq!(dry_run(&dir), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn adr(number: u32) -> String {
+        format!("# ADR-{number:04}: T\n\nStatus: Accepted\n\n## Context\n\nWhy.\n")
+    }
+
+    #[test]
+    fn dry_run_refuses_a_directory_that_is_not_import_ready() {
+        let dir = scratch("ready");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect("write");
+        // A clean multi-file control.
+        put("0001-a.md", &adr(1));
+        put("0002-b.md", &adr(2));
+        assert_eq!(dry_run(&dir), Ok(false), "clean control");
+        // Two files with the same heading number.
+        put("0003-c.md", &adr(2));
+        assert_eq!(dry_run(&dir), Ok(true), "duplicate heading number");
+        // A heading that disagrees with its file name.
+        put("0003-c.md", &adr(9));
+        assert_eq!(dry_run(&dir), Ok(true), "name and heading differ");
+        put("0003-c.md", &adr(3));
+        assert_eq!(dry_run(&dir), Ok(false), "fixed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
