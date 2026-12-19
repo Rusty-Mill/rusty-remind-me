@@ -522,4 +522,66 @@ fn the_cutoff_comes_from_the_environment_and_a_typo_is_reported() {
         .to_string()
         .contains(SINCE_ENV));
     test_env::remove_var(SINCE_ENV);
+
+const TWO_DECISIONS: &str = "**user:** We will keep SQLite as the store for remind-me, and \
+    we will route every merge through the Dottius queue instead of merging by hand.";
+
+#[test]
+fn two_claims_from_one_turn_both_survive_and_each_is_judged_alone() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, TWO_DECISIONS);
+    let store_claim = |quote: &str| decision(&cap, "Keep SQLite as the store for remind-me", quote);
+    let queue_claim = |quote: &str| {
+        decision(
+            &cap,
+            "Route every merge through the Dottius queue instead of merging by hand",
+            quote,
+        )
+    };
+
+    // Both come from the same turn of the same dialog: both are written.
+    let first = written(add(&store, &store_claim("keep SQLite as the store")).unwrap());
+    let second = written(
+        add(
+            &store,
+            &queue_claim("route every merge through the Dottius queue"),
+        )
+        .unwrap(),
+    );
+    assert_ne!(first, second);
+    assert_eq!(list_held(&store).unwrap().len(), 2);
+
+    // Dropping the first changes nothing about the second.
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    drop_candidate(&store, &first, Some("not a decision")).unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+    let held: Vec<String> = list_held(&store)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(held, vec![second.clone()]);
+
+    // Re-quoting the dropped claim does not revive it, however the quote is cut.
+    for quote in [
+        "keep SQLite as the store",
+        "SQLite as the store for remind-me",
+    ] {
+        assert_eq!(
+            add(&store, &store_claim(quote)).unwrap(),
+            Added::Skipped(Skip::Dropped(first.clone())),
+            "{quote}"
+        );
+    }
+    // The other claim is still a held repeat, not a suppressed or revived one.
+    assert_eq!(
+        add(
+            &store,
+            &queue_claim("the Dottius queue instead of merging by hand")
+        )
+        .unwrap(),
+        Added::Skipped(Skip::AlreadyCandidate(second))
+    );
 }

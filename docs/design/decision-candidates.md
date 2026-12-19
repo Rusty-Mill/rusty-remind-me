@@ -70,11 +70,13 @@ survives listing, edit and keep. `CaptureRow` gains the flag so the check is exp
 Identity is **server-derived evidence**, not the run's choice of quote boundaries: `key` is
 `sha256(capture_id + turn index + normalised subject/predicate/object or, failing that, the claim's
 normalised first sentence)`. On write the server also matches the candidate against every retained
-candidate of the same project, **held, kept and dropped alike** (quarantined rows included, which the
-live-log check in §5 skips), by the same `capture_id` + turn index, or by the §5 similarity engine above
-a threshold. A match to a dropped candidate refuses the write (`skipped: dropped`); to a held or kept
-one it is a no-op. A longer or shorter quote of the same claim therefore cannot bring a dropped
-proposal back. No new column: all of it is `metadata`
+candidate, **held, kept and dropped alike** (quarantined rows included, which the live-log check in §5
+skips), and a candidate is a repeat only when it is the **same claim**: the same `key`, or the same dialog and
+a word overlap of 0.6 or more, or the same project and an overlap of 0.8 or more. A turn or a dialog alone is
+never a match, because one turn can hold two independent decisions or questions: the second is written, and
+dropping the first has no effect on it. A match to a dropped candidate refuses the write (`skipped:
+dropped`); to a held or kept one it is a no-op. A longer or shorter quote of the same claim therefore cannot
+bring a dropped proposal back, and a different claim from the same turn is never suppressed by it. No new column: all of it is `metadata`
 (D2, D3).
 
 ## 3. Whose words: stated or inferred
