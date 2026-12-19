@@ -140,18 +140,16 @@ pub fn export(store: &Store<'_>, query: &DecisionsQuery) -> crate::db::Result<De
         }
     }
     rows.sort_by(|a, b| (a.1.number, &a.0.id).cmp(&(b.1.number, &b.0.id)));
-    for pair in rows.windows(2) {
-        if pair[0].1.number == pair[1].1.number {
-            return Err(invalid(format!(
-                "two decisions hold {}",
-                pair[0].1.reference()
-            )));
+    let (mut numbers, mut names) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
+    for (_, adr, name) in &rows {
+        if !numbers.insert(adr.number) {
+            return Err(invalid(format!("two decisions hold {}", adr.reference())));
         }
-        if pair[0].2 == pair[1].2 {
-            return Err(invalid(format!(
-                "two decisions share the file {}",
-                pair[0].2
-            )));
+        if !names.insert(name.as_str()) {
+            return Err(invalid(format!("two decisions share the file {name}")));
         }
     }
     let mut files: Vec<AdrFile> = rows

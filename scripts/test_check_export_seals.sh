@@ -18,7 +18,11 @@ fresh() {
   rm -rf docs
   mkdir -p docs/adr
   seal docs/adr/0001-a.md '# ADR-0001: A'
-  seal docs/adr/README.md '# ADRs: p'
+  seal docs/adr/README.md "# ADRs: p
+
+Generated from remind-me by \`rusty-remind-me export --template adr --project p\`; do not hand-edit.
+
+| [ADR-0001](0001-a.md) | A |"
 }
 printf 'repo\tpath\tproject\ttemplate\tfilter\nr\tdocs/adr\tp\tadr\n' > packs.tsv
 
@@ -32,6 +36,10 @@ fresh; expect ok "sealed directory"
 fresh; echo hand >> docs/adr/0001-a.md; expect fail "edited file"
 fresh; printf '# ADR-0001: A\n' > docs/adr/0001-a.md; expect fail "unsealed file"
 fresh; rm docs/adr/README.md; expect fail "missing index"
+fresh; rm docs/adr/0001-a.md; expect fail "deleted ADR file still in the index"
+fresh; seal docs/adr/0002-b.md '# ADR-0002: B'; expect fail "extra ADR file not in the index"
+fresh; sed -i 's/^r\tdocs\/adr\tp/r\tdocs\/adr\tother/' packs.tsv; expect fail "export of another project"
+printf 'repo\tpath\tproject\ttemplate\tfilter\nr\tdocs/adr\tp\tadr\n' > packs.tsv
 fresh; rm docs/adr/0001-a.md docs/adr/README.md; expect fail "no files"
 rm -rf docs; expect fail "missing directory"
 

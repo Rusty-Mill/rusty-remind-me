@@ -17,6 +17,30 @@ prefix='<!-- remind-me sha256:'
 failed=0
 rows=0
 
+# Whether adr directory DIR is a sealed export of PROJECT: every file seals,
+# the index names this template and project, and the index and the directory
+# hold the same files (a deleted or extra ADR file fails).
+adr_dir_holds() {
+  local dir="$1" project="$2" ok=0 file header listed present
+  if [ ! -f "$dir/README.md" ]; then
+    echo "$dir/README.md: missing" >&2; return 1
+  fi
+  for file in "$dir"/*.md; do
+    seal_holds "$file" || ok=1
+  done
+  header="$(sed -n 3p "$dir/README.md")"
+  case "$header" in
+    *"--template adr --project $project\`"* | *"--template adr --project '$project'\`"*) ;;
+    *) echo "$dir/README.md: header is not the adr export of $project" >&2; ok=1 ;;
+  esac
+  listed="$(grep -o '](\([0-9]\{4\}-[a-z0-9-]*\.md\))' "$dir/README.md" | sed 's/^](//; s/)$//' | sort)"
+  present="$(cd "$dir" && ls -1 [0-9][0-9][0-9][0-9]-*.md 2> /dev/null | sort)"
+  if [ "$listed" != "$present" ]; then
+    echo "$dir: files differ from the index (missing or extra ADR file)" >&2; ok=1
+  fi
+  return "$ok"
+}
+
 # Whether FILE ends in a seal that matches the bytes before it; says why not.
 seal_holds() {
   local file="$1" last sealed actual
@@ -46,11 +70,7 @@ while IFS=$'\t' read -r row_repo path project template filter; do
     if [ ! -d "$path" ]; then
       echo "$path: missing" >&2; failed=1; continue
     fi
-    [ -f "$path/README.md" ] || { echo "$path/README.md: missing" >&2; failed=1; }
-    for file in "$path"/*.md; do
-      [ -f "$file" ] || { echo "$path: no ADR files" >&2; failed=1; break; }
-      seal_holds "$file" || failed=1
-    done
+    adr_dir_holds "$path" "$project" || failed=1
     continue
   fi
   if [ ! -f "$path" ]; then
