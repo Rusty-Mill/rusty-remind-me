@@ -25,8 +25,9 @@ Nothing the run writes can reach search, the decisions view or an export until N
   **before** the limit: `dialog` rows only, created after the approval cutoff (D1192), not sensitive (§2),
   settled for `idle_minutes: 60`, and `metadata.candidates_scanned_revision` below the capture's current
   revision. It does not use `undecomposed`, so refinement processing a capture first neither hides it from
-  candidate scans nor does a scanned capture keep occupying the batch. The mark is set only by
-  `remind_me_candidates`, not by `remind_me_decompose`, so the two passes are independent.
+  candidate scans nor does a scanned capture keep occupying the batch. The mark is a separate
+  `candidate_scan` row `{capture_id, revision}` (writing it to the dialog would move its revision), set only
+  by the candidate scan, so the two passes are independent.
 - **Schedule.** Daily, once, off-hours, as a scheduled Claude run (a routine file
   `docs/routines/decision-candidates.md` holds the prompt, like `session-ladder.md`). A run takes at most
   `limit: 20` dialogs and stops, or at its token budget (§7), whichever is first; the backlog drains over days.
@@ -173,9 +174,22 @@ to 100 rows a day, which is why the prompt prefers silence and the list groups b
 3. **CLI first.** Keep and drop ship as `rusty-remind-me candidates keep|drop`. The dashboard button
    waits until its identity is settled; the screen is read-only until then.
 
-## Build plan if approved (three PRs, each with tests)
+## Build status
 
-1. Candidate shape, server-side `basis` check against the dialog, dedup, `remind_me_candidates` add.
-2. Keep/drop operations and the CLI, with the transaction tests (unregistered project, taken number,
+PR 1 (core, `candidates.rs`): shape, server-side basis, retained-row and live-log dedup, the sensitive
+refusal, the selection predicate and the scan mark. Built as library functions; the MCP and CLI surface
+(`remind_me_candidates`, `candidates list|keep|drop`) lands with PR 2. Differences from the plan above:
+
+- An `inferred` candidate carries `metadata.premises: [<dialog id>]`, because the basis rules (#1553) refuse
+  `inferred` without a premise.
+- Dedup thresholds: same dialog and word overlap >= 0.6, or same project and overlap >= 0.8, or the same key.
+  Live records match on same project and overlap >= 0.8. Matching on shared entities and attaching
+  `candidate.similar` for the list (a contradiction or supersession hint) comes with PR 2, where the list reads it.
+- A held row has no review date; keep schedules it.
+
+## Build plan (three PRs, each with tests)
+
+1. Candidate shape, server-side `basis` check against the dialog, dedup, selection predicate (library).
+2. MCP/CLI surface for the run, keep/drop operations and the CLI, with the transaction tests (unregistered project, taken number,
    non-human refusal, replay).
 3. Read-only Candidates screen, the routine file, and the schedule. The dashboard keep/drop buttons are out until dashboard identity is settled (D1192).
