@@ -5,8 +5,8 @@ Dated entries, newest first. One entry per merged pull request.
 ## 2026-12-19 — engine retirement slice 4b: the default build no longer compiles the engine crate (D1193)
 
 ### Changed
-- `rusty_multimodal_db_engine` is now an optional dependency of `remind_me_core`, enabled only by the `engine` feature (which also turns on the crate's `test-support` fault hooks). The default build, CI's default legs and a hive image do not compile or link it (`cargo tree -p remind_me_core` no longer lists it). `Cargo.lock` is unchanged.
-- The engine-crate tokenizer comparison test added with the port (4a) is removed: the port is still checked against SQLite FTS5 itself over U+0000..U+2FFFF.
+- `rusty_multimodal_db_engine` is now an optional dependency of `remind_me_core`, enabled only by the `engine` feature. The crate's `test-support` fault hooks are behind a separate test-only `engine-test-support` feature (CI has its own leg), so an import-only `engine` build carries none. The default build, CI's default legs and a hive image do not compile or link it (`cargo tree -p remind_me_core` no longer lists it). `Cargo.lock` is unchanged.
+- The engine-crate tokenizer comparison test added with the port (4a) is removed: the port is still checked against SQLite FTS5 itself over U+0000..U+2FFFF, now for token text and for byte offsets (`highlight()` marks each match at the range the tokenizer reports; NUL texts are skipped because `highlight()` returns a C string).
 - Not deleted: `db::engine` and `EngineTables` stay behind the `engine` feature as the import-only build D1070 keeps for six months, because `store copy|parity|preflight` read an engine store through them. Deleting them, the crate and its test-support hooks is the last step (about 2027-06-12, with the engine data on the remindme host, which is a separate ask). The vendored `aws-sigv4` patch belongs to `cloud-backup`, not the engine, and stays.
 
 ## 2026-12-19 — engine retirement slice 4a: the unicode61 tokenizer moves into this repo (D1193)

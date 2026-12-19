@@ -603,109 +603,120 @@ mod tests {
         assert_eq!(VectorStore::count(&*handle.lock().unwrap()).unwrap(), BATCH);
     }
 
-    /// A file database in a fresh directory, and the directory.
-    fn disposable(name: &str) -> (crate::db::Database, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("remind_me_backend_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
-        (db, dir)
-    }
+    /// Journal-fault tests: they need the engine's `test-support` hooks, so they run only
+    /// under `engine-test-support`, not in an import-only `engine` build.
+    #[cfg(feature = "engine-test-support")]
+    mod faults {
+        use super::*;
 
-    /// What a store holds of a page that wrote memory `m` and a vector for
-    /// it, or the error a failed-closed store gives.
-    fn page_state(store: &crate::db::Store<'_>) -> Result<(bool, bool)> {
-        use crate::db::memories::Memories;
-        use crate::db::vectors::Vectors;
-        Ok((
-            Memories::new(store).exists("m")?,
-            Vectors::new(store).any_embedding()?.is_some(),
-        ))
-    }
+        /// A file database in a fresh directory, and the directory.
+        fn disposable(name: &str) -> (crate::db::Database, std::path::PathBuf) {
+            let dir = std::env::temp_dir()
+                .join(format!("remind_me_backend_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
+            (db, dir)
+        }
 
-    /// A page writing memory `m` and a vector for it, arming `fault` last,
-    /// so it hits the commit (or, for an error, the rollback) and nothing
-    /// before it.
-    fn write_page(
-        store: &crate::db::Store<'_>,
-        fault: rusty_multimodal_db_engine::test_support::Fault,
-        give_up: bool,
-    ) -> Result<()> {
-        use crate::db::memories::{Memories, NewMemory};
-        use crate::db::vectors::Vectors;
-        store.transaction(|page| {
-            Memories::new(page).insert(&NewMemory::new("m", "quokka", "2026-11-21T00:00:00Z"))?;
-            Vectors::new(page).put("m", 0, &[1])?;
-            rusty_multimodal_db_engine::test_support::arm_fault(fault);
-            if give_up {
-                return Err(StoreError::Invalid("give up".into()));
-            }
-            Ok(())
-        })
-    }
+        /// What a store holds of a page that wrote memory `m` and a vector for
+        /// it, or the error a failed-closed store gives.
+        fn page_state(store: &crate::db::Store<'_>) -> Result<(bool, bool)> {
+            use crate::db::memories::Memories;
+            use crate::db::vectors::Vectors;
+            Ok((
+                Memories::new(store).exists("m")?,
+                Vectors::new(store).any_embedding()?.is_some(),
+            ))
+        }
 
-    /// Every caller, on this thread and another, is refused.
-    fn refuses_everyone(db: &crate::db::Database) {
-        let store = db.store();
-        let refused = page_state(&store).unwrap_err().to_string();
-        assert!(refused.contains("refuses reads and writes"), "{refused}");
-        assert!(store.transaction(|_| Ok::<_, StoreError>(())).is_err());
-        drop(store);
-        std::thread::scope(|scope| {
-            let other = scope.spawn(|| {
-                let store = db.store();
-                page_state(&store).is_err()
+        /// A page writing memory `m` and a vector for it, arming `fault` last,
+        /// so it hits the commit (or, for an error, the rollback) and nothing
+        /// before it.
+        fn write_page(
+            store: &crate::db::Store<'_>,
+            fault: rusty_multimodal_db_engine::test_support::Fault,
+            give_up: bool,
+        ) -> Result<()> {
+            use crate::db::memories::{Memories, NewMemory};
+            use crate::db::vectors::Vectors;
+            store.transaction(|page| {
+                Memories::new(page).insert(&NewMemory::new(
+                    "m",
+                    "quokka",
+                    "2026-11-21T00:00:00Z",
+                ))?;
+                Vectors::new(page).put("m", 0, &[1])?;
+                rusty_multimodal_db_engine::test_support::arm_fault(fault);
+                if give_up {
+                    return Err(StoreError::Invalid("give up".into()));
+                }
+                Ok(())
+            })
+        }
+
+        /// Every caller, on this thread and another, is refused.
+        fn refuses_everyone(db: &crate::db::Database) {
+            let store = db.store();
+            let refused = page_state(&store).unwrap_err().to_string();
+            assert!(refused.contains("refuses reads and writes"), "{refused}");
+            assert!(store.transaction(|_| Ok::<_, StoreError>(())).is_err());
+            drop(store);
+            std::thread::scope(|scope| {
+                let other = scope.spawn(|| {
+                    let store = db.store();
+                    page_state(&store).is_err()
+                });
+                assert!(other.join().unwrap(), "another thread is refused too");
             });
-            assert!(other.join().unwrap(), "another thread is refused too");
-        });
-    }
+        }
 
-    /// The journal fails after writing the whole redo frame (its sync
-    /// fails): the outcome is indeterminate, so the store fails closed and
-    /// no one reads the unsettled page. Reopening replays the whole frame.
-    #[test]
-    fn an_indeterminate_commit_fails_closed_and_recovers_whole() {
-        use rusty_multimodal_db_engine::test_support::Fault;
-        let (db, dir) = disposable("indeterminate");
-        assert!(write_page(&db.store(), Fault::JournalSync, false).is_err());
-        refuses_everyone(&db);
-        drop(db);
-        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
-        assert_eq!(page_state(&db.store()).unwrap(), (true, true));
-        drop(db);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+        /// The journal fails after writing the whole redo frame (its sync
+        /// fails): the outcome is indeterminate, so the store fails closed and
+        /// no one reads the unsettled page. Reopening replays the whole frame.
+        #[test]
+        fn an_indeterminate_commit_fails_closed_and_recovers_whole() {
+            use rusty_multimodal_db_engine::test_support::Fault;
+            let (db, dir) = disposable("indeterminate");
+            assert!(write_page(&db.store(), Fault::JournalSync, false).is_err());
+            refuses_everyone(&db);
+            drop(db);
+            let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
+            assert_eq!(page_state(&db.store()).unwrap(), (true, true));
+            drop(db);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
 
-    /// The journal fails part-way through the redo frame: the store fails
-    /// closed, and reopening finds none of the page.
-    #[test]
-    fn a_torn_commit_fails_closed_and_recovers_none() {
-        use rusty_multimodal_db_engine::test_support::Fault;
-        let (db, dir) = disposable("torn");
-        assert!(write_page(&db.store(), Fault::JournalWritePrefix(7), false).is_err());
-        refuses_everyone(&db);
-        drop(db);
-        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
-        assert_eq!(page_state(&db.store()).unwrap(), (false, false));
-        drop(db);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+        /// The journal fails part-way through the redo frame: the store fails
+        /// closed, and reopening finds none of the page.
+        #[test]
+        fn a_torn_commit_fails_closed_and_recovers_none() {
+            use rusty_multimodal_db_engine::test_support::Fault;
+            let (db, dir) = disposable("torn");
+            assert!(write_page(&db.store(), Fault::JournalWritePrefix(7), false).is_err());
+            refuses_everyone(&db);
+            drop(db);
+            let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
+            assert_eq!(page_state(&db.store()).unwrap(), (false, false));
+            drop(db);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
 
-    /// A rollback whose cleanup fails (the undo log's checkpoint) fails the
-    /// store closed on the drop path too; reopening finds none of the page.
-    #[test]
-    fn a_rollback_that_does_not_settle_fails_closed() {
-        use rusty_multimodal_db_engine::test_support::Fault;
-        let (db, dir) = disposable("rollback");
-        let gave_up = write_page(&db.store(), Fault::CheckpointAfterRename, true);
-        assert!(gave_up.unwrap_err().to_string().contains("give up"));
-        refuses_everyone(&db);
-        drop(db);
-        let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
-        assert_eq!(page_state(&db.store()).unwrap(), (false, false));
-        drop(db);
-        std::fs::remove_dir_all(&dir).unwrap();
+        /// A rollback whose cleanup fails (the undo log's checkpoint) fails the
+        /// store closed on the drop path too; reopening finds none of the page.
+        #[test]
+        fn a_rollback_that_does_not_settle_fails_closed() {
+            use rusty_multimodal_db_engine::test_support::Fault;
+            let (db, dir) = disposable("rollback");
+            let gave_up = write_page(&db.store(), Fault::CheckpointAfterRename, true);
+            assert!(gave_up.unwrap_err().to_string().contains("give up"));
+            refuses_everyone(&db);
+            drop(db);
+            let db = crate::db::Database::open_engine(dir.join("memory.db")).unwrap();
+            assert_eq!(page_state(&db.store()).unwrap(), (false, false));
+            drop(db);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A database opened on a backend handed in from outside runs the

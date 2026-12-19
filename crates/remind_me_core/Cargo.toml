@@ -80,9 +80,11 @@ default = []
 # The retiring engine store: `REMIND_ME_STORE=engine`, `store copy` and `store compare`
 # from an engine or an old SQLite file. Off by default; the engine code is deleted in
 # an import-only build for six months (card #1756 phase H, D1070, D1185). It is the only
-# user of the engine crate, so the default build does not compile it; `test-support` is
-# the engine's journal-fault hooks, for the tests that inject them.
-engine = ["dep:rusty_multimodal_db_engine", "rusty_multimodal_db_engine/test-support"]
+# user of the engine crate, so the default build does not compile it.
+# `engine-test-support` adds the engine's journal-fault hooks for the tests that inject
+# them; it is test-only and never part of a release build.
+engine = ["dep:rusty_multimodal_db_engine"]
+engine-test-support = ["engine", "rusty_multimodal_db_engine/test-support"]
 # PDF text extraction. Optional so a build that does not want a PDF parser
 # does not carry one (71 transitive crates), matching the reference's own
 # lazily-imported `pdf` extra. Feature-off, `.pdf` import reports the format

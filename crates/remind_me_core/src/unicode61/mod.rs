@@ -312,10 +312,9 @@ mod tests {
         out
     }
 
-    /// Every code point, alone between two letters, and a corpus of words as a
-    /// node's memories hold them: our tokens equal FTS5's.
-    #[test]
-    fn tokens_match_fts5_for_every_code_point_and_a_corpus() {
+    /// The texts, built once: every code point alone between two letters, and a corpus of
+    /// words as a node's memories hold them.
+    fn oracle_texts() -> Vec<String> {
         // U+FFFE and U+FFFF are the one known gap: SQLite's UTF-8 reader turns them into
         // U+FFFD, a separator, while this port (like the engine crate it came from)
         // keeps them as token characters. Kept as it was so search is unchanged.
@@ -334,6 +333,14 @@ mod tests {
             ]
             .map(String::from),
         );
+        texts
+    }
+
+    /// Every code point, alone between two letters, and a corpus of words as a
+    /// node's memories hold them: our tokens equal FTS5's.
+    #[test]
+    fn tokens_match_fts5_for_every_code_point_and_a_corpus() {
+        let texts = oracle_texts();
         let expected = fts5_terms(&texts);
         let differ: Vec<&String> = texts
             .iter()
@@ -345,5 +352,61 @@ mod tests {
             .map(|(text, _)| text)
             .collect();
         assert!(differ.is_empty(), "differ from FTS5: {differ:?}");
+    }
+
+    /// Our byte offsets are FTS5's. `highlight()` marks each match at the byte range the
+    /// tokenizer reported, so marking our ranges in the text must give the same string.
+    #[test]
+    fn byte_offsets_match_fts5_highlight_for_every_code_point_and_a_corpus() {
+        let texts = oracle_texts();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='unicode61');")
+            .unwrap();
+        let mut insert = db
+            .prepare("INSERT INTO t(rowid, x) VALUES (?1, ?2)")
+            .unwrap();
+        for (i, text) in texts.iter().enumerate() {
+            insert.execute(params![i as i64 + 1, text]).unwrap();
+        }
+        let mut mark = db
+            .prepare(
+                "SELECT highlight(t, 0, char(1), char(2)) FROM t WHERE t MATCH ?1 AND rowid = ?2",
+            )
+            .unwrap();
+        let mut differ = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let tokens = tokenize(text);
+            // An empty MATCH is a syntax error; and `highlight()` hands back a C string, so
+            // a NUL cuts its output short (an oracle limit, not an offset difference).
+            if tokens.is_empty() || text.contains('\0') {
+                continue;
+            }
+            let mut ours = String::new();
+            let mut at = 0;
+            for t in &tokens {
+                ours.push_str(&text[at..t.start]);
+                ours.push('\u{1}');
+                ours.push_str(&text[t.start..t.end]);
+                ours.push('\u{2}');
+                at = t.end;
+            }
+            ours.push_str(&text[at..]);
+            let query = tokens
+                .iter()
+                .map(|t| format!("\"{}\"", t.text))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let theirs: String = mark
+                .query_row(params![query, i as i64 + 1], |r| r.get(0))
+                .unwrap();
+            if ours != theirs {
+                differ.push((text.clone(), ours, theirs));
+            }
+        }
+        assert!(
+            differ.is_empty(),
+            "offsets differ from FTS5: {:?}",
+            &differ[..differ.len().min(5)]
+        );
     }
 }
