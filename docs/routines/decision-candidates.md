@@ -5,7 +5,8 @@ questions for a person to keep or drop. It needs the remind-me connector with th
 **not** keep, drop or number anything; that is `rusty-remind-me candidates keep|drop` (a person).
 
 Design: `docs/design/decision-candidates.md`. The scan is off until `REMIND_ME_CANDIDATES_SINCE` (RFC 3339) is
-set to the approval date, so nothing before it is read. The first run on a fresh store does nothing and says so.
+set to the approval date, so nothing before it is read. The server enforces it: `add` is refused while it is
+unset, and for a dialog row created before it. The first run on a fresh store does nothing and says so.
 
 ## Budget (enforced by you, before each read)
 
@@ -23,13 +24,14 @@ remind-me tools. Prefer silence: three good candidates beat twenty.
 
 1. Call `remind_me_candidates` with `action: "due", limit: 20, idle_minutes: 60`. If `enabled` is false, say so in
    one line and stop.
-2. For each dialog, within the budget, read it with `remind_me_get` and its `capture_id`.
+2. For each dialog, within the budget, read **that row only** with `remind_me_get` and `memory_ids: [id]` (the `id`
+   `due` returned), never by `capture_id`: a capture holds older rows from before the approval date.
 3. Propose only these, and only where the dialog shows them:
    - a **decision**: a choice someone made, stated as one self-contained sentence, with `rationale` saying why.
    - a **question**: an ask the session leaves open and that something waits on, with `blocking` true or false.
    Skip status updates, plans only floated, an assistant's own suggestion nobody took up, tool output, and
    anything the dialog only guesses at.
-4. For each, call `remind_me_candidates` with `action: "add"`, the `capture_id`, `kind`, `content`, `rationale` or
+4. For each, call `remind_me_candidates` with `action: "add"`, the `capture_id`, `dialog_id` (the `id` from `due`), `kind`, `content`, `rationale` or
    `blocking`, and `quote`: a **verbatim** span of the dialog that supports it, copied exactly. Do not paraphrase
    the quote and do not label it as anyone's words: the server decides whether it is stated or inferred. An answer
    of `skipped` (duplicate, already a candidate, dropped) is fine; do not retry it with other words.

@@ -110,6 +110,10 @@ pub enum State {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateInput {
     pub capture_id: String,
+    /// The dialog row read (`id` from [`due`]). Defaults to the capture's
+    /// first dialog row; a continuation must name its own row.
+    #[serde(default)]
+    pub dialog_id: Option<String>,
     pub kind: Kind,
     pub content: String,
     pub quote: String,
@@ -276,12 +280,20 @@ fn candidate_field<'a>(memory: &'a Memory, field: &str) -> Option<&'a str> {
 }
 
 /// The dialog row of `capture_id`, with its text.
-fn dialog_of(store: &Store<'_>, capture_id: &str) -> Result<(Memory, String)> {
+fn dialog_of(
+    store: &Store<'_>,
+    capture_id: &str,
+    dialog_id: Option<&str>,
+) -> Result<(Memory, String)> {
     let row = Curation::new(store)
         .capture_rows(capture_id)?
         .into_iter()
-        .find(|m| m.category == DIALOG_CATEGORY)
-        .ok_or_else(|| StoreError::Invalid(format!("no dialog for capture {capture_id}")))?;
+        .filter(|m| m.category == DIALOG_CATEGORY)
+        .find(|m| dialog_id.is_none_or(|id| m.id == id))
+        .ok_or_else(|| match dialog_id {
+            Some(id) => invalid(format!("{id} is not a dialog row of capture {capture_id}")),
+            None => invalid(format!("no dialog for capture {capture_id}")),
+        })?;
     let text =
         crate::dialog_read::text_by_id(store, &row.id)?.unwrap_or_else(|| row.content.clone());
     Ok((row, text))
@@ -395,10 +407,30 @@ fn check(input: &CandidateInput) -> Result<()> {
 /// [`StoreError::Invalid`] for a missing dialog, a **sensitive** dialog, an
 /// incomplete proposal, or one the kind's rules refuse; any store error.
 pub fn add(store: &Store<'_>, input: &CandidateInput) -> Result<Added> {
+    add_since(store, input, None)
+}
+
+/// [`add`], and when `since` is set (the approval cutoff), refuse a dialog row
+/// created before it: the scan never reads, and so never proposes from,
+/// anything older (no backfill, D1192).
+///
+/// # Errors
+/// As [`add`], and [`StoreError::Invalid`] for a row older than `since`.
+pub fn add_since(
+    store: &Store<'_>,
+    input: &CandidateInput,
+    since: Option<DateTime<Utc>>,
+) -> Result<Added> {
     check(input)?;
-    let (dialog, text) = dialog_of(store, &input.capture_id)?;
+    let (dialog, text) = dialog_of(store, &input.capture_id, input.dialog_id.as_deref())?;
     if dialog.sensitive {
         return Err(invalid("the dialog is sensitive; it is not scanned"));
+    }
+    if since.is_some_and(|t| dialog.created_at < t.to_rfc3339()) {
+        return Err(invalid(format!(
+            "dialog {} is older than {SINCE_ENV}; it is not scanned",
+            dialog.id
+        )));
     }
     let trusted = !dialog.client.as_deref().is_some_and(is_capture_client)
         && !quarantine::is_quarantined(&dialog.metadata);
@@ -516,7 +548,10 @@ pub fn due(
                 && row.updated_at <= settled
                 && !scanned.contains(&(capture_id.clone(), row.updated_at.clone()));
             if fresh {
-                let chars = row.content.chars().count();
+                // After the strip a dialog row is a stub; size the real body.
+                let mut sized = row.clone();
+                crate::dialog_read::body_from_store(store, &mut sized)?;
+                let chars = sized.content.chars().count();
                 out.push(Due {
                     chars,
                     est_tokens: chars / 4,
@@ -713,6 +748,8 @@ pub fn keep(store: &Store<'_>, id: &str, source: &str) -> Result<Memory> {
         metadata["source"] = json!(source.trim());
         metadata[KEY]["state"] = json!(State::Kept);
         metadata[KEY]["kept_at"] = json!(Utc::now().to_rfc3339());
+        // The same operational switch as every other path that issues a number.
+        crate::decision_ref::numbering_open()?;
         let canonical =
             crate::decision_ref::check_numbered(tx, log, stored.project.as_deref(), &metadata)?;
         let holding = Memories::new(tx).ever_holding(log.key())?;
@@ -737,14 +774,16 @@ pub fn keep(store: &Store<'_>, id: &str, source: &str) -> Result<Memory> {
 /// a held candidate; any store error.
 pub fn drop_candidate(store: &Store<'_>, id: &str, reason: Option<&str>) -> Result<()> {
     require_human()?;
-    let stored = held(store, id)?;
-    let mut metadata = stored.metadata;
-    metadata[KEY]["state"] = json!(State::Dropped);
-    metadata[KEY]["dropped_at"] = json!(Utc::now().to_rfc3339());
-    if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
-        metadata[KEY]["drop_reason"] = json!(reason.trim());
-    }
-    edit(store, id, metadata, None)
+    store.transaction(|tx| -> Result<()> {
+        let stored = held(tx, id)?;
+        let mut metadata = stored.metadata;
+        metadata[KEY]["state"] = json!(State::Dropped);
+        metadata[KEY]["dropped_at"] = json!(Utc::now().to_rfc3339());
+        if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
+            metadata[KEY]["drop_reason"] = json!(reason.trim());
+        }
+        edit(tx, id, metadata, None)
+    })
 }
 
 #[cfg(test)]

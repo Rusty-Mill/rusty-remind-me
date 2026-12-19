@@ -185,7 +185,7 @@ pub(crate) fn request(
 }
 
 /// Refuse `next` unless [`PAUSE_ENV`] leaves numbering on.
-fn numbering_open() -> Result<()> {
+pub(crate) fn numbering_open() -> Result<()> {
     let value = match std::env::var(PAUSE_ENV) {
         Err(std::env::VarError::NotPresent) => return Ok(()),
         Err(std::env::VarError::NotUnicode(_)) => {

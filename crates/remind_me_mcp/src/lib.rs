@@ -1811,12 +1811,25 @@ impl McpServer {
                                 remind_me_core::candidates::CandidateInput,
                             >(args.clone())
                             {
-                                Ok(input) => {
-                                    match remind_me_core::candidates::add(&store, &input) {
-                                        Ok(added) => text(serde_json::to_value(added).unwrap()),
-                                        Err(e) => fail(e.to_string()),
+                                Ok(input) => match remind_me_core::candidates::since_from_env() {
+                                    Ok(Some(since)) => {
+                                        match remind_me_core::candidates::add_since(
+                                            &store,
+                                            &input,
+                                            Some(since),
+                                        ) {
+                                            Ok(added) => {
+                                                text(serde_json::to_value(added).unwrap())
+                                            }
+                                            Err(e) => fail(e.to_string()),
+                                        }
                                     }
-                                }
+                                    Ok(None) => fail(
+                                        "candidate scanning is off: REMIND_ME_CANDIDATES_SINCE is not set"
+                                            .to_string(),
+                                    ),
+                                    Err(e) => fail(e.to_string()),
+                                },
                                 Err(e) => fail(format!("invalid candidate: {e}")),
                             },
                             "scanned" => {
@@ -3532,6 +3545,7 @@ fn handler_table(req_id: Value) -> Value {
                             "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "due: most dialogs to list" },
                             "idle_minutes": { "type": "integer", "minimum": 0, "default": 60, "description": "due: leave dialogs changed more recently than this" },
                             "capture_id": { "type": "string", "description": "add, scanned: the dialog's capture" },
+                            "dialog_id": { "type": "string", "description": "add: the dialog row due returned as id (a continuation has its own); defaults to the capture's first row" },
                             "kind": { "type": "string", "enum": ["decision", "question"], "description": "add" },
                             "content": { "type": "string", "description": "add: the decision or question, one self-contained sentence" },
                             "quote": { "type": "string", "description": "add: a verbatim span of the dialog that supports it" },
@@ -5749,7 +5763,11 @@ mod tests {
                    "content": "Use SQLite", "quote": "use SQLite", "rationale": "simpler"}),
         );
         assert_eq!(add["isError"], true);
-        assert!(text_of(&add).contains("no dialog"), "{}", text_of(&add));
+        assert!(
+            text_of(&add).contains("scanning is off"),
+            "add is refused while the cutoff is unset: {}",
+            text_of(&add)
+        );
 
         for bad in [
             json!({"action": "keep"}),

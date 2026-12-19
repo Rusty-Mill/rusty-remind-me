@@ -7,8 +7,8 @@ mod test_env;
 
 use chrono::{Duration, Utc};
 use remind_me_core::candidates::{
-    add, drop_candidate, due, keep, key, list_held, mark_scanned, Added, Basis, CandidateInput,
-    Kind, Skip, KEY, SCAN_CATEGORY,
+    add, add_since, drop_candidate, due, keep, key, list_held, mark_scanned, Added, Basis,
+    CandidateInput, Kind, Skip, KEY, SCAN_CATEGORY,
 };
 use remind_me_core::context::WRITTEN_BY_ENV;
 use remind_me_core::project::{self, ClaimValue, SetInput, Stage, Status};
@@ -45,6 +45,7 @@ fn capture(store: &Store<'_>, conversation: &str) -> String {
 fn decision(capture_id: &str, content: &str, quote: &str) -> CandidateInput {
     CandidateInput {
         capture_id: capture_id.into(),
+        dialog_id: None,
         kind: Kind::Decision,
         content: content.into(),
         quote: quote.into(),
@@ -113,6 +114,7 @@ fn an_assistant_span_or_a_missing_span_is_inferred() {
 
     let q = CandidateInput {
         capture_id: cap.clone(),
+        dialog_id: None,
         kind: Kind::Question,
         content: "Should the dashboard show a candidates list?".into(),
         quote: "Should the dashboard show a candidates list?".into(),
@@ -509,6 +511,7 @@ fn keeping_an_inference_tags_it_agreed_and_a_question_gets_a_q_number() {
     let cap = capture_in(&store, "cand-proj");
     let q = CandidateInput {
         capture_id: cap,
+        dialog_id: None,
         kind: Kind::Question,
         content: "Should the dashboard show a candidates list?".into(),
         quote: "Should the dashboard show a candidates list?".into(),
@@ -716,4 +719,75 @@ fn dropping_12_strips_leaves_64_held_and_listed_with_a_similar_hint() {
         Added::Skipped(Skip::Dropped(twelve)),
         "a re-quote of 12 stays dropped"
     );
+}
+
+#[test]
+fn a_submission_older_than_the_cutoff_or_from_the_wrong_row_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let input = decision(&cap, "Keep SQLite as the store", "keep SQLite");
+
+    let after = Utc::now() + Duration::hours(1);
+    let err = add_since(&store, &input, Some(after)).unwrap_err();
+    assert!(err.to_string().contains("older than"), "{err}");
+
+    let before = Utc::now() - Duration::hours(1);
+    assert!(matches!(
+        add_since(&store, &input, Some(before)).unwrap(),
+        Added::Written { .. }
+    ));
+
+    let mut wrong = decision(&cap, "Keep the engine retired", "keep SQLite");
+    wrong.dialog_id = Some("mem_not_a_row_of_this_capture".into());
+    let err = add_since(&store, &wrong, Some(before)).unwrap_err();
+    assert!(err.to_string().contains("not a dialog row"), "{err}");
+}
+
+#[test]
+fn keeping_honours_the_numbering_pause() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    register(&store, "cand-proj");
+    let cap = capture_in(&store, "cand-proj");
+    let id = written(
+        add(
+            &store,
+            &decision(&cap, "Keep SQLite as remind-me's store", "keep SQLite"),
+        )
+        .unwrap(),
+    );
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    test_env::set_var("REMIND_ME_GLOBAL_REFS", "paused");
+    let err = keep(&store, &id, "Nano on the CLI").unwrap_err();
+    test_env::remove_var("REMIND_ME_GLOBAL_REFS");
+    assert!(err.to_string().contains("paused"), "{err}");
+    assert_eq!(list_held(&store).unwrap().len(), 1, "still held, no number");
+    keep(&store, &id, "Nano on the CLI").unwrap();
+    test_env::remove_var(WRITTEN_BY_ENV);
+}
+
+#[test]
+fn a_drop_after_a_keep_changes_nothing() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    register(&store, "cand-proj");
+    let cap = capture_in(&store, "cand-proj");
+    let id = written(
+        add(
+            &store,
+            &decision(&cap, "Keep SQLite as remind-me's store", "keep SQLite"),
+        )
+        .unwrap(),
+    );
+    test_env::set_var(WRITTEN_BY_ENV, "human");
+    let kept = keep(&store, &id, "Nano on the CLI").unwrap();
+    assert!(drop_candidate(&store, &id, None).is_err());
+    test_env::remove_var(WRITTEN_BY_ENV);
+    let row = queries::get_memory_by_id(&store, &id).unwrap().unwrap();
+    assert_eq!(row.metadata["decision_ref"], kept.metadata["decision_ref"]);
+    assert_eq!(row.metadata[KEY]["state"], "kept");
+    assert_eq!(row.metadata["quarantined"], false);
 }
