@@ -4,7 +4,8 @@
 //! The adapter is rusty_mill's `rusty_vmd_sqlite`; it keeps every revision and refuses a
 //! file it did not create. It also appends a revision for identical text, so
 //! [`DocLog`] is the one write path: an unchanged save returns the head and writes
-//! nothing. The file appears at the first write, never at start ([`state`] only looks).
+//! nothing, and a save names the revision it read so a stale editor gets `Conflict`
+//! instead of replacing a newer head. The file appears at the first write, never at start ([`state`] only looks).
 //! Unlike dialogs, a document may be deleted; its history stays (D1189).
 
 pub use rusty_vmd::{DocPath, DocStore, Document, Error as DocError, Rev, RevId, Ts};
@@ -61,21 +62,42 @@ impl DocLog {
         })
     }
 
-    /// Saves `body` at `path`. Same text as the head adds no revision.
+    /// Saves `body` at `path` on top of `base`, the revision the caller last read
+    /// (`None` to create, also over a deleted document).
+    ///
+    /// A `base` that is not the head is [`DocError::Conflict`] and nothing is written,
+    /// even when `body` equals the head's text: an editor that read an older revision
+    /// must re-read before it saves. When `base` is the head and the text is
+    /// unchanged, nothing is written and the head is returned.
     ///
     /// # Errors
-    /// [`DocError::Conflict`] if another writer moved the head in between (the
-    /// adapter's compare-and-set), [`DocError::PathConflict`] under the file/directory
-    /// rule, and the adapter's I/O errors.
-    pub fn save(&mut self, path: &DocPath, body: &str, now: Ts) -> Result<Saved, DocError> {
-        let base = match self.store.read(path, None) {
-            Ok(head) if head.rev.hash == Rev::derived(body, now).hash => {
-                return Ok(Saved::Unchanged(head.rev));
-            }
-            Ok(head) => Some(head.rev.id),
+    /// [`DocError::Conflict`] for a stale `base` (also if another writer moves the
+    /// head between this check and the write: the adapter's compare-and-set),
+    /// [`DocError::PathConflict`] under the file/directory rule, and the adapter's
+    /// I/O errors.
+    pub fn save(
+        &mut self,
+        path: &DocPath,
+        body: &str,
+        base: Option<RevId>,
+        now: Ts,
+    ) -> Result<Saved, DocError> {
+        let head = match self.store.read(path, None) {
+            Ok(doc) => Some(doc),
             Err(DocError::NotFound(_)) => None,
             Err(e) => return Err(e),
         };
+        let live = head.as_ref().map(|d| d.rev.id);
+        if live != base {
+            return Err(DocError::Conflict {
+                path: path.to_string(),
+                base: base.map(|b| b.0),
+                head: live.map(|h| h.0),
+            });
+        }
+        if let Some(doc) = head.filter(|d| d.rev.hash == Rev::derived(body, now).hash) {
+            return Ok(Saved::Unchanged(doc.rev));
+        }
         self.store.write(path, body, base, now).map(Saved::Written)
     }
 

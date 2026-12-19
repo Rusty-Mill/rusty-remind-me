@@ -23,7 +23,10 @@ it did not create and does compare-and-set writes.
    reports an unusable file without stopping.
 2. `db::docs::DocLog` is the one write path. It reads the head and returns it when
    the new text has the same hash, so an unchanged save adds no revision (the
-   adapter alone would add one). Otherwise it writes with the head as base.
+   adapter alone would add one). A save names the revision the caller read
+   (`base`): a base that is not the head is `Conflict` and nothing is written,
+   even for the head's own text, so a stale editor never replaces a newer head.
+   The adapter's compare-and-set still covers a race between the check and the write.
 3. Revisions are whole documents. Line diffs are computed when history is shown.
 4. A document may be deleted through the port with its history kept. The
    never-delete rule of dialogs (D80) does not extend to documents.
