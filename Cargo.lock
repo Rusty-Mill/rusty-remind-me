@@ -2852,6 +2852,8 @@ dependencies = [
  "rusty_oauth",
  "rusty_oauth_server",
  "rusty_percent",
+ "rusty_vmd",
+ "rusty_vmd_sqlite",
  "serde",
  "serde_json",
  "sha256",
@@ -3242,6 +3244,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_jinja"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusty_json",
+]
+
+[[package]]
 name = "rusty_json"
 version = "0.1.0"
 source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
@@ -3348,6 +3358,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_sha2"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusty_crypto_key",
+]
+
+[[package]]
+name = "rusty_sqlite"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "rusty_stream"
 version = "0.1.0"
 source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
@@ -3401,6 +3427,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rusty_vmd"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusty_hex",
+ "rusty_jinja",
+ "rusty_json",
+ "rusty_sha2",
+]
+
+[[package]]
+name = "rusty_vmd_sqlite"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusty_json",
+ "rusty_sqlite",
+ "rusty_vmd",
 ]
 
 [[package]]

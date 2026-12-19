@@ -13,6 +13,7 @@ pub mod backend;
 pub mod curation;
 pub mod derived;
 pub mod dialogs;
+pub mod docs;
 #[cfg(feature = "engine")]
 pub mod engine;
 pub mod entities;
