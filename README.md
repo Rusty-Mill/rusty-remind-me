@@ -194,7 +194,7 @@ rusty_remind_me/
 │   ├── configure_mcp.ps1       # PowerShell auto-configuration script for Windows
 │   └── configure_mcp.py        # Cross-platform Python auto-configuration script
 └── crates/
-    ├── remind_me_core/         # Domain models, the engine store (rusty_multimodal_db), ACT-R decay, RRF ranking
+    ├── remind_me_core/         # Domain models, the SQLite store (the engine is import-only), ACT-R decay, RRF ranking
     ├── remind_me_mcp/          # Stdio JSON-RPC MCP protocol engine & tool handlers
     ├── remind_me_api/          # Async REST HTTP server daemon (`rusty_http` + `tokio`)
     ├── remind_me_remote/       # Remote MCP connector over Streamable HTTP (claude.ai, OAuth 2.1)
@@ -340,14 +340,17 @@ start. A node that still has an engine store (`memory.engine`) or an old
 `REMIND_ME_STORE=engine` to keep opening the engine, or move it with
 `rusty-remind-me store copy`. A node that sets `REMIND_ME_STORE=sqlite`
 opens an existing store and never creates one. The engine store is described
-in [The Engine Store](#12-the-engine-store).
+in [The Engine Store](#13-the-engine-store-import-only). The engine is behind the
+`engine` cargo feature, off by default: a default build refuses
+`REMIND_ME_STORE=engine`, `store copy|parity|preflight` and `copy-store` with a
+message that names the feature. Build with `--features engine` to use them.
 
 Two environment variables override the path, most specific first:
 
 | Variable | Names a | Notes |
 | --- | --- | --- |
-| `REMIND_ME_DB_PATH` | the database **file** path (`.../memory.db`); the store is `.../memory.engine` beside it | Wins if both are set. |
-| `REMIND_ME_MCP_DIR` | **directory** holding `memory.engine` | Also where the wiki, API keys and connector token live. |
+| `REMIND_ME_DB_PATH` | the database **file** path (`.../memory.db`); the store is `.../memory.sqlite/` beside it (`.../memory.engine` for an engine store) | Wins if both are set. |
+| `REMIND_ME_MCP_DIR` | **directory** holding `memory.sqlite/` (or `memory.engine`) | Also where the wiki, API keys and connector token live. |
 
 A leading `~` is expanded in either. A variable set to the empty string counts as unset.
 
@@ -758,10 +761,14 @@ The daemon writes `<db>.daemon.json`, `<db>.daemon.token` (mode 600) and
 `<db>.daemon.log` beside the database (`remind_me.db.daemon.json` and so on),
 and holds `<db>.daemon.lock` while it runs.
 
-### 13. The Engine Store
-The node's only store is the `rusty_multimodal_db` engine (ADR-0023,
-ADR-0025): a directory of tables, `memory.engine`, beside the path the
-store is configured at. A node that still has a SQLite `memory.db` from an
+### 13. The Engine Store (import-only)
+The engine is the retired store (ADR-0023, ADR-0025; SQLite is the default
+again, card #1756 phase H). Its code, `db::engine` and the
+`rusty_multimodal_db_engine` crate, stays behind the off-by-default `engine`
+feature for six months (D1070) so `store copy|parity|preflight` can read an
+engine store; it is then deleted. Everything below applies only to a build
+with `--features engine` and to a node that still holds `memory.engine`, a
+directory of tables beside the path the store is configured at. A node that still has a SQLite `memory.db` from an
 earlier build and no `memory.engine` copies the file onto the engine on its
 first start: every id is kept, every row is verified after it is written,
 and if any row cannot be copied the node refuses to start and says which,
@@ -771,8 +778,9 @@ never opens the file again; it can be archived or deleted.
 - The copy reads a `memory.db` at schema version 30, 31 or 32. An older
   file (the Python reference's v29 or earlier) has to be opened once with
   rusty-remind-me 0.2.x first, which brings it to v32.
-- There is no SQLite store any more: `REMIND_ME_STORE` is gone, and
-  `sqlite3 memory.db` no longer shows the node's data.
+- This section describes the engine as it was. Move an engine store to SQLite
+  with `rusty-remind-me store copy` (an `engine` build), then run the node on
+  the default store.
 - Only one process opens the engine store, so the store daemon (§11)
   serves every client. A client that cannot use a running daemon says why
   and that `rusty-remind-me daemon stop` releases the store.

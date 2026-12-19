@@ -2,6 +2,8 @@
 
 How to back up the remind-me store and how to restore it. The drill steps below passed on the remindme host on 2026-11-26 (Mill Board #1622, pack D36, D73). The backup `manual-20261126T180134011097Z.engine` restored into a scratch folder and matched the live store exactly: 72,765 records (25,753 live, 47,012 deleted), 0 mismatches, 0 drift.
 
+> **Store kind.** Production has run on SQLite since 2026-12-12 (card #1756). This runbook was written and drilled on the engine store (`memory.engine`, `*.engine` backups); the engine steps below apply to a node that still holds one. On SQLite, `admin backup` writes `backups/manual-<timestamp>.sqlite/`, a directory holding `remind_me.sqlite3`, a `VACUUM INTO` copy that passed its own checks, with the same retention (10) and the same `.dialogs` and artifact packages beside it. Restore has the engine's shape: stop the units, move `memory.sqlite/` aside (do not delete it), put the chosen backup's `remind_me.sqlite3` in a new `memory.sqlite/`, start the units, check `remind_me_server_status`. That SQLite restore is **not yet drilled** from this runbook; drill it on a scratch copy before relying on it.
+
 ## What a backup holds
 
 `rusty-remind-me admin backup` copies the engine directory, `memory.engine/`, while the tables are held. The copy goes to `backups/manual-<timestamp>.engine` beside the database file.

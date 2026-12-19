@@ -31,12 +31,13 @@ graph TD
     CLI[remind_me_cli binary] --> MCP[remind_me_mcp protocol]
     CLI --> API[remind_me_api REST server]
     CLI --> REMOTE[remind_me_remote Streamable HTTP connector]
-    MCP --> CORE[remind_me_core engine]
+    MCP --> CORE[remind_me_core]
     API --> CORE
     REMOTE --> MCP
     REMOTE --> CORE
-    CORE --> ENGINE[rusty_multimodal_db engine, in-process]
-    CORE -.read-only, first open only.-> LEGACY[old SQLite memory.db]
+    CORE --> SQLITE[SQLite store, memory.sqlite/, in-process]
+    CORE -.feature engine, import only.-> ENGINE[rusty_multimodal_db engine]
+    CORE -.read-only, copy only.-> LEGACY[old SQLite memory.db]
 ```
 
 Multi-node sync and its hub were removed (ADR-0032): one server holds one
@@ -164,8 +165,11 @@ same reason §5 stopped reproducing the schema DDL.
 
 ## 5. Storage
 
-The node's only store is the `rusty_multimodal_db` engine (ADR-0023;
-ADR-0025 records the removal of the SQLite store). Each table group has a
+The node's store is SQLite, one `remind_me.sqlite3` in `memory.sqlite/` (the
+default since card #1756 phase H; the engine is import-only behind the `engine`
+feature until about 2027-06-12, D1070, then deleted). What follows describes
+the table-group layout, which both stores share, and the engine records under
+`db/engine/`, which only an `engine` build compiles. Each table group has a
 repository under `crates/remind_me_core/src/db/` (`memories.rs`,
 `entities.rs`, `outbox.rs`, `wiki.rs`, …) that callers reach through a
 `Store` handle, and each repository is a thin layer over the module that
@@ -217,8 +221,8 @@ actually uses — CLI subcommand processes, the MCP stdio loop, and the
 scheduler/watcher/promotion-nudge background threads (each a
 `std::thread::Builder::spawn` loop, not a `tokio` task; see §1 tenet 4)
 — without lock contention or data races:
-- The `Database` struct holds its backend (the engine tables, in
-  production; ADR-0035 step 6) behind an `Arc<BackendLock>` and a `parking_lot::Mutex<()>` that `store()` takes, so one tool call runs
+- The `Database` struct holds its backend (the SQLite tables, in
+  production; the engine tables in an `engine` build; ADR-0035 step 6) behind an `Arc<BackendLock>` and a `parking_lot::Mutex<()>` that `store()` takes, so one tool call runs
   at a time, as the SQLite connection's mutex once ordered them.
   `parking_lot` rather than `std::sync::Mutex`: its `lock()` returns the
   guard directly rather than a `LockResult`, since this codebase has no use

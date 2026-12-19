@@ -44,6 +44,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -2511,15 +2512,15 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "platform"
 version = "0.30.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "platform-bsd"
 version = "0.30.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "libc",
  "platform",
@@ -2529,7 +2530,7 @@ dependencies = [
 [[package]]
 name = "platform-linux"
 version = "0.30.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "libc",
  "platform",
@@ -2540,7 +2541,7 @@ dependencies = [
 [[package]]
 name = "platform-windows"
 version = "0.30.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "platform",
  "winargv",
@@ -3196,16 +3197,16 @@ dependencies = [
 [[package]]
 name = "rusty_atomic_file"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_axum"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
- "futures-core",
  "rusty_http",
  "rusty_percent",
+ "rusty_stream",
  "rusty_tls",
  "rusty_tokio",
  "serde",
@@ -3215,12 +3216,12 @@ dependencies = [
 [[package]]
 name = "rusty_base64"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_crypto_key"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_atomic_file",
 ]
@@ -3228,12 +3229,12 @@ dependencies = [
 [[package]]
 name = "rusty_hex"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_http"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_percent",
  "rusty_retry",
@@ -3243,7 +3244,7 @@ dependencies = [
 [[package]]
 name = "rusty_json"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "serde",
 ]
@@ -3251,12 +3252,12 @@ dependencies = [
 [[package]]
 name = "rusty_libc"
 version = "0.0.1"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_mcp_proto"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_json",
 ]
@@ -3264,7 +3265,7 @@ dependencies = [
 [[package]]
 name = "rusty_mcp_server"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_axum",
  "rusty_base64",
@@ -3281,7 +3282,7 @@ dependencies = [
 [[package]]
 name = "rusty_multimodal_db_engine"
 version = "0.2.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "bincode",
  "memmap2",
@@ -3293,7 +3294,7 @@ dependencies = [
 [[package]]
 name = "rusty_oauth"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_base64",
  "rusty_crypto_key",
@@ -3305,7 +3306,7 @@ dependencies = [
 [[package]]
 name = "rusty_oauth_server"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_atomic_file",
  "rusty_hex",
@@ -3318,12 +3319,12 @@ dependencies = [
 [[package]]
 name = "rusty_percent"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_rand"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_libc",
 ]
@@ -3331,30 +3332,43 @@ dependencies = [
 [[package]]
 name = "rusty_retry"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_rsa"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_serve"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "rusty_http",
 ]
 
 [[package]]
+name = "rusty_stream"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+dependencies = [
+ "rusty_stream-macros",
+]
+
+[[package]]
+name = "rusty_stream-macros"
+version = "0.1.0"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
+
+[[package]]
 name = "rusty_time"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 
 [[package]]
 name = "rusty_tls"
 version = "0.14.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "platform",
  "platform-bsd",
@@ -3367,7 +3381,7 @@ dependencies = [
 [[package]]
 name = "rusty_tokio"
 version = "0.2.1"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "crossbeam-deque",
  "libc",
@@ -3382,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "rusty_tokio-macros"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4501,7 +4515,7 @@ dependencies = [
 [[package]]
 name = "winargv"
 version = "0.1.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.0#07ee36ee20ec4c0ec6433b4fcaa3207c6baa1124"
+source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
 dependencies = [
  "platform",
 ]

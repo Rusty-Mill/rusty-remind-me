@@ -1143,6 +1143,7 @@ Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
        rusty-remind-me export --verify <PATH>
        rusty-remind-me export --template adr --project <PROJECT> --out <DIR> [--check]
        rusty-remind-me adr dry-run <DIR>
+       rusty-remind-me adr import <DIR> --project <P> --repo <REPO> [--path docs/adr] [--apply]
   Renders one project's view; prints to stdout unless --out names a file.
   TEMPLATE is decisions (the markdown DECISIONS.md log), questions (the
   OPEN_QUESTIONS.md list: open, then answered, then abandoned) or
@@ -1537,6 +1538,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 run_decisions(&db_path, parsed)?;
+            }
+            "adr" if args.get(2).map(String::as_str) == Some("import") => {
+                let parsed = adr_cmd::parse_import(&args[3..]).unwrap_or_else(|message| {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                });
+                if adr_cmd::import(&db_path, parsed)? {
+                    std::process::exit(1);
+                }
             }
             "export" => {
                 let parsed = match parse_export_args(&args[2..]) {

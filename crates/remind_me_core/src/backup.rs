@@ -1,9 +1,11 @@
 //! On-demand backups of the node's store.
 //!
-//! A backup is a copy of the engine directory (`memory.engine`), taken while
-//! the tables are held so no write lands half-copied, into a
-//! `backups/{label}-{timestamp}.engine` directory beside the database file.
-//! Restoring is putting that directory back as `memory.engine`.
+//! A backup of a SQLite store is a `backups/{label}-{timestamp}.sqlite`
+//! directory beside the database file, holding a `VACUUM INTO` copy of the
+//! store. A backup of an engine store (an `engine` build) is a copy of the
+//! engine directory (`memory.engine`), taken while the tables are held, in a
+//! `backups/{label}-{timestamp}.engine` directory; restoring is putting it
+//! back as `memory.engine`.
 //!
 //! Backups taken while the node stored in SQLite (`backups/*.db` files,
 //! before ADR-0025) still list and are pruned in turn.

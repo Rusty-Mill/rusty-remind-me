@@ -74,6 +74,16 @@ pub enum Op {
         #[serde(default)]
         board: Option<crate::board_projects::BoardList>,
     },
+    /// Plan, or with `apply` write, the import of a directory's ADR files
+    /// (sent as text) as decisions; see [`crate::adr_log::import`]. Never
+    /// overwrites a stored ADR; writes nothing when it reports a problem.
+    AdrImport {
+        project: String,
+        repo: String,
+        dir: String,
+        files: Vec<crate::adr_log::AdrFile>,
+        apply: bool,
+    },
     /// One project's decisions as a markdown log; see [`crate::decisions_log`].
     DecisionsLog {
         project: String,
@@ -478,6 +488,15 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             &crate::decisions_backfill::parse_log_with(text, refs),
             project,
             source,
+        )),
+        Op::AdrImport {
+            project,
+            repo,
+            dir,
+            files,
+            apply,
+        } => to_value(crate::adr_log::import(
+            store, project, repo, dir, files, *apply,
         )),
         Op::ProjectsReconcile { board } => projects_reconcile(store, board.clone()),
         Op::DecisionsLog {

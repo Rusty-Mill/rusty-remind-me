@@ -26,6 +26,12 @@ fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// Whether `path` is a regular file (not a link, FIFO, device or directory),
+/// so reading it cannot block or leave the directory.
+fn is_regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
 /// Write `text` as `path` through a new temporary file renamed over it, so a
 /// destination that became a symlink is replaced, never written through.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
@@ -117,9 +123,9 @@ pub fn dry_run(dir: &Path) -> Result<bool, String> {
     let mut problems = false;
     let mut seen: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for name in &names {
-        if is_symlink(&dir.join(name)) {
+        if !is_regular(&dir.join(name)) {
             problems = true;
-            println!("error  {name}: is a symlink");
+            println!("error  {name}: is not a regular file");
             continue;
         }
         let text = std::fs::read_to_string(dir.join(name))
@@ -175,6 +181,122 @@ pub fn dry_run(dir: &Path) -> Result<bool, String> {
         }
     );
     Ok(problems)
+}
+
+/// `adr import DIR --project P --repo R [--path docs/adr] [--apply]`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImportArgs {
+    dir: std::path::PathBuf,
+    project: String,
+    repo: String,
+    path: String,
+    apply: bool,
+}
+
+pub const IMPORT_USAGE: &str = "\
+Usage: rusty-remind-me adr import <DIR> --project <P> --repo <REPO> [--path docs/adr] [--apply]
+  Reads DIR's NNNN-*.md files and plans their import as P's ADR decisions
+  (see `adr dry-run`). Without --apply nothing is written. --apply writes
+  the new ones in one transaction, and only when there is no problem. It
+  never overwrites a stored ADR; a second run finds every ADR unchanged.
+  REPO and --path (default docs/adr) are recorded so `export --template adr`
+  can put each file back. Runs in an already-running daemon.";
+
+pub fn parse_import(args: &[String]) -> Result<ImportArgs, String> {
+    let (mut dir, mut project, mut repo, mut apply) = (None, None, None, false);
+    let mut path = "docs/adr".to_string();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("Error: {flag} needs a value.\n{IMPORT_USAGE}"))
+        };
+        match arg.as_str() {
+            "--apply" => apply = true,
+            "--project" => project = Some(value("--project")?),
+            "--repo" => repo = Some(value("--repo")?),
+            "--path" => path = value("--path")?,
+            other if !other.starts_with("--") && dir.is_none() => dir = Some(other.into()),
+            other => return Err(format!("Error: unexpected {other:?}.\n{IMPORT_USAGE}")),
+        }
+    }
+    let need = |v: Option<String>, what: &str| {
+        v.map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Error: {what} is required.\n{IMPORT_USAGE}"))
+    };
+    let path = path.trim_matches('/').to_string();
+    if path.is_empty()
+        || path
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(format!(
+            "Error: --path must be a plain relative path.\n{IMPORT_USAGE}"
+        ));
+    }
+    Ok(ImportArgs {
+        dir: dir.ok_or_else(|| format!("Error: DIR is required.\n{IMPORT_USAGE}"))?,
+        project: need(project, "--project")?,
+        repo: need(repo, "--repo")?,
+        path,
+        apply,
+    })
+}
+
+/// Read the files, run the import in the daemon and print the report.
+/// Returns whether there were problems.
+pub fn import(db_path: &Path, args: ImportArgs) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&args.dir)
+        .map_err(|e| format!("Error: cannot read {}: {e}", args.dir.display()))?
+    {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if !adr_log::valid_name(&name) {
+            continue;
+        }
+        let file = args.dir.join(&name);
+        if !is_regular(&file) {
+            return Err(format!("Error: {} is not a regular file", file.display()).into());
+        }
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("Error: cannot read {}: {e}", file.display()))?;
+        files.push(AdrFile { name, text });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut daemon = crate::daemon::existing_daemon(db_path)?;
+    let report: adr_log::ImportReport = daemon
+        .call(&remind_me_core::daemon::ops::Op::AdrImport {
+            project: args.project,
+            repo: args.repo,
+            dir: args.path,
+            files,
+            apply: args.apply,
+        })?
+        .into_result()?;
+    println!("new {}: {}", report.new.len(), report.new.join(" "));
+    println!(
+        "unchanged {}: {}",
+        report.unchanged.len(),
+        report.unchanged.join(" ")
+    );
+    for note in &report.notes {
+        println!("note: {note}");
+    }
+    for problem in &report.problems {
+        println!("problem: {problem}");
+    }
+    println!(
+        "{}",
+        match (report.applied, args.apply, report.problems.is_empty()) {
+            (true, _, _) => "applied",
+            (false, _, false) => "refused: nothing written",
+            (false, true, true) => "nothing to write",
+            (false, false, true) => "dry run: nothing written (add --apply to write)",
+        }
+    );
+    Ok(!report.problems.is_empty())
 }
 
 #[cfg(test)]
@@ -264,6 +386,35 @@ mod tests {
                 "mine\n",
                 "{name}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_args_need_a_dir_project_repo_and_a_plain_path() {
+        let a = |s: &[&str]| parse_import(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let ok = a(&["d", "--project", "p", "--repo", "r", "--apply"]).expect("ok");
+        assert_eq!((ok.path.as_str(), ok.apply), ("docs/adr", true));
+        assert!(a(&["d", "--project", "p"]).is_err(), "repo");
+        assert!(a(&["--project", "p", "--repo", "r"]).is_err(), "dir");
+        assert!(a(&["d", "--project", "p", "--repo", "r", "--path", "../x"]).is_err());
+        assert!(
+            a(&["d", "e", "--project", "p", "--repo", "r"]).is_err(),
+            "two dirs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_being_opened() {
+        let dir = scratch("fifo");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("0001-a.md"))
+            .status();
+        if made.is_ok_and(|s| s.success()) {
+            assert!(!is_regular(&dir.join("0001-a.md")));
+            assert_eq!(dry_run(&dir), Ok(true), "reported, not blocked on");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
