@@ -69,11 +69,13 @@ survives listing, edit and keep. `CaptureRow` gains the flag so the check is exp
 
 Identity is **server-derived evidence**, not the run's choice of quote boundaries: `key` is
 `sha256(capture_id + turn index + normalised subject/predicate/object or, failing that, the claim's
-normalised first sentence)`. On write the server also matches the candidate against every retained
+normalised claim)`. On write the server also matches the candidate against every retained
 candidate, **held, kept and dropped alike** (quarantined rows included, which the live-log check in §5
-skips), and a candidate is a repeat only when it is the **same claim**: the same `key`, or the same dialog and
-a word overlap of 0.6 or more, or the same project and an overlap of 0.8 or more. A turn or a dialog alone is
-never a match, because one turn can hold two independent decisions or questions: the second is written, and
+skips), and a candidate is a repeat only on **evidence of the same claim**: the same `key`, or the same
+project and a word-for-word identical claim once case, punctuation and spacing are removed. Every word and
+number counts (12 strips and 64 strips are two claims). Approximate word overlap (0.6 or more) is only a
+hint: the candidate is written, and `candidate.similar` names up to five near records for the person
+judging it. A turn or a dialog alone is never a match, because one turn can hold two independent decisions or questions: the second is written, and
 dropping the first has no effect on it. A match to a dropped candidate refuses the write (`skipped:
 dropped`); to a held or kept one it is a no-op. A longer or shorter quote of the same claim therefore cannot
 bring a dropped proposal back, and a different claim from the same turn is never suppressed by it. No new column: all of it is `metadata`
@@ -184,9 +186,8 @@ refusal, the selection predicate and the scan mark. Built as library functions; 
 
 - An `inferred` candidate carries `metadata.premises: [<dialog id>]`, because the basis rules (#1553) refuse
   `inferred` without a premise.
-- Dedup thresholds: same dialog and word overlap >= 0.6, or same project and overlap >= 0.8, or the same key.
-  Live records match on same project and overlap >= 0.8. Matching on shared entities and attaching
-  `candidate.similar` for the list (a contradiction or supersession hint) comes with PR 2, where the list reads it.
+- Dedup: the same key, or the same project and an identical normalised claim (live records too). Word
+  overlap >= 0.6 only writes `candidate.similar` (shown on the list). Matching on shared entities comes later.
 - A held row has no review date; keep schedules it.
 
 ## Build plan (three PRs, each with tests)

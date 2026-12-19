@@ -198,6 +198,63 @@ fn a_claim_already_live_in_the_log_is_not_written() {
 }
 
 #[test]
+fn claims_that_differ_by_a_number_are_two_candidates_and_drop_one_alone() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let strips = |n: u32, quote: &str| {
+        decision(&cap, &format!("Draw the glass wash with {n} strips"), quote)
+    };
+    let twelve = written(add(&store, &strips(12, "keep SQLite")).unwrap());
+    let sixty_four = written(add(&store, &strips(64, "keep SQLite")).unwrap());
+    assert_ne!(twelve, sixty_four);
+    // The near claim is a hint on the new candidate, not a reason to skip it.
+    let hint = queries::get_memory_by_id(&store, &sixty_four)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hint.metadata[KEY]["similar"], json!([twelve]));
+
+    // Dropping 12 leaves 64 held; a re-quote of 12 stays dropped.
+    let mut metadata = queries::get_memory_by_id(&store, &twelve)
+        .unwrap()
+        .unwrap()
+        .metadata;
+    metadata[KEY]["state"] = json!("dropped");
+    testing::set_memory_column(&store, &twelve, "metadata", metadata.to_string()).unwrap();
+    assert_eq!(
+        add(&store, &strips(12, "the store for remind-me")).unwrap(),
+        Added::Skipped(Skip::Dropped(twelve))
+    );
+    assert_eq!(
+        add(&store, &strips(64, "the store for remind-me")).unwrap(),
+        Added::Skipped(Skip::AlreadyCandidate(sixty_four))
+    );
+}
+
+#[test]
+fn a_live_record_suppresses_only_the_identical_claim() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    queries::add_memory_with(
+        &store,
+        remind_me_core::MemoryAddInput {
+            content: "Draw the glass wash with 12 strips".into(),
+            category: "decision".into(),
+            metadata: json!({"rationale": "already decided"}),
+            ..Default::default()
+        },
+        &remind_me_core::kinds::StructuredFields {
+            memory_type: Some("decision".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let near = decision(&cap, "Draw the glass wash with 64 strips", "keep SQLite");
+    assert!(matches!(add(&store, &near).unwrap(), Added::Written { .. }));
+}
+
+#[test]
 fn a_sensitive_dialog_is_refused_and_never_selected() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
