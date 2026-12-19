@@ -21,14 +21,15 @@ Nothing the run writes can reach search, the decisions view or an export until N
 
 ## 1. The run
 
-- **Queue.** `remind_me_queue` with `kind: "decompose"`, `idle_minutes: 60` (the refine window), the
-  `dialog` half of each capture only. A new queue kind is not needed; the run needs its own
-  "candidates scanned" mark so a session is read once per capture revision. That mark is
-  `metadata.candidates_scanned_revision` on the dialog row, set by a new `remind_me_candidates` call
-  (below), not by `remind_me_decompose`, so refinement and candidate scans stay independent.
+- **Queue.** A new selection mode, `remind_me_queue kind: "candidates"`, with its own predicate applied
+  **before** the limit: `dialog` rows only, created after the approval cutoff (D1192), not sensitive (§2),
+  settled for `idle_minutes: 60`, and `metadata.candidates_scanned_revision` below the capture's current
+  revision. It does not use `undecomposed`, so refinement processing a capture first neither hides it from
+  candidate scans nor does a scanned capture keep occupying the batch. The mark is set only by
+  `remind_me_candidates`, not by `remind_me_decompose`, so the two passes are independent.
 - **Schedule.** Daily, once, off-hours, as a scheduled Claude run (a routine file
   `docs/routines/decision-candidates.md` holds the prompt, like `session-ladder.md`). A run takes at most
-  `limit: 20` dialogs and stops; the backlog drains over days.
+  `limit: 20` dialogs and stops, or at its token budget (§7), whichever is first; the backlog drains over days.
 - **Backfill.** Off by default. The run only reads captures created after approval. The 766 settled
   captures waiting today are not scanned unless Nano asks (open question 1).
 - **Tools.** `remind_me_queue`, `remind_me_get` / `remind_me_skeleton_read`, `remind_me_search` for
@@ -48,6 +49,11 @@ dialog gives one, and the words that show it.
 nobody took up, tool output, and anything already in the log (§5). The prompt tells the run to prefer
 silence: three good candidates beat twenty.
 
+**Sensitive sources.** A `sensitive` dialog is excluded by the server in the `candidates` queue and in
+`remind_me_get` for this run, before any content is returned, so the run never reads it. A candidate
+also inherits `sensitive` from its source if one ever reaches the write (defence in depth), and the flag
+survives listing, edit and keep. `CaptureRow` gains the flag so the check is explicit, not implied.
+
 **Shape.** One `remind_me_add`-shaped memory per candidate, `memory_type` `decision` or `question`:
 
 | Field | Value |
@@ -60,8 +66,14 @@ silence: three good candidates beat twenty.
 | `source` | pointer to the dialog: `dialog <capture_id>` plus the quoted turn |
 | `metadata.rationale`, `blocking` | as the kind requires |
 
-`key` is `sha256(capture_id + normalised quote)`. Adding a candidate with a key that already exists is a
-no-op, so a re-scan after the session grows never duplicates. No new column: all of it is `metadata`
+Identity is **server-derived evidence**, not the run's choice of quote boundaries: `key` is
+`sha256(capture_id + turn index + normalised subject/predicate/object or, failing that, the claim's
+normalised first sentence)`. On write the server also matches the candidate against every retained
+candidate of the same project, **held, kept and dropped alike** (quarantined rows included, which the
+live-log check in §5 skips), by the same `capture_id` + turn index, or by the §5 similarity engine above
+a threshold. A match to a dropped candidate refuses the write (`skipped: dropped`); to a held or kept
+one it is a no-op. A longer or shorter quote of the same claim therefore cannot bring a dropped
+proposal back. No new column: all of it is `metadata`
 (D2, D3).
 
 ## 3. Whose words: stated or inferred
@@ -71,13 +83,20 @@ relay of his message, or a board comment under his identity. An assistant's summ
 The saved dialogs mix these: `**user:**` blocks also hold wake envelopes, task notifications, relays and
 context summaries (seen in the last two days of captures). So the server decides, not the run:
 
+Text inside a dialog is not an authenticated channel: `importer::conversation_turn` renders message
+bodies verbatim, so a pasted or forged `<cited author="user">` or `trust="principal"` envelope proves
+nothing. The server therefore never promotes on envelope text.
+
 1. The run supplies `quote`, a verbatim span.
 2. On write the server finds the span in the dialog `capture_id` and reads the turn it sits in.
-3. `basis: stated` only if the span is inside a `user`/`human` turn that is **not** a harness envelope
-   (`<wake`, `<task-notification`, `<system-reminder`, a "session is being continued" summary) **or** is
-   inside a relay's `<cited author="user">` / a wake `from="human" trust="principal"` message.
-4. Anything else, including a span in an assistant turn or a span not found, is stored `basis: inferred`.
-   A span not found is stored with an empty `quote` and a `found_by` warning, still only as a candidate.
+3. `basis: stated` only if the span is in a `user`/`human` turn of a dialog written by a trusted tier
+   (not the capture-only credential, D67/D202), the turn contains no harness envelope marker (`<wake`,
+   `<task-notification`, `<system-reminder`, `<cited`, `<relay`, a "session is being continued"
+   summary), and the span is not also present in an assistant or tool turn (so it was not pasted back).
+4. **Everything else is `inferred`**: assistant spans, spans in envelopes or relays, spans not found, and
+   any dialog whose turn provenance cannot be established. Nano's words that reach a session only through
+   a relay (Hearth threads, voice) are therefore `inferred` until he keeps them, then `agreed`. A later
+   build may add out-of-band provenance (the platform's own turn ids); until then no envelope text is trusted.
 
 Keeping an `inferred` candidate does not turn it into Nano's word: on keep the tag is `agreed` (his
 approval of a conclusion), while a verified `stated` one keeps `stated`. Both are existing tag values.
@@ -135,10 +154,17 @@ tokens of dialog read per session (the skeleton read cuts long ones) and about 1
 | Output | 15k to 30k tokens | about 0.8M tokens |
 | Dedup searches | 1 to 3 per candidate, small | same |
 
-These are estimates, not measurements; the first week's runs record real tokens in the run record and
-the note is corrected from them. A run is capped at 20 dialogs, so the worst day is bounded at about 0.5M
-input tokens. Nano's review time, not tokens, is the real cost: at 2 to 5 candidates per session the list
-could grow 30 to 100 rows a day, which is why the prompt prefers silence and the list groups by project.
+These are estimates, not a guaranteed ceiling. The bound is **enforced**: the `candidates` queue returns
+`est_tokens` per dialog; a run has a hard input budget of 400k tokens and an output budget of 40k, set
+in the routine and checked by the run before each read (it stops, records `stopped: budget`, and the
+rest wait for tomorrow). A dialog over 60k estimated tokens is never read whole: the run uses the
+skeleton and the user turns with the assistant turn that follows each, or defers it with
+`deferred: oversize` listed in the run record. Dedup is server-side on write (§5), so it adds no model
+calls. Each run writes its real input/output tokens to the run record, and the note is corrected from the
+first week. A hard ceiling on spend stays outside remind-me, in the scheduled run's own usage limit.
+
+Nano's review time, not tokens, is the real cost: at 2 to 5 candidates per session the list could grow 30
+to 100 rows a day, which is why the prompt prefers silence and the list groups by project.
 
 ## Decided by Nano (D1192, 2026-12-18)
 
