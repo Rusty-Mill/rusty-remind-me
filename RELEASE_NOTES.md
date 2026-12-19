@@ -2,6 +2,12 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-19 — engine retirement slice 5: docs describe SQLite as the store (D1193)
+
+### Changed
+- README, ARCHITECTURE, `docs/handoff/DOMAIN.md`, `docs/handoff/SPEC.md`, the `backup.rs` module doc and `docs/backup-restore.md` now say SQLite is the store and the engine is import-only behind the `engine` feature (until about 2027-06-12, D1070). The engine sections stay, marked as applying to an `engine` build. The SQLite restore steps are written but not yet drilled.
+- Not in this PR: regenerating `docs/handoff/DECISIONS.md` and `OPEN_QUESTIONS.md` from the live store, which only hive can do.
+
 ## 2026-12-19 — Monorepo crates move to libs-2026.12.1 (first tag with the vmd crates)
 
 ### Changed
