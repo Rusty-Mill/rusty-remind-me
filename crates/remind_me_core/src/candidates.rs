@@ -54,12 +54,11 @@ pub fn since_from_env() -> Result<Option<DateTime<Utc>>> {
         .map_err(|e| invalid(format!("{SINCE_ENV}={raw:?} is not RFC 3339: {e}")))
 }
 
-/// Word overlap at which a claim repeats a held, kept or dropped candidate
-/// of the same dialog.
-const SAME_DIALOG_OVERLAP: f64 = 0.6;
-/// Word overlap at which a claim repeats a retained candidate or a live
-/// record of the same project.
-const SAME_PROJECT_OVERLAP: f64 = 0.8;
+/// Word overlap from which an existing record is shown as *similar* to a new
+/// candidate. A hint for the person judging it, never proof of the same claim.
+const SIMILAR_OVERLAP: f64 = 0.6;
+/// Most similar records noted on one candidate.
+const SIMILAR_LIMIT: usize = 5;
 /// Rows scanned when matching, newest first.
 const MATCH_LIMIT: usize = 5000;
 /// Markers that make a `user` turn a harness envelope, not a person's words.
@@ -222,13 +221,26 @@ pub fn basis_of(dialog: &str, quote: &str, trusted: bool) -> (Basis, Option<usiz
 }
 
 fn words(text: &str) -> HashSet<String> {
+    tokens(text).into_iter().collect()
+}
+
+/// Every alphanumeric token, lowercased, in order. Digits and short words
+/// stay: "12" and "64" are different claims.
+fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 2)
+        .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
 }
 
-/// Word overlap (Jaccard) of two claims.
+/// The claim with case, punctuation and spacing removed. Two claims are the
+/// same only when this is equal.
+fn norm(text: &str) -> String {
+    tokens(text).join(" ")
+}
+
+/// Word overlap (Jaccard) of two claims. A hint that two claims are near,
+/// never evidence that they are the same.
 #[must_use]
 pub fn overlap(a: &str, b: &str) -> f64 {
     let (a, b) = (words(a), words(b));
@@ -239,15 +251,13 @@ pub fn overlap(a: &str, b: &str) -> f64 {
     a.intersection(&b).count() as f64 / union as f64
 }
 
-/// The claim's identity across rescans: the dialog, the turn and the first
-/// sentence, normalised. It does not depend on where the run cut its quote.
+/// The claim's identity across rescans: the dialog, the turn and the whole
+/// claim, normalised (case, punctuation and spacing do not matter; every word
+/// and number does). It does not depend on where the run cut its quote.
 #[must_use]
 pub fn key(capture_id: &str, turn: Option<usize>, claim: &str) -> String {
-    let first = claim.split(['.', '\n']).next().unwrap_or_default();
-    let mut norm: Vec<String> = words(first).into_iter().collect();
-    norm.sort();
     let turn = turn.map_or_else(|| "-".to_string(), |t| t.to_string());
-    sha256::digest(format!("{capture_id}|{turn}|{}", norm.join(" ")))[..32].to_string()
+    sha256::digest(format!("{capture_id}|{turn}|{}", norm(claim)))[..32].to_string()
 }
 
 fn state_of(memory: &Memory) -> Option<State> {
@@ -290,36 +300,57 @@ fn live_records(store: &Store<'_>, kind: Kind) -> Result<Vec<Memory>> {
 }
 
 /// The retained candidate or live record `claim` repeats, if any.
+/// Why a claim is not written again: the same key, or the same project with
+/// the identical normalised claim. Approximate overlap never suppresses; it is
+/// noted by [`similar_to`].
 fn repeat_of(
     store: &Store<'_>,
     input: &CandidateInput,
     key: &str,
     project: Option<&str>,
 ) -> Result<Option<Skip>> {
+    let claim = norm(&input.content);
+    let same_project = |m: &Memory| m.project.as_deref() == project;
     for held in retained(store)? {
-        let same_key = candidate_field(&held, "key") == Some(key);
-        let same_dialog = held.capture_id.as_deref() == Some(input.capture_id.as_str())
-            || candidate_field(&held, "capture_id") == Some(input.capture_id.as_str());
-        let same_project = held.project.as_deref() == project;
-        let near = overlap(&held.content, &input.content);
-        let repeats = same_key
-            || (same_dialog && near >= SAME_DIALOG_OVERLAP)
-            || (same_project && near >= SAME_PROJECT_OVERLAP);
-        if !repeats {
-            continue;
+        if candidate_field(&held, "key") == Some(key)
+            || (same_project(&held) && norm(&held.content) == claim)
+        {
+            return Ok(Some(match state_of(&held) {
+                Some(State::Dropped) => Skip::Dropped(held.id),
+                _ => Skip::AlreadyCandidate(held.id),
+            }));
         }
-        return Ok(Some(match state_of(&held) {
-            Some(State::Dropped) => Skip::Dropped(held.id),
-            _ => Skip::AlreadyCandidate(held.id),
-        }));
     }
     for live in live_records(store, input.kind)? {
-        let same_project = live.project.as_deref() == project;
-        if same_project && overlap(&live.content, &input.content) >= SAME_PROJECT_OVERLAP {
+        if same_project(&live) && norm(&live.content) == claim {
             return Ok(Some(Skip::DuplicateOfLive(live.id)));
         }
     }
     Ok(None)
+}
+
+/// Ids of retained candidates and live records of the project that read like
+/// `input` (overlap at or above [`SIMILAR_OVERLAP`]), best first, at most
+/// [`SIMILAR_LIMIT`]. Shown with the candidate; never used to skip it.
+fn similar_to(
+    store: &Store<'_>,
+    input: &CandidateInput,
+    project: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut near: Vec<(f64, String)> = retained(store)?
+        .into_iter()
+        .chain(live_records(store, input.kind)?)
+        .filter(|m| m.project.as_deref() == project)
+        .map(|m| (overlap(&m.content, &input.content), m.id))
+        .filter(|(score, _)| *score >= SIMILAR_OVERLAP)
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    near.dedup_by(|a, b| a.1 == b.1);
+    Ok(near
+        .into_iter()
+        .take(SIMILAR_LIMIT)
+        .map(|(_, id)| id)
+        .collect())
 }
 
 fn invalid(message: impl Into<String>) -> StoreError {
@@ -370,6 +401,7 @@ pub fn add(store: &Store<'_>, input: &CandidateInput) -> Result<Added> {
     if let Some(skip) = repeat_of(store, input, &key, project)? {
         return Ok(Added::Skipped(skip));
     }
+    let similar = similar_to(store, input, project)?;
     let mut metadata = json!({
         quarantine::KEY: true,
         "basis": basis,
@@ -380,6 +412,7 @@ pub fn add(store: &Store<'_>, input: &CandidateInput) -> Result<Added> {
             "turn": turn,
             "quote": input.quote.trim(),
             "found_at": Utc::now().to_rfc3339(),
+            "similar": similar,
         },
     });
     if basis == Basis::Inferred {
@@ -556,6 +589,8 @@ pub struct Listed {
     pub capture_id: Option<String>,
     pub turn: Option<u64>,
     pub found_at: Option<String>,
+    /// Near records (a hint, not a match): ids of candidates or live records.
+    pub similar: Vec<String>,
 }
 
 /// Held candidates, stated before inferred, then newest first.
@@ -590,6 +625,17 @@ pub fn list_held(store: &Store<'_>) -> Result<Vec<Listed>> {
                 .and_then(|c| c.get("turn"))
                 .and_then(|t| t.as_u64()),
             found_at: candidate_field(&m, "found_at").map(String::from),
+            similar: m
+                .metadata
+                .get(KEY)
+                .and_then(|c| c.get("similar"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
             project: m.project,
             content: m.content,
             id: m.id,
@@ -757,12 +803,35 @@ mod tests {
     }
 
     #[test]
-    fn the_key_ignores_quote_boundaries_and_word_order_noise() {
-        let a = key("cap", Some(2), "Keep SQLite as the store. It is faster.");
+    fn the_key_ignores_case_and_punctuation_but_not_words_or_numbers() {
+        let a = key("cap", Some(2), "Keep SQLite as the store.");
         assert_ne!(a, key("cap", Some(3), "Keep SQLite as the store."));
         assert_ne!(a, key("other", Some(2), "Keep SQLite as the store."));
-        assert_eq!(a, key("cap", Some(2), "Keep SQLite as the store!"));
+        assert_ne!(
+            a,
+            key("cap", Some(2), "Keep SQLite as the store. It is faster.")
+        );
+        assert_eq!(a, key("cap", Some(2), "keep  sqlite as the STORE!"));
+        let strips = |n: u32| {
+            key(
+                "cap",
+                Some(2),
+                &format!("Draw the glass wash with {n} strips"),
+            )
+        };
+        assert_ne!(strips(12), strips(64));
+        assert_eq!(strips(12), strips(12));
         assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn overlap_keeps_numbers_so_it_can_hint_without_proving() {
+        let (a, b) = (
+            "Draw the glass wash with 12 strips",
+            "Draw the glass wash with 64 strips",
+        );
+        assert!(overlap(a, b) < 1.0);
+        assert!(overlap(a, b) >= SIMILAR_OVERLAP);
     }
 
     #[test]
