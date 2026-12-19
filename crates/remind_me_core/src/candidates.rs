@@ -306,8 +306,8 @@ fn live_records(store: &Store<'_>, kind: Kind) -> Result<Vec<Memory>> {
 }
 
 /// The retained candidate or live record `claim` repeats, if any.
-/// Why a claim is not written again: the same key, or the same project with
-/// the identical normalised claim. Approximate overlap never suppresses; it is
+/// Why a claim is not written again: the identical normalised claim, in the
+/// same dialog (same key) or the same project. Approximate overlap never suppresses; it is
 /// noted by [`similar_to`].
 fn repeat_of(
     store: &Store<'_>,
@@ -318,9 +318,10 @@ fn repeat_of(
     let claim = norm(&input.content);
     let same_project = |m: &Memory| m.project.as_deref() == project;
     for held in retained(store)? {
-        if candidate_field(&held, "key") == Some(key)
-            || (same_project(&held) && norm(&held.content) == claim)
-        {
+        // A stored key alone proves nothing: rows written under an older
+        // normalisation carry keys that may collide. The text must match too.
+        let same_text = norm(&held.content) == claim;
+        if same_text && (candidate_field(&held, "key") == Some(key) || same_project(&held)) {
             return Ok(Some(match state_of(&held) {
                 Some(State::Dropped) => Skip::Dropped(held.id),
                 _ => Skip::AlreadyCandidate(held.id),
