@@ -279,3 +279,66 @@ fn this_repos_adrs_import_and_export_back_to_the_files() {
         "ADR-0015 shows its successor"
     );
 }
+
+#[test]
+fn a_stored_adr_is_unchanged_only_under_the_same_file_repo_and_path() {
+    let db = Database::open_in_memory().expect("db");
+    run(&db, &[file(1, "Accepted")], true);
+    let same = [file(1, "Accepted")];
+    let again = import(
+        &db.store(),
+        "Remind",
+        "rusty-remind-me",
+        "docs/adr",
+        &same,
+        false,
+    )
+    .expect("same");
+    assert_eq!(again.unchanged, ["ADR-0001"]);
+    // The same text under another file name, repo or directory is refused, and a
+    // new ADR in the same batch is not written.
+    let mut renamed = file(1, "Accepted");
+    renamed.name = "0001-renamed.md".into();
+    for (repo, dir, files) in [
+        (
+            "rusty-remind-me",
+            "docs/adr",
+            vec![renamed, file(2, "Accepted")],
+        ),
+        (
+            "other-repo",
+            "docs/adr",
+            vec![file(1, "Accepted"), file(2, "Accepted")],
+        ),
+        (
+            "rusty-remind-me",
+            "docs/decisions",
+            vec![file(1, "Accepted"), file(2, "Accepted")],
+        ),
+    ] {
+        let r = import(&db.store(), "Remind", repo, dir, &files, true).expect("import");
+        assert!(
+            !r.applied && r.problems.len() == 1 && r.problems[0].contains("never overwritten"),
+            "{r:?}"
+        );
+    }
+    assert_eq!(
+        bundle(&db).expect("bundle").len(),
+        2,
+        "still one ADR and the index"
+    );
+}
+
+#[test]
+fn a_malformed_stored_adr_refuses_the_import() {
+    let db = Database::open_in_memory().expect("db");
+    adr_row(
+        &db,
+        "m1",
+        1,
+        "0001-first.md",
+        json!({"adr_sections": "not a list"}),
+    );
+    let r = run(&db, &[file(1, "Accepted")], true);
+    assert!(!r.applied && r.problems[0].contains("malformed"), "{r:?}");
+}

@@ -26,6 +26,12 @@ fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// Whether `path` is a regular file (not a link, FIFO, device or directory),
+/// so reading it cannot block or leave the directory.
+fn is_regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
 /// Write `text` as `path` through a new temporary file renamed over it, so a
 /// destination that became a symlink is replaced, never written through.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
@@ -117,9 +123,9 @@ pub fn dry_run(dir: &Path) -> Result<bool, String> {
     let mut problems = false;
     let mut seen: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for name in &names {
-        if is_symlink(&dir.join(name)) {
+        if !is_regular(&dir.join(name)) {
             problems = true;
-            println!("error  {name}: is a symlink");
+            println!("error  {name}: is not a regular file");
             continue;
         }
         let text = std::fs::read_to_string(dir.join(name))
@@ -251,8 +257,8 @@ pub fn import(db_path: &Path, args: ImportArgs) -> Result<bool, Box<dyn std::err
             continue;
         }
         let file = args.dir.join(&name);
-        if is_symlink(&file) {
-            return Err(format!("Error: {} is a symlink", file.display()).into());
+        if !is_regular(&file) {
+            return Err(format!("Error: {} is not a regular file", file.display()).into());
         }
         let text = std::fs::read_to_string(&file)
             .map_err(|e| format!("Error: cannot read {}: {e}", file.display()))?;
@@ -396,6 +402,21 @@ mod tests {
             a(&["d", "e", "--project", "p", "--repo", "r"]).is_err(),
             "two dirs"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_being_opened() {
+        let dir = scratch("fifo");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("0001-a.md"))
+            .status();
+        if made.is_ok_and(|s| s.success()) {
+            assert!(!is_regular(&dir.join("0001-a.md")));
+            assert_eq!(dry_run(&dir), Ok(true), "reported, not blocked on");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

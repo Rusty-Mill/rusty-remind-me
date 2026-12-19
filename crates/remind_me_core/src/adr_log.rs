@@ -359,13 +359,6 @@ fn new_row(parsed: &Parsed, project: &str, repo: &str, dir: &str, now: &str) -> 
     row
 }
 
-/// The ADR a stored decision holds, when it is one.
-fn stored_adr(memory: &Memory) -> Option<Adr> {
-    (memory.metadata.get("adr").and_then(|v| v.as_bool()) == Some(true))
-        .then(|| record(memory).ok().map(|(adr, _)| adr))
-        .flatten()
-}
-
 /// Plan an import of `files` (name, text) as `project`'s ADRs, and with
 /// `apply` write the new rows in one transaction. Never overwrites: a stored
 /// ADR that differs from its file is a problem. A file whose `Status:` starts
@@ -415,7 +408,7 @@ pub fn import(
             }
         }
     }
-    let stored: Vec<Memory> = Memories::new(store)
+    let in_project: Vec<Memory> = Memories::new(store)
         .live_of_type("decision")?
         .into_iter()
         .filter(|m| {
@@ -423,19 +416,37 @@ pub fn import(
                 .as_deref()
                 .is_some_and(|p| p.trim().eq_ignore_ascii_case(project.trim()))
         })
-        .filter(|m| stored_adr(m).is_some())
+        .filter(|m| m.metadata.get("adr").and_then(|v| v.as_bool()) == Some(true))
         .collect();
+    // A stored ADR-marked row that does not validate would make the project
+    // unexportable and could hide a duplicate: refuse the whole import.
+    let mut stored: Vec<(Memory, Adr, String)> = Vec::new();
+    for memory in in_project {
+        match record(&memory) {
+            Ok((adr, name)) => stored.push((memory, adr, name)),
+            Err(why) => report
+                .problems
+                .push(format!("stored decision is malformed: {why}")),
+        }
+    }
     let mut rows: Vec<(String, NewMemory)> = Vec::new();
     let now = chrono::Utc::now().to_rfc3339();
     for p in &parsed {
         let reference = p.adr.reference();
-        match stored
-            .iter()
-            .find(|m| stored_adr(m).is_some_and(|a| a.number == p.adr.number))
-        {
-            Some(m) if stored_adr(m).as_ref() == Some(&p.adr) => report.unchanged.push(reference),
+        let place = |m: &Memory| {
+            let text = |k: &str| {
+                m.metadata
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            };
+            (text("adr_repo"), text("adr_path"))
+        };
+        let wanted = (Some(repo.to_string()), Some(format!("{dir}/{}", p.name)));
+        match stored.iter().find(|(_, a, _)| a.number == p.adr.number) {
+            Some((m, a, _)) if *a == p.adr && place(m) == wanted => report.unchanged.push(reference),
             Some(_) => report.problems.push(format!(
-                "{reference}: the stored ADR differs from {}; never overwritten",
+                "{reference}: the stored ADR differs from {} (text, file name, repo or path); never overwritten",
                 p.name
             )),
             None => {
@@ -447,10 +458,7 @@ pub fn import(
     for (reference, row) in &rows {
         let successor = superseded_by_ref(&row.metadata);
         let known = |s: &str| {
-            rows.iter().any(|(r, _)| r == s)
-                || stored
-                    .iter()
-                    .any(|m| stored_adr(m).is_some_and(|a| a.reference() == s))
+            rows.iter().any(|(r, _)| r == s) || stored.iter().any(|(_, a, _)| a.reference() == s)
         };
         if successor.as_deref().is_some_and(|s| !known(s)) {
             report.problems.push(format!(
@@ -478,8 +486,8 @@ pub fn import(
                 .or_else(|| {
                     stored
                         .iter()
-                        .find(|m| stored_adr(m).is_some_and(|a| a.reference() == successor))
-                        .map(|m| m.id.clone())
+                        .find(|(_, a, _)| a.reference() == successor)
+                        .map(|(m, _, _)| m.id.clone())
                 });
             match id {
                 Some(id) => memories.set_superseded_by(&row.id, &id, None)?,
