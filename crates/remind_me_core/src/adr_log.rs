@@ -429,6 +429,23 @@ pub fn import(
                 .push(format!("stored decision is malformed: {why}")),
         }
     }
+    // Same identity rule as the exporter: one row per number and per file.
+    let (mut numbers, mut names) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
+    for (_, adr, name) in &stored {
+        if !numbers.insert(adr.number) {
+            report
+                .problems
+                .push(format!("two stored decisions hold {}", adr.reference()));
+        }
+        if !names.insert(name.as_str()) {
+            report
+                .problems
+                .push(format!("two stored decisions share the file {name}"));
+        }
+    }
     let mut rows: Vec<(String, NewMemory)> = Vec::new();
     let now = chrono::Utc::now().to_rfc3339();
     for p in &parsed {

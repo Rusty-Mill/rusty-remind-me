@@ -342,3 +342,21 @@ fn a_malformed_stored_adr_refuses_the_import() {
     let r = run(&db, &[file(1, "Accepted")], true);
     assert!(!r.applied && r.problems[0].contains("malformed"), "{r:?}");
 }
+
+#[test]
+fn two_stored_rows_with_one_number_refuse_an_unrelated_import() {
+    let db = Database::open_in_memory().expect("db");
+    adr_row(&db, "d1", 1, "0001-first.md", json!({}));
+    adr_row(&db, "d2", 1, "0001-other.md", json!({}));
+    let dry = run(&db, &[file(2, "Accepted")], false);
+    assert!(
+        dry.problems.iter().any(|p| p.contains("ADR-0001")),
+        "{dry:?}"
+    );
+    let r = run(&db, &[file(2, "Accepted")], true);
+    assert!(!r.applied);
+    let live = Memories::new(&db.store())
+        .live_of_type("decision")
+        .expect("rows");
+    assert_eq!(live.len(), 2, "nothing was written");
+}
