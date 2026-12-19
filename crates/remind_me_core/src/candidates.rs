@@ -214,10 +214,16 @@ fn tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The claim with case, punctuation and spacing removed. Two claims are the
-/// same only when this is equal.
+/// The claim with case, spacing and trailing sentence punctuation removed.
+/// Everything inside is kept: `foo-bar` and `foo_bar`, `-12` and `+12`,
+/// `1.2` and `12` are different claims. Two claims are the same only when
+/// this is equal.
 fn norm(text: &str) -> String {
-    tokens(text).join(" ")
+    let lower = text.to_lowercase();
+    let spaced = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    spaced
+        .trim_end_matches(['.', '!', '?', ';', ':'])
+        .to_string()
 }
 
 /// Word overlap (Jaccard) of two claims. A hint that two claims are near,
@@ -233,8 +239,8 @@ pub fn overlap(a: &str, b: &str) -> f64 {
 }
 
 /// The claim's identity across rescans: the dialog, the turn and the whole
-/// claim, normalised (case, punctuation and spacing do not matter; every word
-/// and number does). It does not depend on where the run cut its quote.
+/// claim, normalised (case, spacing and a closing full stop do not matter;
+/// every word, number, sign and separator does). It does not depend on where the run cut its quote.
 #[must_use]
 pub fn key(capture_id: &str, turn: Option<usize>, claim: &str) -> String {
     let turn = turn.map_or_else(|| "-".to_string(), |t| t.to_string());
@@ -621,6 +627,13 @@ mod tests {
             )
         };
         assert_ne!(strips(12), strips(64));
+        for (a, b) in [
+            ("Use foo-bar", "Use foo_bar"),
+            ("Set offset to -12", "Set offset to +12"),
+            ("Pin to v1.2", "Pin to v12"),
+        ] {
+            assert_ne!(key("c", Some(1), a), key("c", Some(1), b), "{a} / {b}");
+        }
         assert_eq!(strips(12), strips(12));
         assert_eq!(a.len(), 32);
     }
