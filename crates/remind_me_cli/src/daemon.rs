@@ -90,6 +90,14 @@ fn run(db_path: &Path, endpoint: Endpoint) -> Result<()> {
         }
     };
     let db = Arc::new(Database::open(db_path)?);
+    // Look only: the documents file is made at the first write, and a file that cannot
+    // be used is reported, never a reason to stop the daemon (card #1884).
+    match remind_me_core::db::docs::state(db_path) {
+        remind_me_core::db::docs::State::Unusable { reason } => {
+            eprintln!("rusty-remind-me daemon: documents store unusable, left as found: {reason}");
+        }
+        remind_me_core::db::docs::State::Absent | remind_me_core::db::docs::State::Ready { .. } => {}
+    }
     // Published only now, with any migration done, so no client connects to
     // a daemon that cannot answer yet.
     let daemon = locked.listen()?;
