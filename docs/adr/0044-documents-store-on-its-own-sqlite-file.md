@@ -38,5 +38,17 @@ it did not create and does compare-and-set writes.
 ## Not in this change
 
 No MCP tool, HTTP route or CLI command (a new tool is public API, D17). The
-`.docs` backup package and its check, verify and restore are the next PR. The
 FUSE mount is #1590.
+
+## Backup
+
+`admin backup` writes `backups/<stem>.docs` beside the other packages (ADR-0037's
+shape): `docs.sqlite3` copied with `VACUUM INTO` (read-only on the source, so the
+daemon's writer is never blocked past a five-second wait) and `manifest.jsonl`, one
+line per revision of every path, deleted and moved-away ones included. There are
+no blobs. Verify opens the copy read-only, runs SQLite's checks, lists every
+revision against the manifest and re-hashes every body. Restore puts a verified
+package back as `memory.db.docs/`, never over an existing directory, and
+`store check`, `store verify`, `store restore` and the receipt cover it like the
+other packages. Retention is the same ten. A node with no `docs.sqlite3` writes no
+package and the receipt says so.

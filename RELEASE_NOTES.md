@@ -2,6 +2,18 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-19 — documents store backup: the `.docs` package, check, verify and restore (#1884, ADR-0044)
+
+### Added
+- `admin backup` writes `backups/<stem>.docs` beside the `.dialogs` and `.artifacts` packages when the node has a `docs.sqlite3`: a `VACUUM INTO` copy plus a manifest of every revision of every path (deleted ones too). Retention is the same ten; a node without the file writes none and the receipt says so (`docs` in the outcome).
+- `store check` checks the documents file and re-hashes every revision's body; `store verify` takes a `.docs` package; `store restore` puts it back as `memory.db.docs/` and compares it with the receipt like the others. A lost or tampered `.docs` package is a finding, and a restore of it is refused and leaves nothing.
+- `docs/backup-restore.md` lists the package.
+
+### Tests
+- `docs_backup` unit tests: round trip with history (an edit and a delete come back), tampered body, dropped manifest row, bad manifest, damaged file, empty store, missing parent.
+- `store_tools` drill: a full backup restores main, dialogs, artifacts and docs with a clean check; a lost or tampered `.docs` package is found, with and without a receipt.
+- No live change: nothing writes `docs.sqlite3` on a host until a surface exists.
+
 ## 2026-12-19 — documents store: `<db>.docs/docs.sqlite3` through the vmd `DocStore` port (#1884, ADR-0044)
 
 ### Added

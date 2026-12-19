@@ -13,6 +13,7 @@ mod artifacts;
 mod curation;
 mod dialog_index;
 mod dialogs;
+mod docs;
 mod entities;
 mod feedback;
 mod history;
@@ -44,6 +45,7 @@ pub use dialog_index::{
     SqliteDialogIndex, FILE as DIALOG_INDEX_FILE,
 };
 pub use dialogs::{SqliteDialogs, FILE as DIALOGS_FILE};
+pub use docs::snapshot_docs;
 
 /// The DDL of every group, run on open. `IF NOT EXISTS` throughout, so a
 /// reopen leaves existing tables alone.

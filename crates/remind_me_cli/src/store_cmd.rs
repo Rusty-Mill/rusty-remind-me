@@ -8,30 +8,30 @@
 use crate::store_compare::{self, Kind};
 #[cfg(feature = "engine")]
 use crate::store_copy_cmd;
-use remind_me_core::{artifact_backup, dialog_backup, store_tools};
+use remind_me_core::{artifact_backup, dialog_backup, docs_backup, store_tools};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "Usage:\n\
   rusty-remind-me store check [--backup DIR [--receipt FILE]]\n\
-      SQLite integrity and foreign-key checks on the main, dialog and artifact\n\
-      files, and every body re-hashed. Default: the configured node (stop the\n\
+      SQLite integrity and foreign-key checks on the main, dialog, artifact and\n\
+      documents files, and every body re-hashed. Default: the configured node (stop the\n\
       daemon first, it holds the file). --backup DIR checks a backup and its sibling packages.\n\
       --receipt FILE is the JSON `admin backup` printed for that backup: with it a\n\
       package the run wrote that is missing, or one it did not write, fails. Without\n\
       it only packages present are checked, so green is not proof of full-node coverage.\n\
   rusty-remind-me store restore BACKUP --into DIR [--receipt FILE]\n\
-      Restore a `.sqlite` backup and the `.dialogs` and `.artifacts` packages\n\
+      Restore a `.sqlite` backup and the `.dialogs`, `.artifacts` and `.docs` packages\n\
       beside it as a new node directory DIR (it must not exist), then check it.\n\
   rusty-remind-me store copy --from ENGINE_DIR --to DIR [--apply]\n\
       Copy an engine store (a backup, never a live one) into a new SQLite store.\n\
       Without --apply a rehearsal: the copy and its preflight and parity checks run\n\
       in a scratch directory that is removed. With --apply the copy is built in\n\
-      DIR.partial and renamed to DIR only at zero findings. Dialogs and artifacts\n\
+      DIR.partial and renamed to DIR only at zero findings. Dialogs, artifacts and docs\n\
       move as their backup packages.\n\
   rusty-remind-me store parity|preflight --source DIR --target DIR\n\
       Read-only comparison of a copy with its source; exit 1 on any finding.\n\
   rusty-remind-me store verify PACKAGE\n\
-      Check a `.dialogs`, `.artifacts` or `.sqlite` backup without restoring it.";
+      Check a `.dialogs`, `.artifacts`, `.docs` or `.sqlite` backup without restoring it.";
 
 /// A parsed `store` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -161,6 +161,7 @@ fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error
     let rows = match ext {
         Some(dialog_backup::EXTENSION) => dialog_backup::verify(package)?,
         Some(artifact_backup::EXTENSION) => artifact_backup::verify(package)?,
+        Some(docs_backup::EXTENSION) => docs_backup::verify(package)?,
         Some("sqlite") => {
             let report = store_tools::check_backup(package, None)?;
             if report.findings() > 0 {
@@ -170,7 +171,7 @@ fn verify(package: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error
         }
         _ => {
             return Err(format!(
-                "{}: not a .dialogs, .artifacts or .sqlite backup",
+                "{}: not a .dialogs, .artifacts, .docs or .sqlite backup",
                 package.display()
             )
             .into())

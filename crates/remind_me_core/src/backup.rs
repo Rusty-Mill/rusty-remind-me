@@ -78,6 +78,10 @@ pub struct BackupOutcome {
     /// What the artifact store's package did, as for `dialogs`.
     #[serde(default, skip_serializing_if = "DialogPackage::is_no_store")]
     pub artifacts: DialogPackage,
+    /// What the documents store's package did, as for `dialogs`. Its rows
+    /// are revisions.
+    #[serde(default, skip_serializing_if = "DialogPackage::is_no_store")]
+    pub docs: DialogPackage,
     /// Why dialog package retention was skipped, if it was. The backup
     /// itself still succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +159,15 @@ fn is_dialog_package(path: &Path, extension: Option<&str>) -> bool {
 
 fn is_artifact_package(path: &Path, extension: Option<&str>) -> bool {
     extension == Some(crate::artifact_backup::EXTENSION) && path.is_dir()
+}
+
+fn is_docs_package(path: &Path, extension: Option<&str>) -> bool {
+    extension == Some(crate::docs_backup::EXTENSION) && path.is_dir()
+}
+
+/// Documents packages for pruning, newest first, unsized like the dialogs'.
+fn docs_packages_unsized(dir: &Path) -> Result<Vec<BackupInfo>> {
+    list_where(dir, Sizes::Skipped, is_docs_package)
 }
 
 /// Artifact packages for pruning, newest first, unsized like the dialogs'.
@@ -292,6 +305,17 @@ fn package_dialogs(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage {
     )
 }
 
+/// Package the documents store beside `store`'s database, if there is one.
+fn package_docs(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage {
+    package_companion(
+        store.path().and_then(crate::db::docs::dir_beside),
+        crate::db::docs::FILE,
+        (crate::docs_backup::EXTENSION, crate::docs_backup::create),
+        dir,
+        stem,
+    )
+}
+
 /// Package the artifact store beside `store`'s database, if there is one.
 fn package_artifacts(store: &Store<'_>, dir: &Path, stem: &str) -> DialogPackage {
     package_companion(
@@ -370,6 +394,7 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
     std::fs::rename(&partial, &dest).map_err(io(&dest))?;
     let dialogs = package_dialogs(store, &dir, &stem);
     let artifacts = package_artifacts(store, &dir, &stem);
+    let docs = package_docs(store, &dir, &stem);
     // Strictly after the local backup is finished and on disk. A refused,
     // failed or unconfigured upload is reported alongside the backup, never
     // instead of it — the local copy is the one that has to survive.
@@ -382,6 +407,8 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
         prune_dialog_packages(&dir, BACKUP_RETENTION_COUNT, dialog_packages_unsized);
     let artifact_prune_warning =
         prune_dialog_packages(&dir, BACKUP_RETENTION_COUNT, artifact_packages_unsized);
+    let docs_prune_warning =
+        prune_dialog_packages(&dir, BACKUP_RETENTION_COUNT, docs_packages_unsized);
     Ok(BackupOutcome {
         path: dest.to_string_lossy().to_string(),
         total_backups: list_backups(&dir)?.len(),
@@ -389,7 +416,10 @@ pub fn create_backup(store: &Store<'_>, label: &str) -> Result<BackupOutcome> {
         upload,
         dialogs,
         artifacts,
-        dialog_prune_warning: dialog_prune_warning.or(artifact_prune_warning),
+        docs,
+        dialog_prune_warning: dialog_prune_warning
+            .or(artifact_prune_warning)
+            .or(docs_prune_warning),
     })
 }
 
