@@ -522,6 +522,7 @@ fn the_cutoff_comes_from_the_environment_and_a_typo_is_reported() {
         .to_string()
         .contains(SINCE_ENV));
     test_env::remove_var(SINCE_ENV);
+}
 
 const TWO_DECISIONS: &str = "**user:** We will keep SQLite as the store for remind-me, and \
     we will route every merge through the Dottius queue instead of merging by hand.";
