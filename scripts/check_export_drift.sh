@@ -4,6 +4,7 @@
 # a daily timer beside `dialogs check`; CI can't reach the store.
 #
 # Usage: check_export_drift.sh
+# A row with template adr names a directory (card #1882); it is staged whole.
 # Clones each repo below (shallow, default branch), reads its pack map, and
 # for each of its own rows runs `export --check` through the running daemon
 # in the store container. Prints `ok REPO PATH` or `stale: REPO PATH` per row;
@@ -23,7 +24,7 @@ set -euo pipefail
 row_problem() {
   local dir="$1" path="$2" project="$3" template="$4" filter="$5"
   case "$template" in
-    decisions | questions | decisions_jsonl) ;;
+    decisions | questions | decisions_jsonl | adr) ;;
     *) echo "unknown template '$template'"; return ;;
   esac
   [[ "$project" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad project '$project'"; return; }
@@ -40,7 +41,13 @@ row_problem() {
     part="$part/$segment"
     [ -L "$part" ] && { echo "symlink at $segment"; return; }
   done
-  [ -f "$dir/$path" ] || { echo "not a regular file"; return; }
+  if [ "$template" = adr ]; then
+    # An adr row names a directory of generated files, none of them a symlink.
+    [ -d "$dir/$path" ] || { echo "not a directory"; return; }
+    [ -z "$(find "$dir/$path" -type l -print -quit)" ] || { echo "symlink inside"; return; }
+  else
+    [ -f "$dir/$path" ] || { echo "not a regular file"; return; }
+  fi
   local real root
   real="$(realpath -e -- "$dir/$path")" || { echo "cannot resolve"; return; }
   root="$(realpath -e -- "$dir")"
@@ -63,7 +70,13 @@ check_row() {
   if [ -n "$filter" ]; then
     args+=("${filter%% *}" "${filter#* }")
   fi
-  if ! "$podman" cp "$dir/$path" "$container:$inside"; then
+  if [ "$template" = adr ]; then
+    # `cp DIR/. C:DEST` copies the contents into DEST, so DEST must exist.
+    "$podman" exec "$container" mkdir -p "$inside" &&
+      "$podman" cp "$dir/$path/." "$container:$inside" || {
+      echo "error: cannot stage $repo $path" >&2; return 1
+    }
+  elif ! "$podman" cp "$dir/$path" "$container:$inside"; then
     echo "error: cannot stage $repo $path" >&2; return 1
   fi
   if "$podman" exec "$container" rusty-remind-me export "${args[@]}" \

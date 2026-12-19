@@ -6,6 +6,7 @@ extern crate self as remind_me_core;
 mod test_env;
 
 pub mod admin_verbs;
+pub mod adr_log;
 pub mod analytics;
 pub mod ann_index;
 pub mod api_keys;

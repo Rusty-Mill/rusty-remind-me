@@ -14,6 +14,10 @@ dir="$tmp/repo"
 mkdir -p "$dir/docs/handoff" "$tmp/outside"
 echo good > "$dir/docs/handoff/DECISIONS.md"
 echo secret > "$tmp/outside/secret.md"
+mkdir -p "$dir/docs/adr" "$dir/docs/adr-linked"
+echo adr > "$dir/docs/adr/0001-a.md"
+echo adr > "$dir/docs/adr-linked/0001-a.md"
+ln -s "$tmp/outside/secret.md" "$dir/docs/adr-linked/0002-b.md"
 ln -s "$tmp/outside/secret.md" "$dir/docs/handoff/link.md"
 ln -s "$tmp/outside" "$dir/docs/escape"
 
@@ -65,6 +69,21 @@ fi
 expect_checked docs/handoff/DECISIONS.md
 expect_checked docs/handoff/DECISIONS.md '--only tag:default'
 grep -q -- '--only tag:default --out' "$log" || { echo "FAIL: filter not passed"; fail=1; }
+
+# An adr row names a directory: staged whole, and refused when it is a file,
+# missing, or holds a symlink.
+: > "$log"
+check_row r "$dir" docs/adr p adr '' 1 > /dev/null || true
+grep -q "^cp $dir/docs/adr/. " "$log" || { echo "FAIL: did not stage the adr directory"; fail=1; }
+grep -q -- '--template adr --project p --out' "$log" || { echo "FAIL: adr export not run"; fail=1; }
+for bad in docs/handoff/DECISIONS.md docs/adr-linked docs/nope; do
+  : > "$log"
+  if check_row r "$dir" "$bad" p adr '' 1 2>/dev/null; then
+    echo "FAIL: accepted adr row $bad"; fail=1
+  elif [ -s "$log" ]; then
+    echo "FAIL: copied before refusing adr row $bad"; fail=1
+  fi
+done
 
 [ "$fail" -eq 0 ] && echo "ok: drift-check row validation"
 exit "$fail"
