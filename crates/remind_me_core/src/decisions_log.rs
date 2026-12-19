@@ -53,16 +53,24 @@ pub enum Template {
     Questions,
     /// One JSON object per decision row, non-live ones included, for jev.
     DecisionsJsonl,
+    /// The project's ADRs: a JSON bundle of sealed files, see [`crate::adr_log`].
+    Adr,
 }
 
 impl Template {
-    pub const ALL: [Self; 3] = [Self::Decisions, Self::Questions, Self::DecisionsJsonl];
+    pub const ALL: [Self; 4] = [
+        Self::Decisions,
+        Self::Questions,
+        Self::DecisionsJsonl,
+        Self::Adr,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Decisions => TEMPLATE,
             Self::Questions => "questions",
             Self::DecisionsJsonl => "decisions_jsonl",
+            Self::Adr => "adr",
         }
     }
 
@@ -101,6 +109,11 @@ pub fn export_template(
             "a tag: filter applies to decisions only; questions carry no tag".to_string(),
         ));
     }
+    if template == Template::Adr && query.filter.is_some() {
+        return Err(crate::db::StoreError::Invalid(
+            "a filter does not apply to the adr template".to_string(),
+        ));
+    }
     let sealed = |log: DecisionsLog| DecisionsLog {
         markdown: crate::export_seal::seal(&log.markdown),
         ..log
@@ -113,6 +126,8 @@ pub fn export_template(
             crate::questions_log::export(store, &query.project, query.filter.as_ref()).map(sealed)
         }
         Template::DecisionsJsonl => export_jsonl(store, query),
+        // Each file inside the bundle is sealed already.
+        Template::Adr => crate::adr_log::export(store, query),
     }
 }
 

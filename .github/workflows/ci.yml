@@ -94,6 +94,8 @@ jobs:
           # The retiring engine store (off by default; the other legs and the default
           # build run without it). Also runs the CLI's engine-only commands below.
           - { feature: engine, test: true, clippy: true }
+          # The engine's journal-fault hooks (test-only; the import-only build above has none).
+          - { feature: engine-test-support, test: true, clippy: true }
           - { feature: pdf, test: true, clippy: true }
           - { feature: cloud-backup, test: true, clippy: true }
           - { feature: ann, test: true, clippy: false }
@@ -193,6 +195,8 @@ jobs:
         run: python3 -I -m unittest discover -s scripts -p 'test_check_question_fold.py' -v
       - name: Row validation tests for the drift check
         run: scripts/test_check_export_drift.sh
+      - name: Seal check tests for adr rows
+        run: scripts/test_check_export_seals.sh
 
   # remind_me_core's cfg(windows) FFI (sidecar job objects, `\\?\` stripping)
   # compiles on no Linux leg above.

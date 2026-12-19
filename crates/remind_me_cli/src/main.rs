@@ -2,6 +2,7 @@
 #[path = "../../remind_me_core/src/test_env.rs"]
 mod test_env;
 
+mod adr_cmd;
 #[cfg(feature = "engine")]
 mod copy_store;
 mod daemon;
@@ -1140,11 +1141,16 @@ Usage: rusty-remind-me export --template <TEMPLATE> --project <PROJECT>
                               [--only <F> | --except <F>]
                               [--include-superseded] [--out <PATH> [--check]]
        rusty-remind-me export --verify <PATH>
+       rusty-remind-me export --template adr --project <PROJECT> --out <DIR> [--check]
+       rusty-remind-me adr dry-run <DIR>
   Renders one project's view; prints to stdout unless --out names a file.
   TEMPLATE is decisions (the markdown DECISIONS.md log), questions (the
   OPEN_QUESTIONS.md list: open, then answered, then abandoned) or
   decisions_jsonl (one JSON object per decision, non-live ones included
-  with \"live\": false). --include-superseded applies to decisions only.
+  with \"live\": false) or adr (one sealed file per ADR decision plus an
+  index in the directory --out; --check also reports an extra NNNN-*.md;
+  `adr dry-run DIR` parses the files in DIR and reports each one that does
+  not render back as written, reading no store and writing nothing). --include-superseded applies to decisions only.
   --only F keeps, --except F drops, the rows F matches: F is tag:<T>
   (metadata.tag, brackets and case ignored; decisions only) or ref:<P>
   (a ref that starts with P and a space). --check writes nothing: it exits 0 when
@@ -1255,6 +1261,13 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("Error: --project is required.\n{EXPORT_USAGE}"))?;
+    if template == remind_me_core::decisions_log::Template::Adr
+        && (out.is_none() || filter.is_some())
+    {
+        return Err(format!(
+            "Error: --template adr needs --out DIR and takes no filter.\n{EXPORT_USAGE}"
+        ));
+    }
     if check && out.is_none() {
         return Err(format!("Error: --check needs --out.\n{EXPORT_USAGE}"));
     }
@@ -1415,6 +1428,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    // Store-free too: `adr dry-run DIR` (card #1881) reads files only.
+    if let [_, adr, verb, dir] = args.as_slice() {
+        if adr == "adr" && verb == "dry-run" {
+            let problems = adr_cmd::dry_run(dir.as_ref()).unwrap_or_else(|message| {
+                eprintln!("{message}");
+                std::process::exit(1);
+            });
+            std::process::exit(i32::from(problems));
+        }
+    }
     // Resolution lives in the core crate so `configure` below writes the same
     // path this opens. They disagreed before: this defaulted to `remind_me.db`
     // in the *current directory*, so the same command from two directories was
@@ -1523,6 +1546,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
+                let adr_dir = (parsed.template == remind_me_core::decisions_log::Template::Adr)
+                    .then(|| parsed.out.clone())
+                    .flatten();
                 let op = Op::DecisionsLog {
                     project: parsed.project,
                     include_superseded: parsed.include_superseded,
@@ -1538,6 +1564,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Store::open(&db_path)?.call(op)?
                 };
                 match parsed.out {
+                    Some(dir) if adr_dir.is_some() => {
+                        if adr_cmd::run(&dir, &log, parsed.check)? {
+                            std::process::exit(1);
+                        }
+                    }
                     Some(path) if parsed.check => {
                         if !export_is_current(&path, &log)? {
                             println!("stale: {}", path.display());

@@ -1,0 +1,313 @@
+//! `export --template adr --out DIR` (write or `--check` a directory of
+//! sealed ADR files) and `adr dry-run DIR` (cards #1880, #1881).
+
+use remind_me_core::adr_log::{self, AdrFile};
+use std::path::Path;
+
+/// Extra ADR files in `dir`: `NNNN-slug.md` names the bundle does not hold.
+/// Other files, and the index, are left alone.
+fn extras(dir: &Path, files: &[AdrFile]) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Error: cannot read {}: {e}", dir.display())),
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| adr_log::valid_name(n) && !files.iter().any(|f| &f.name == n))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Whether `path` exists as a symlink (which a write must never follow).
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Write `text` as `path` through a new temporary file renamed over it, so a
+/// destination that became a symlink is replaced, never written through.
+fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("adr");
+    // A hidden, per-process name created exclusively: an existing file of the
+    // same name makes the write fail instead of being removed or reused.
+    let tmp = path.with_file_name(format!(".{name}.adr-tmp-{}", std::process::id()));
+    let fail = |e: std::io::Error| format!("Error: cannot write {}: {e}", path.display());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(fail)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(fail)
+}
+
+/// Write the bundle into `dir`, or with `check` write nothing and print a
+/// `stale:` line for each file that is missing, different or extra. Returns
+/// whether anything is stale (always false when writing; extras are only
+/// reported, never deleted).
+pub fn run(dir: &Path, bundle: &str, check: bool) -> Result<bool, String> {
+    let files: Vec<AdrFile> =
+        serde_json::from_str(bundle).map_err(|e| format!("Error: bad adr bundle: {e}"))?;
+    let extra = extras(dir, &files)?;
+    if !check {
+        // Refuse before any write when a destination or extra is a symlink.
+        let suspect = files
+            .iter()
+            .map(|f| f.name.clone())
+            .chain(extra.iter().cloned());
+        for name in suspect {
+            if is_symlink(&dir.join(&name)) {
+                return Err(format!(
+                    "Error: {} is a symlink; not writing",
+                    dir.join(name).display()
+                ));
+            }
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Error: cannot create {}: {e}", dir.display()))?;
+        for f in &files {
+            let path = dir.join(&f.name);
+            write_file(&path, &f.text)?;
+        }
+        for name in &extra {
+            eprintln!("extra: {} (not deleted)", dir.join(name).display());
+        }
+        return Ok(false);
+    }
+    let mut stale = false;
+    for f in &files {
+        let path = dir.join(&f.name);
+        let current = match std::fs::read(&path).map(|b| (b, is_symlink(&path))) {
+            Ok((bytes, linked)) => !linked && bytes == f.text.as_bytes(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("Error: cannot read {}: {e}", path.display())),
+        };
+        if !current {
+            println!("stale: {}", path.display());
+            stale = true;
+        }
+    }
+    for name in &extra {
+        println!("stale: {} (extra)", dir.join(name).display());
+        stale = true;
+    }
+    Ok(stale)
+}
+
+/// Parse every ADR file in `dir`, render it back and report, one line per
+/// file, whether it round-trips. Store-free and read-only. Returns whether
+/// any file failed to parse or differs.
+pub fn dry_run(dir: &Path) -> Result<bool, String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("Error: cannot read {}: {e}", dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| adr_log::valid_name(n))
+        .collect();
+    names.sort();
+    let mut problems = false;
+    let mut seen: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+    for name in &names {
+        if is_symlink(&dir.join(name)) {
+            problems = true;
+            println!("error  {name}: is a symlink");
+            continue;
+        }
+        let text = std::fs::read_to_string(dir.join(name))
+            .map_err(|e| format!("Error: cannot read {name}: {e}"))?;
+        match adr_log::dry_run(&text) {
+            // Directory-level checks: the heading number is the file's
+            // number, and no two files hold the same one.
+            Ok(run) if name[..4].parse::<u32>().ok() != Some(run.adr.number) => {
+                problems = true;
+                println!(
+                    "error  {name}: heading is {}, file name says {}",
+                    run.adr.reference(),
+                    &name[..4]
+                );
+            }
+            Ok(run) if seen.contains_key(&run.adr.number) => {
+                problems = true;
+                println!(
+                    "error  {name}: {} is also {}",
+                    run.adr.reference(),
+                    seen[&run.adr.number]
+                );
+            }
+            Ok(run) if run.diff.is_empty() => {
+                seen.insert(run.adr.number, name.clone());
+                println!(
+                    "ok     {name}  {} {} sections",
+                    run.adr.reference(),
+                    run.adr.sections.len()
+                );
+            }
+            Ok(run) => {
+                seen.insert(run.adr.number, name.clone());
+                problems = true;
+                println!("differs {name}  {}", run.adr.reference());
+                for line in &run.diff {
+                    println!("    {line}");
+                }
+            }
+            Err(why) => {
+                problems = true;
+                println!("error  {name}: {why}");
+            }
+        }
+    }
+    println!(
+        "{} files, {}",
+        names.len(),
+        if problems {
+            "differences found"
+        } else {
+            "all round-trip"
+        }
+    );
+    Ok(problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle() -> String {
+        let files = vec![
+            AdrFile {
+                name: "0001-a.md".into(),
+                text: "one\n".into(),
+            },
+            AdrFile {
+                name: "README.md".into(),
+                text: "index\n".into(),
+            },
+        ];
+        serde_json::to_string(&files).expect("json")
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rrm-adr-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn write_then_check_is_current_and_each_stale_case_is_reported() {
+        let dir = scratch("check");
+        assert_eq!(
+            run(&dir, &bundle(), true),
+            Ok(true),
+            "missing directory is stale"
+        );
+        assert_eq!(run(&dir, &bundle(), false), Ok(false));
+        assert_eq!(run(&dir, &bundle(), true), Ok(false), "current");
+        std::fs::write(dir.join("0001-a.md"), "hand edit\n").expect("edit");
+        assert_eq!(run(&dir, &bundle(), true), Ok(true), "edited");
+        run(&dir, &bundle(), false).expect("rewrite");
+        std::fs::remove_file(dir.join("README.md")).expect("rm");
+        assert_eq!(run(&dir, &bundle(), true), Ok(true), "missing");
+        run(&dir, &bundle(), false).expect("rewrite");
+        std::fs::write(dir.join("0002-b.md"), "extra\n").expect("extra");
+        std::fs::write(dir.join("notes.txt"), "ignored\n").expect("other");
+        assert_eq!(run(&dir, &bundle(), true), Ok(true), "extra");
+        assert_eq!(run(&dir, &bundle(), false), Ok(false));
+        assert!(
+            dir.join("0002-b.md").exists(),
+            "an extra file is never deleted"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_destination_is_never_written_through() {
+        let dir = scratch("link");
+        let outside = scratch("outside");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&outside, "precious\n").expect("outside");
+        std::os::unix::fs::symlink(&outside, dir.join("0001-a.md")).expect("link");
+        assert_eq!(run(&dir, &bundle(), true), Ok(true), "a link is stale");
+        assert!(run(&dir, &bundle(), false).is_err(), "refused");
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("read"),
+            "precious\n"
+        );
+        assert!(
+            !dir.join("README.md").exists(),
+            "nothing written after a refusal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn writing_keeps_unrelated_files_even_ones_named_like_temporaries() {
+        let dir = scratch("keep");
+        std::fs::create_dir_all(&dir).expect("dir");
+        for name in ["0001-a.md.tmp", "README.md.tmp", "notes.txt"] {
+            std::fs::write(dir.join(name), "mine\n").expect("seed");
+        }
+        assert_eq!(run(&dir, &bundle(), false), Ok(false));
+        for name in ["0001-a.md.tmp", "README.md.tmp", "notes.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).expect("read"),
+                "mine\n",
+                "{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dry_run_flags_a_file_that_does_not_round_trip() {
+        let dir = scratch("dry");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("0001-a.md"),
+            "# ADR-0001: A\n\nStatus: Accepted\n\n## Context\n\nWhy.\n",
+        )
+        .expect("w");
+        assert_eq!(dry_run(&dir), Ok(false));
+        std::fs::write(
+            dir.join("0002-b.md"),
+            "# ADR-0002: B\n\n\n\nStatus: Accepted\n\n## Context\n\nWhy.\n",
+        )
+        .expect("w");
+        assert_eq!(dry_run(&dir), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn adr(number: u32) -> String {
+        format!("# ADR-{number:04}: T\n\nStatus: Accepted\n\n## Context\n\nWhy.\n")
+    }
+
+    #[test]
+    fn dry_run_refuses_a_directory_that_is_not_import_ready() {
+        let dir = scratch("ready");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect("write");
+        // A clean multi-file control.
+        put("0001-a.md", &adr(1));
+        put("0002-b.md", &adr(2));
+        assert_eq!(dry_run(&dir), Ok(false), "clean control");
+        // Two files with the same heading number.
+        put("0003-c.md", &adr(2));
+        assert_eq!(dry_run(&dir), Ok(true), "duplicate heading number");
+        // A heading that disagrees with its file name.
+        put("0003-c.md", &adr(9));
+        assert_eq!(dry_run(&dir), Ok(true), "name and heading differ");
+        put("0003-c.md", &adr(3));
+        assert_eq!(dry_run(&dir), Ok(false), "fixed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
