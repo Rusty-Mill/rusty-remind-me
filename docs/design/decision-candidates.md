@@ -187,6 +187,12 @@ refusal, the selection predicate and the scan mark. Built as library functions; 
   `candidate.similar` for the list (a contradiction or supersession hint) comes with PR 2, where the list reads it.
 - A held row has no review date; keep schedules it.
 
+PR 2 (keep, drop, CLI): `candidates::keep` and `drop_candidate` (human tier only, through the quarantine
+edit rules; keep resolves the project, issues the number from the global allocator in one transaction and
+schedules the review), `list_held`, three daemon ops and `rusty-remind-me candidates list|keep|drop`. The run's
+MCP surface is not here: release is CLI-only for the same reason (D203, a new tool is a D3/D17 ask), so the
+`remind_me_candidates` tool is raised with Nano before PR 3 builds it.
+
 ## Build plan (three PRs, each with tests)
 
 1. Candidate shape, server-side `basis` check against the dialog, dedup, selection predicate (library).
