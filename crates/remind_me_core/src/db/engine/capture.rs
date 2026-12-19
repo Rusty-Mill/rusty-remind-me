@@ -834,6 +834,7 @@ mod tests {
     /// publishes nothing: finishing the page fails, and the revision the
     /// page wrote before it does not reach the sink.
     #[test]
+    #[cfg(feature = "engine-test-support")]
     fn an_undo_failure_in_a_page_publishes_nothing() {
         use rusty_multimodal_db_engine::test_support::{arm_fault, Fault};
         let (mut t, log) = collecting();
@@ -870,6 +871,7 @@ mod tests {
     /// A commit whose outcome is indeterminate still hands over the ids
     /// the page issued, and none of its rows.
     #[test]
+    #[cfg(feature = "engine-test-support")]
     fn an_indeterminate_commit_hands_over_only_its_issued_ids() {
         use rusty_multimodal_db_engine::test_support::{arm_fault, Fault};
         let (mut t, log) = collecting();
