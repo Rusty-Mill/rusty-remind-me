@@ -50,7 +50,7 @@ pub fn phrase_in_fields(phrases: &[String], fields: &[&str]) -> bool {
 
 /// The words of `text` as FTS5's `unicode61` tokenizer reads them.
 fn words(text: &str) -> Vec<String> {
-    rusty_multimodal_db_engine::fulltext::tokenize(text)
+    crate::unicode61::tokenize(text)
         .into_iter()
         .map(|token| token.text)
         .collect()

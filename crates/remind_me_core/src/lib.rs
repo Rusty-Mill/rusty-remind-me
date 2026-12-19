@@ -143,6 +143,7 @@ pub mod transcript;
 pub mod transcript_placement;
 pub mod trust;
 pub mod undo_import;
+pub mod unicode61;
 pub mod updater;
 pub mod vectors;
 pub mod version;
