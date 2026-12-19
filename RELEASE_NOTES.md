@@ -2,6 +2,20 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-19 — engine retirement slice 5: docs describe SQLite as the store (D1193)
+
+### Changed
+- README, ARCHITECTURE, `docs/handoff/DOMAIN.md`, `docs/handoff/SPEC.md`, the `backup.rs` module doc and `docs/backup-restore.md` now say SQLite is the store and the engine is import-only behind the `engine` feature (until about 2027-06-12, D1070). The engine sections stay, marked as applying to an `engine` build. The SQLite restore steps are written but not yet drilled.
+- Not in this PR: regenerating `docs/handoff/DECISIONS.md` and `OPEN_QUESTIONS.md` from the live store, which only hive can do.
+
+## 2026-12-19 — Monorepo crates move to libs-2026.12.1 (first tag with the vmd crates)
+
+### Changed
+- Every `Rusty-Mill/rusty_mill` dependency moves from `libs-2026.12.0` to `libs-2026.12.1`, all together (D45). The tag is the first to carry `rusty_vmd` and `rusty_vmd_sqlite`, which the documents store (card #1884, `docs/design/vmd-docs-store.md`) needs. Nano's go on that plan on 2026-12-19 is the D3 go for this bump. No code changes; the vmd crates are added by the store PR.
+
+### Tests
+- `cargo check --workspace --locked` passes on the new tag.
+
 ## 2026-12-19 — engine retirement slice 4b: the default build no longer compiles the engine crate (D1193)
 
 ### Changed

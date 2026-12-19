@@ -28,6 +28,8 @@ Nothing the run writes can reach search, the decisions view or an export until N
   candidate scans nor does a scanned capture keep occupying the batch. The mark is a separate
   `candidate_scan` row `{capture_id, revision}` (writing it to the dialog would move its revision), set only
   by the candidate scan, so the two passes are independent.
+  candidate scans nor does a scanned capture keep occupying the batch. The mark is set only by
+  `remind_me_candidates`, not by `remind_me_decompose`, so the two passes are independent.
 - **Schedule.** Daily, once, off-hours, as a scheduled Claude run (a routine file
   `docs/routines/decision-candidates.md` holds the prompt, like `session-ladder.md`). A run takes at most
   `limit: 20` dialogs and stops, or at its token budget (§7), whichever is first; the backlog drains over days.
@@ -79,6 +81,12 @@ judging it. A turn or a dialog alone is never a match, because one turn can hold
 dropping the first has no effect on it. A match to a dropped candidate refuses the write (`skipped:
 dropped`); to a held or kept one it is a no-op. A longer or shorter quote of the same claim therefore cannot
 bring a dropped proposal back, and a different claim from the same turn is never suppressed by it. No new column: all of it is `metadata`
+normalised first sentence)`. On write the server also matches the candidate against every retained
+candidate of the same project, **held, kept and dropped alike** (quarantined rows included, which the
+live-log check in §5 skips), by the same `capture_id` + turn index, or by the §5 similarity engine above
+a threshold. A match to a dropped candidate refuses the write (`skipped: dropped`); to a held or kept
+one it is a no-op. A longer or shorter quote of the same claim therefore cannot bring a dropped
+proposal back. No new column: all of it is `metadata`
 (D2, D3).
 
 ## 3. Whose words: stated or inferred
