@@ -241,6 +241,31 @@ fn claims_that_differ_by_a_number_are_two_candidates_and_drop_one_alone() {
 }
 
 #[test]
+fn separators_and_signs_make_distinct_claims() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let held = written(add(&store, &decision(&cap, "Use foo-bar", "keep SQLite")).unwrap());
+    assert!(matches!(
+        add(&store, &decision(&cap, "Use foo_bar", "keep SQLite")).unwrap(),
+        Added::Written { .. }
+    ));
+    assert!(matches!(
+        add(&store, &decision(&cap, "Set offset to -12", "keep SQLite")).unwrap(),
+        Added::Written { .. }
+    ));
+    assert!(matches!(
+        add(&store, &decision(&cap, "Set offset to +12", "keep SQLite")).unwrap(),
+        Added::Written { .. }
+    ));
+    // Case, spacing and a closing full stop still repeat the same claim.
+    assert_eq!(
+        add(&store, &decision(&cap, "use  FOO-bar.", "keep SQLite")).unwrap(),
+        Added::Skipped(Skip::AlreadyCandidate(held))
+    );
+}
+
+#[test]
 fn a_live_record_suppresses_only_the_identical_claim() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();

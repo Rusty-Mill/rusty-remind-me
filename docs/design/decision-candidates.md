@@ -72,8 +72,8 @@ Identity is **server-derived evidence**, not the run's choice of quote boundarie
 normalised claim)`. On write the server also matches the candidate against every retained
 candidate, **held, kept and dropped alike** (quarantined rows included, which the live-log check in §5
 skips), and a candidate is a repeat only on **evidence of the same claim**: the same `key`, or the same
-project and a word-for-word identical claim once case, punctuation and spacing are removed. Every word and
-number counts (12 strips and 64 strips are two claims). Approximate word overlap (0.6 or more) is only a
+project and a word-for-word identical claim once case, spacing and a closing full stop are removed. Every word, number, sign and
+separator counts (12 and 64 strips, `foo-bar` and `foo_bar`, `-12` and `+12` are different claims). Approximate word overlap (0.6 or more) is only a
 hint: the candidate is written, and `candidate.similar` names up to five near records for the person
 judging it. A turn or a dialog alone is never a match, because one turn can hold two independent decisions or questions: the second is written, and
 dropping the first has no effect on it. A match to a dropped candidate refuses the write (`skipped:
