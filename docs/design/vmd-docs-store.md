@@ -20,9 +20,11 @@ port of `rusty_vmd`. It is a library plus backup coverage. No MCP tool, HTTP rou
    absent, reads return an empty store without creating it (open read-only only when the file exists).
    `SqliteStore` refuses a foreign file by `application_id` and schema, so a stray file fails loudly, unchanged.
 3. **Same-hash skip (D1189).** `rusty_vmd_sqlite` appends a revision even for identical text (`Append::insert`
-   has no hash check). A thin `db::docs::DocLog` in remind-me core is the one write path: read the head; if its
-   hash equals the new body's hash, return the head revision and write nothing; else `write` with
-   `base = head` (compare-and-set, `Conflict` surfaces to the caller). No change to rusty_mill.
+   has no hash check). A thin `db::docs::DocLog` in remind-me core is the one write path. `save` takes the
+   revision the caller read (`base`). A base that is not the head is `Conflict` and nothing is written, even
+   when the text equals the head's (a stale editor must re-read). With `base = head` and equal text the head
+   is returned and nothing is written; otherwise `write` with that base (the adapter's compare-and-set covers
+   a race after the check). A stale editor never replaces a newer head. No change to rusty_mill.
 4. **Delete (D1189).** Allowed through the port with history kept (vmd semantics). D80's never-delete rule is
    for dialogs and does not extend. This card exposes no delete path.
 5. **Journal mode.** The adapter stays in rollback-journal mode (`DELETE`), not WAL, so the main file is the

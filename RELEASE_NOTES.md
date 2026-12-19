@@ -5,12 +5,12 @@ Dated entries, newest first. One entry per merged pull request.
 ## 2026-12-19 — documents store: `<db>.docs/docs.sqlite3` through the vmd `DocStore` port (#1884, ADR-0044)
 
 ### Added
-- `db::docs`: `DocLog` saves, reads, lists, deletes and gives the history of markdown documents with whole-document revisions, in `docs.sqlite3` inside `<db>.docs/`. Saving the same text as the head adds no revision. The file is made at the first write; `docs::state` only looks. The daemon logs a file it cannot use and carries on.
+- `db::docs`: `DocLog` saves, reads, lists, deletes and gives the history of markdown documents with whole-document revisions, in `docs.sqlite3` inside `<db>.docs/`. A save names the revision it read: a stale base is `Conflict` and the newer head stays, even for the head's own text. Saving the same text on the current head adds no revision. The file is made at the first write; `docs::state` only looks. The daemon logs a file it cannot use and carries on.
 - `rusty_vmd` and `rusty_vmd_sqlite` (rusty_mill `libs-2026.12.1`) are new dependencies of `remind_me_core`; D1195 is Nano's go.
 - No MCP tool, HTTP route or CLI command yet, and no backup package yet (the next PR), so nothing writes this file on a host.
 
 ### Tests
-- `tests/docs_store_test.rs`: absent at start and looking creates nothing; save, history and read at a time across a reopen; same text adds no revision; delete keeps history; a file-and-directory clash is refused; a foreign file is reported and left byte-identical.
+- `tests/docs_store_test.rs`: absent at start and looking creates nothing; save, history and read at a time across a reopen; same text adds no revision; a stale editor gets `Conflict` and the newer head stays; delete keeps history; a file-and-directory clash is refused; a foreign file is reported and left byte-identical.
 
 ## 2026-12-19 — engine retirement slice 5: docs describe SQLite as the store (D1193)
 
