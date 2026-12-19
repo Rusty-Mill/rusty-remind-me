@@ -346,22 +346,4 @@ mod tests {
             .collect();
         assert!(differ.is_empty(), "differ from FTS5: {differ:?}");
     }
-
-    /// Ported, not rewritten: until the engine crate is deleted, it agrees too.
-    /// Deleted with that dependency (card #1756 slice 4b).
-    #[test]
-    fn tokens_match_the_engine_crate_this_was_ported_from() {
-        for c in (0u32..0x30000).filter_map(char::from_u32) {
-            let text = format!("a{c}b {c}");
-            let old: Vec<_> = rusty_multimodal_db_engine::fulltext::tokenize(&text)
-                .into_iter()
-                .map(|t| (t.text, t.start, t.end))
-                .collect();
-            let new: Vec<_> = tokenize(&text)
-                .into_iter()
-                .map(|t| (t.text, t.start, t.end))
-                .collect();
-            assert_eq!(new, old, "{c:?}");
-        }
-    }
 }

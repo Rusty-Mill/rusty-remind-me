@@ -42,7 +42,7 @@ sha256 = "1.5"
 dirs = "5.0"
 parking_lot = "0.12"
 # The node's store (ADR-0023, ADR-0025).
-rusty_multimodal_db_engine = { workspace = true }
+rusty_multimodal_db_engine = { workspace = true, optional = true }
 pdf-extract = { version = "0.12", optional = true }
 # default-features off: the default `rustls` feature is the legacy hyper-0.14 /
 # rustls-0.21 client (RUSTSEC-2026-0098/-0099/-0104, -0258); keep the rest.
@@ -74,16 +74,15 @@ symphonia = { version = "0.6", optional = true, default-features = false, featur
 [dev-dependencies]
 # `json!` for the OAuth state store's `rusty_json` values in tests.
 rusty_json = { workspace = true }
-# The engine's one-shot journal faults, for the transaction fail-closed tests.
-rusty_multimodal_db_engine = { workspace = true, features = ["test-support"] }
 
 [features]
 default = []
 # The retiring engine store: `REMIND_ME_STORE=engine`, `store copy` and `store compare`
 # from an engine or an old SQLite file. Off by default; the engine code is deleted in
-# the next slice, leaving only an import build (card #1756 phase H, D1070, D1185). Its
-# tokenizer crate stays a plain dependency until Q1041 is answered (`fts::words`).
-engine = []
+# an import-only build for six months (card #1756 phase H, D1070, D1185). It is the only
+# user of the engine crate, so the default build does not compile it; `test-support` is
+# the engine's journal-fault hooks, for the tests that inject them.
+engine = ["dep:rusty_multimodal_db_engine", "rusty_multimodal_db_engine/test-support"]
 # PDF text extraction. Optional so a build that does not want a PDF parser
 # does not carry one (71 transitive crates), matching the reference's own
 # lazily-imported `pdf` extra. Feature-off, `.pdf` import reports the format
