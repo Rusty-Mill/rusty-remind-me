@@ -607,6 +607,27 @@ fn the_list_puts_stated_first() {
     assert_eq!(listed[0].basis.as_deref(), Some("stated"));
 }
 
+#[test]
+fn the_cutoff_comes_from_the_environment_and_a_typo_is_reported() {
+    use remind_me_core::candidates::{since_from_env, SINCE_ENV};
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    test_env::remove_var(SINCE_ENV);
+    assert_eq!(since_from_env().unwrap(), None);
+    test_env::set_var(SINCE_ENV, "  ");
+    assert_eq!(since_from_env().unwrap(), None);
+    test_env::set_var(SINCE_ENV, "2026-12-19T17:04:53Z");
+    assert_eq!(
+        since_from_env().unwrap().unwrap().to_rfc3339(),
+        "2026-12-19T17:04:53+00:00"
+    );
+    test_env::set_var(SINCE_ENV, "yesterday");
+    assert!(since_from_env()
+        .unwrap_err()
+        .to_string()
+        .contains(SINCE_ENV));
+    test_env::remove_var(SINCE_ENV);
+}
+
 const TWO_DECISIONS: &str = "**user:** We will keep SQLite as the store for remind-me, and \
     we will route every merge through the Dottius queue instead of merging by hand.";
 
