@@ -130,7 +130,7 @@ pick up a new stdio server until it restarts.
 | Group | Tools |
 | --- | --- |
 | `core` (always on) | search, brief, get, add, update, delete, auto_capture, resolve, entity, digest, server_status |
-| `pipeline` | queue and the refinement steps it feeds: decompose, annotate, normalize_apply, reclassify, promote, consolidate, feedback, entity_upsert, entity_traverse, persona, provenance, skeleton_read, skeleton_write, revert, project |
+| `pipeline` | queue and the refinement steps it feeds: candidates, decompose, annotate, normalize_apply, reclassify, promote, consolidate, feedback, entity_upsert, entity_traverse, persona, provenance, skeleton_read, skeleton_write, revert, project |
 | `wiki` | wiki_read, wiki_write, wiki_delete, wiki_compile |
 | `import` | import, undo_import, capture_transcript |
 | `admin` | backup, reindex, archive_prune, export_memories, revoke_clients, api_key (also `rusty-remind-me admin <verb>`; `self-update` is CLI-only) |

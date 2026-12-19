@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-19 — decision and question candidates from saved sessions (card #1878, D1192, D1196)
+
+### Added
+- Held-back candidates: a scheduled Claude run proposes decisions and questions found in settled sessions. Each is a quarantined `decision` or `question` with no D or Q number, a verbatim quote and a pointer to its dialog. The server decides `stated` or `inferred`: only a plain `user` turn of a trusted dialog, with no harness envelope and no assistant echo, is `stated`. Sensitive dialogs are never read, and a claim already live in the log or one you dropped is skipped. Design: `docs/design/decision-candidates.md`.
+- `rusty-remind-me candidates list|keep|drop`, human tier only. `keep` issues the next global number in one transaction, lifts the hold and tags the row `stated` or `agreed`; the project must be registered.
+- One new MCP tool, `remind_me_candidates` (group `pipeline`; actions `due`, `add`, `scanned`), approved as D1196. It cannot keep, drop or number a candidate. The scan is off until `REMIND_ME_CANDIDATES_SINCE` (RFC 3339) is set; nothing before that date is read (D1192: no backfill).
+- `docs/routines/decision-candidates.md`: the run's prompt, schedule and token budget.
+
 ## 2026-12-19 — engine retirement slice 4b: the default build no longer compiles the engine crate (D1193)
 
 ### Changed

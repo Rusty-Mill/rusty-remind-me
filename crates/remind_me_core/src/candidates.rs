@@ -34,6 +34,25 @@ pub const KEY: &str = "candidate";
 pub const SCAN_CATEGORY: &str = "candidate_scan";
 /// The `source` of every candidate the run writes.
 pub const SOURCE: &str = "candidate-scan";
+/// The approval cutoff (RFC 3339): only dialogs created at or after it are
+/// scanned (D1192). Unset, the scan is off.
+pub const SINCE_ENV: &str = "REMIND_ME_CANDIDATES_SINCE";
+
+/// The approval cutoff from [`SINCE_ENV`]; `None` when unset or blank.
+///
+/// # Errors
+/// [`StoreError::Invalid`] naming the variable when it is not RFC 3339, so a
+/// typo is reported and the scan does not run from the wrong date.
+pub fn since_from_env() -> Result<Option<DateTime<Utc>>> {
+    let raw = std::env::var(SINCE_ENV).unwrap_or_default();
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    DateTime::parse_from_rfc3339(raw)
+        .map(|t| Some(t.with_timezone(&Utc)))
+        .map_err(|e| invalid(format!("{SINCE_ENV}={raw:?} is not RFC 3339: {e}")))
+}
 
 /// Word overlap at which a claim repeats a held, kept or dropped candidate
 /// of the same dialog.
@@ -410,8 +429,10 @@ pub struct Due {
     pub id: String,
     /// Changes whenever the dialog does; hand it back to [`mark_scanned`].
     pub revision: String,
-    /// Characters of text; a rough size (about four to a token).
+    /// Characters of text.
     pub chars: usize,
+    /// A rough size for the run's token budget (four characters a token).
+    pub est_tokens: usize,
 }
 
 /// Dialogs the run should read, newest first, at most `limit`.
@@ -455,8 +476,10 @@ pub fn due(
                 && row.updated_at <= settled
                 && !scanned.contains(&(capture_id.clone(), row.updated_at.clone()));
             if fresh {
+                let chars = row.content.chars().count();
                 out.push(Due {
-                    chars: row.content.chars().count(),
+                    chars,
+                    est_tokens: chars / 4,
                     capture_id,
                     id: row.id,
                     revision: row.updated_at,
@@ -471,6 +494,19 @@ pub fn due(
         }
         offset += PAGE;
     }
+}
+
+/// [`due`] as of now.
+///
+/// # Errors
+/// Any store error.
+pub fn due_now(
+    store: &Store<'_>,
+    since: DateTime<Utc>,
+    idle_minutes: u32,
+    limit: usize,
+) -> Result<Vec<Due>> {
+    due(store, since, idle_minutes, limit, Utc::now())
 }
 
 fn scanned_revisions(store: &Store<'_>, since: &str) -> Result<HashSet<(String, String)>> {

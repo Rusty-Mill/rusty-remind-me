@@ -191,7 +191,13 @@ PR 2 (keep, drop, CLI): `candidates::keep` and `drop_candidate` (human tier only
 edit rules; keep resolves the project, issues the number from the global allocator in one transaction and
 schedules the review), `list_held`, three daemon ops and `rusty-remind-me candidates list|keep|drop`. The run's
 MCP surface is not here: release is CLI-only for the same reason (D203, a new tool is a D3/D17 ask), so the
-`remind_me_candidates` tool is raised with Nano before PR 3 builds it.
+`remind_me_candidates` tool was raised with Nano and approved (D1196).
+
+PR 3 (the run's surface): `remind_me_candidates` (`pipeline` group; `due`, `add`, `scanned`), the cutoff
+`REMIND_ME_CANDIDATES_SINCE` (scan off while unset), and `docs/routines/decision-candidates.md` with the enforced
+token budget. Not built: the read-only dashboard screen (the CLI list is enough to start; D1192 puts the dashboard
+buttons after its identity is settled), and `candidate.similar` hints on the list. Scheduling the run itself is
+the owner's step: set the cutoff on the server, then create the scheduled task from the routine file.
 
 ## Build plan (three PRs, each with tests)
 
