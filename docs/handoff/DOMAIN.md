@@ -31,8 +31,9 @@ from the same knowledge base [stated] (D1). One remote MCP server holds one stor
 
 ## Shape
 `remind_me_core` (domain and store, blocking) ← `remind_me_api` (hand-rolled HTTP) and `remind_me_mcp` (stdio);
-`remind_me_remote` (the only async crate) → mcp; `remind_me_cli` → all four. Store: `rusty_multimodal_db` engine
-in-process, one port trait per table group with an engine adapter and a conformance suite (ADR-0035).
+`remind_me_remote` (the only async crate) → mcp; `remind_me_cli` → all four. Store: SQLite in-process (default; the
+`rusty_multimodal_db` engine is import-only behind the `engine` feature until about 2027-06-12, D1070), one port trait per
+table group with an adapter per store and a conformance suite (ADR-0035).
 
 ## Traps and conventions
 - `Database::store()` holds the process lock until dropped: never keep a `Store` across a model or network call or a sleep; take a short handle per step. Background threads use `SecondarySource::store()`, which takes none (db/store.rs:9-14, 110; 9e51adb).
