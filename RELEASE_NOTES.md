@@ -2,6 +2,13 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-19 — engine retirement slice 4a: the unicode61 tokenizer moves into this repo (D1193)
+
+### Changed
+- `fts::words` (the SQLite-side phrase match on tags and category, D239) now uses `crate::unicode61`, a port of the engine crate's tokenizer, so search no longer needs that crate. Tokens are unchanged.
+- Tests: every code point from U+0000 to U+2FFFF (bar U+FFFE and U+FFFF) is tokenised the same as by SQLite FTS5 itself, and the whole range, offsets included, the same as by the engine crate. U+FFFE and U+FFFF stay token characters, as before: SQLite turns them into a separator. Slice 4b deletes the engine and that crate test (Mill Board #1756 phase H).
+- `scripts/gen_unicode61_tables.py` moves with the tables.
+
 ## 2026-12-18 — engine retirement slice 3: the engine is a cargo feature, off by default
 
 ### Changed
