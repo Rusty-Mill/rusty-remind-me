@@ -10,7 +10,7 @@
 //! the same rows. Nothing flows back from the files except through the
 //! import's dry run ([`parse`], [`dry_run`]).
 
-use crate::db::memories::Memories;
+use crate::db::memories::{Memories, NewMemory};
 use crate::db::{Store, StoreError};
 use crate::decisions_log::{select, DecisionsLog, DecisionsQuery};
 use crate::models::Memory;
@@ -286,4 +286,229 @@ fn line_diff(a: &str, b: &str) -> Vec<String> {
     }
     out.push(format!("lines: file {}, render {}", la.len(), lb.len()));
     out
+}
+
+/// What an import found, by ADR reference. `problems` refuse the whole
+/// import; `notes` do not (a file that renders back with a small difference
+/// is stored as parsed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub new: Vec<String>,
+    pub unchanged: Vec<String>,
+    pub problems: Vec<String>,
+    pub notes: Vec<String>,
+    /// Whether the new rows were written (never when `problems` is not empty).
+    pub applied: bool,
+}
+
+/// One parsed file with the name it came from.
+struct Parsed {
+    name: String,
+    adr: Adr,
+}
+
+/// The decision row an ADR becomes. `content` is the Decision section (the
+/// title when there is none); everything needed to render the file again is
+/// in the metadata, and the `context` and `consequences` copies are for search.
+fn new_row(parsed: &Parsed, project: &str, repo: &str, dir: &str, now: &str) -> NewMemory {
+    let adr = &parsed.adr;
+    let body = |h: &str| {
+        adr.sections
+            .iter()
+            .find(|s| s.heading == h)
+            .map(|s| s.body.clone())
+    };
+    let mut meta = serde_json::json!({
+        "adr": true,
+        "adr_ref": adr.reference(),
+        "title": adr.title,
+        "adr_header": adr.header,
+        "adr_sections": adr.sections,
+        "adr_path": format!("{dir}/{}", parsed.name),
+        "adr_repo": repo,
+        "rationale": format!("Imported from {repo} {dir}/{}; the file is the record, see adr_sections.", parsed.name),
+        "tag": "agreed",
+        "source": format!("{repo} {dir}/{}", parsed.name),
+    });
+    for (key, heading) in [("context", "Context"), ("consequences", "Consequences")] {
+        if let Some(text) = body(heading) {
+            meta[key] = text.into();
+        }
+    }
+    if let Some(day) = adr
+        .header
+        .lines()
+        .find_map(|l| l.strip_prefix("Date:"))
+        .map(str::trim)
+        .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
+    {
+        meta["occurred_at"] = format!("{day}T00:00:00Z").into();
+    }
+    let mut row = NewMemory::new(
+        format!("mem_{}", uuid::Uuid::new_v4().simple()),
+        body("Decision").unwrap_or_else(|| adr.title.clone()),
+        now,
+    );
+    row.memory_type = "decision".into();
+    row.category = "decision".into();
+    row.project = Some(project.to_string());
+    row.source = "adr-import".into();
+    row.client = "adr-import".into();
+    row.tags = vec!["adr".into(), adr.reference().to_lowercase()];
+    row.metadata = meta;
+    row
+}
+
+/// The ADR a stored decision holds, when it is one.
+fn stored_adr(memory: &Memory) -> Option<Adr> {
+    (memory.metadata.get("adr").and_then(|v| v.as_bool()) == Some(true))
+        .then(|| record(memory).ok().map(|(adr, _)| adr))
+        .flatten()
+}
+
+/// Plan an import of `files` (name, text) as `project`'s ADRs, and with
+/// `apply` write the new rows in one transaction. Never overwrites: a stored
+/// ADR that differs from its file is a problem. A file whose `Status:` starts
+/// "Superseded by ADR-NNNN" gets that successor when the successor is stored
+/// or new. Nothing is written when there is any problem.
+pub fn import(
+    store: &Store<'_>,
+    project: &str,
+    repo: &str,
+    dir: &str,
+    files: &[AdrFile],
+    apply: bool,
+) -> crate::db::Result<ImportReport> {
+    let mut report = ImportReport::default();
+    let mut parsed: Vec<Parsed> = Vec::new();
+    for file in files {
+        if !valid_name(&file.name) {
+            report
+                .problems
+                .push(format!("{}: not an NNNN-slug.md name", file.name));
+            continue;
+        }
+        match dry_run(&file.text) {
+            Err(why) => report.problems.push(format!("{}: {why}", file.name)),
+            Ok(run) if file.name[..4].parse::<u32>().ok() != Some(run.adr.number) => report
+                .problems
+                .push(format!("{}: heading is {}", file.name, run.adr.reference())),
+            Ok(run) if parsed.iter().any(|p| p.adr.number == run.adr.number) => {
+                report.problems.push(format!(
+                    "{}: {} appears twice",
+                    file.name,
+                    run.adr.reference()
+                ))
+            }
+            Ok(run) => {
+                if !run.diff.is_empty() {
+                    report.notes.push(format!(
+                        "{}: renders back differently ({})",
+                        file.name,
+                        run.diff.first().cloned().unwrap_or_default()
+                    ));
+                }
+                parsed.push(Parsed {
+                    name: file.name.clone(),
+                    adr: run.adr,
+                });
+            }
+        }
+    }
+    let stored: Vec<Memory> = Memories::new(store)
+        .live_of_type("decision")?
+        .into_iter()
+        .filter(|m| {
+            m.project
+                .as_deref()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case(project.trim()))
+        })
+        .filter(|m| stored_adr(m).is_some())
+        .collect();
+    let mut rows: Vec<(String, NewMemory)> = Vec::new();
+    let now = chrono::Utc::now().to_rfc3339();
+    for p in &parsed {
+        let reference = p.adr.reference();
+        match stored
+            .iter()
+            .find(|m| stored_adr(m).is_some_and(|a| a.number == p.adr.number))
+        {
+            Some(m) if stored_adr(m).as_ref() == Some(&p.adr) => report.unchanged.push(reference),
+            Some(_) => report.problems.push(format!(
+                "{reference}: the stored ADR differs from {}; never overwritten",
+                p.name
+            )),
+            None => {
+                report.new.push(reference.clone());
+                rows.push((reference, new_row(p, project, repo, dir, &now)));
+            }
+        }
+    }
+    for (reference, row) in &rows {
+        let successor = superseded_by_ref(&row.metadata);
+        let known = |s: &str| {
+            rows.iter().any(|(r, _)| r == s)
+                || stored
+                    .iter()
+                    .any(|m| stored_adr(m).is_some_and(|a| a.reference() == s))
+        };
+        if successor.as_deref().is_some_and(|s| !known(s)) {
+            report.problems.push(format!(
+                "{reference}: successor {} is neither stored nor in these files",
+                successor.unwrap_or_default()
+            ));
+        }
+    }
+    if !apply || !report.problems.is_empty() || rows.is_empty() {
+        return Ok(report);
+    }
+    store.transaction(|tx| -> crate::db::Result<()> {
+        let memories = Memories::new(tx);
+        for (_, row) in &rows {
+            memories.insert(row)?;
+        }
+        for (reference, row) in &rows {
+            let Some(successor) = superseded_by_ref(&row.metadata) else {
+                continue;
+            };
+            let id = rows
+                .iter()
+                .find(|(r, _)| *r == successor)
+                .map(|(_, r)| r.id.clone())
+                .or_else(|| {
+                    stored
+                        .iter()
+                        .find(|m| stored_adr(m).is_some_and(|a| a.reference() == successor))
+                        .map(|m| m.id.clone())
+                });
+            match id {
+                Some(id) => memories.set_superseded_by(&row.id, &id, None)?,
+                None => {
+                    return Err(invalid(format!(
+                        "{reference}: successor {successor} is not stored"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    })?;
+    report.applied = true;
+    Ok(report)
+}
+
+/// `ADR-0021` when the row's `Status:` starts "Superseded by ADR-0021".
+fn superseded_by_ref(metadata: &serde_json::Value) -> Option<String> {
+    let header = metadata.get("adr_header")?.as_str()?;
+    let status = header
+        .lines()
+        .find_map(|l| l.strip_prefix("Status:"))?
+        .trim();
+    let rest = status.strip_prefix("Superseded by ")?;
+    let rest = rest.strip_prefix('[').unwrap_or(rest);
+    let digits: String = rest
+        .strip_prefix("ADR-")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    (digits.len() == 4).then(|| format!("ADR-{digits}"))
 }
