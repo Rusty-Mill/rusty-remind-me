@@ -2695,3 +2695,42 @@ fn normalize_never_retypes_a_numbered_question() {
         .collect();
     assert_eq!(notes, [("q-a", "holds a global number: its type stays")]);
 }
+
+// -- masked pointers round trip (D1203) ---------------------------------------
+
+#[test]
+fn a_log_with_masked_ids_plans_back_as_unchanged_and_still_sees_edits() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    memories
+        .insert(&decision(
+            "m-1",
+            "rusty-remind-me",
+            "Nano said yes (message cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24).",
+            json!({"decision_ref": "D1",
+                   "rationale": "see `mem_6af73a8e794c43edb2f893d46ae09166`"}),
+        ))
+        .unwrap();
+    let query = DecisionsQuery {
+        project: "rusty-remind-me".into(),
+        include_superseded: false,
+        filter: None,
+    };
+    let markdown = export(&store, &query).unwrap().markdown;
+    assert!(
+        markdown.contains(
+            "| D1 | 2026-11-01 | Nano said yes (message [message id]). | see [memory id] |"
+        ),
+        "{markdown}"
+    );
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parse_log(&markdown), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.unchanged.len(), 1, "{}", render_import(&plan));
+
+    let edited = markdown.replace("Nano said yes", "Nano said no");
+    let plan = plan_import(&parse_log(&edited), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.changed.len(), 1, "{}", render_import(&plan));
+    assert_eq!(plan.changed[0].note, "decision text differs");
+}

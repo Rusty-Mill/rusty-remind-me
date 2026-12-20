@@ -532,3 +532,45 @@ fn an_unnumbered_question_or_answer_shows_a_dash_not_its_id() {
         assert!(!list.contains(id), "{id} leaked: {list}");
     }
 }
+
+#[test]
+fn ids_inside_decision_why_and_question_text_are_masked_and_the_seal_holds() {
+    let db = Database::open_in_memory().expect("database");
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let mut d = decision(
+        "m-d",
+        "Nano: \"yes\" (thread message cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24)",
+        "2026-11-16T10:00:00Z",
+    );
+    d.metadata = json!({"decision_ref": "D11",
+        "rationale": "`mem_6af73a8e794c43edb2f893d46ae09166` says why; `capture_id` is a field"});
+    let mut q = question("q-1", "mill", "Q1027", "2026-12-16T10:00:00Z");
+    q.content = "Tags differ (mem_da69ee728b3b40daa248939cfcbf558e vs mem_lone)".into();
+    q.metadata = json!({"question_ref": "Q1027", "blocking": "n",
+        "recommend": "ask user_017VLiNhKozoDrKfnzzxWqhg"});
+    for row in [d, q] {
+        memories.insert(&row).expect("insert");
+    }
+    drop(store);
+    let log = export(&db, false);
+    assert!(
+        log.contains(
+            "| D11 | 2026-11-16 | Nano: \"yes\" (thread message [message id]) | \
+             [memory id] says why; `capture_id` is a field |"
+        ),
+        "{log}"
+    );
+    verify(&log).expect("sealed");
+    let list = render(&db, "questions", "mill");
+    assert!(
+        list.contains(
+            "- [ ] Q1027 (2026-12-16, n): Tags differ ([memory id] vs mem_lone) — recommend: ask [user id]\n"
+        ),
+        "{list}"
+    );
+    verify(&list).expect("sealed");
+    for id in ["cmsg_012", "mem_6af", "mem_da6", "user_017"] {
+        assert!(!log.contains(id) && !list.contains(id), "{id} leaked");
+    }
+}

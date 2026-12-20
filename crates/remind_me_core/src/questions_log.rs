@@ -22,7 +22,8 @@ use crate::db::memories::Memories;
 use crate::db::Store;
 use crate::decision_ref::Log;
 use crate::decisions_log::{
-    cell, code_span, day, event_day, is_live, metadata_str, shell_quote, DecisionsLog,
+    cell, code_span, day, event_day, is_live, mask_pointers, metadata_str, shell_quote,
+    DecisionsLog,
 };
 use crate::export_filter::ExportFilter;
 use crate::models::Memory;
@@ -284,7 +285,8 @@ fn line(question: &Memory, state: &State) -> String {
             let extras: Vec<String> = ["options", "interim", "recommend"]
                 .into_iter()
                 .filter_map(|key| {
-                    metadata_str(question, key).map(|v| format!("{key}: {}", cell(v)))
+                    metadata_str(question, key)
+                        .map(|v| format!("{key}: {}", cell(&mask_pointers(v))))
                 })
                 .collect();
             let extras = match extras.is_empty() {
@@ -293,7 +295,7 @@ fn line(question: &Memory, state: &State) -> String {
             };
             format!(
                 "- [ ] {reference}{when}: {}{extras}\n",
-                cell(&question.content)
+                cell(&mask_pointers(&question.content))
             )
         }
     }

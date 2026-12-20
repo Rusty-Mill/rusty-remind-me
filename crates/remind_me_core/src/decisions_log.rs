@@ -20,7 +20,9 @@
 //! The files are committed to public repos, so a row shows only its
 //! number, date, decision and why (D1201): rejected options, tag, the
 //! source pointer (`metadata.source`, memory and capture ids) and the
-//! replacing memory's id stay in remind-me. With `include_superseded` a
+//! replacing memory's id stay in remind-me. Pointer ids quoted inside the
+//! decision and why text are masked as they render ([`mask_pointers`],
+//! D1203); the stored text keeps them. With `include_superseded` a
 //! Status column is added, so a replaced row is not read as live; it names
 //! the replacement by number only.
 
@@ -396,8 +398,10 @@ fn row(memory: &Memory, all: &[&Memory], with_status: bool) -> String {
         "| {} | {} | {} | {} |",
         cell(metadata_str(memory, "decision_ref").unwrap_or(NONE)),
         cell(event_day(memory).as_deref().unwrap_or(NONE)),
-        cell(title(memory)),
-        cell(metadata_str(memory, "rationale").unwrap_or(NONE)),
+        cell(&mask_pointers(title(memory))),
+        cell(&mask_pointers(
+            metadata_str(memory, "rationale").unwrap_or(NONE)
+        )),
     );
     if with_status {
         out.push_str(&format!(" {} |", status_cell(memory, all)));
@@ -480,6 +484,76 @@ pub(crate) fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str>
         .filter(|s| !s.is_empty())
 }
 
+/// Pointer kinds a public file never shows (D1201, Q1043's default): the
+/// id prefix and the readable placeholder that replaces the id.
+const POINTERS: [(&str, &str); 7] = [
+    ("cmsg_", "[message id]"),
+    ("mem_", "[memory id]"),
+    ("cap_", "[capture id]"),
+    ("user_", "[user id]"),
+    ("session_", "[session id]"),
+    ("chan_", "[channel id]"),
+    ("file_", "[file id]"),
+];
+
+/// Shortest id body masked: real ids are 26 to 46 characters, while field
+/// names (`capture_id`, `session_id`) and test ids (`mem_lone`) are short.
+const MIN_ID_BODY: usize = 16;
+
+/// `text` with every pointer id (a [`POINTERS`] prefix, then at least
+/// [`MIN_ID_BODY`] letters and digits, standing as its own word) replaced by
+/// its placeholder; an id that fills a code span loses the backticks too.
+/// The stored text is untouched: this only shapes what a public file shows.
+pub fn mask_pointers(text: &str) -> String {
+    let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, label, len)) = next_pointer(rest, id_char) {
+        let (mut start, mut end) = (at, at + len);
+        if rest[..start].ends_with('`') && rest[end..].starts_with('`') {
+            start -= 1;
+            end += 1;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(label);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The first pointer id in `text`: its byte offset, placeholder and length.
+fn next_pointer(
+    text: &str,
+    id_char: impl Fn(char) -> bool,
+) -> Option<(usize, &'static str, usize)> {
+    let mut from = 0;
+    while from < text.len() {
+        let found = POINTERS
+            .iter()
+            .filter_map(|(prefix, label)| {
+                text[from..]
+                    .find(prefix)
+                    .map(|i| (from + i, *prefix, *label))
+            })
+            .min_by_key(|(i, _, _)| *i)?;
+        let (at, prefix, label) = found;
+        let starts_word = !text[..at].chars().next_back().is_some_and(&id_char);
+        let body = text[at + prefix.len()..]
+            .find(|c: char| !id_char(c))
+            .unwrap_or(text.len() - at - prefix.len());
+        let id_body = &text[at + prefix.len()..at + prefix.len() + body];
+        if starts_word
+            && id_body.len() >= MIN_ID_BODY
+            && id_body.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Some((at, label, prefix.len() + body));
+        }
+        from = at + prefix.len();
+    }
+    None
+}
+
 /// Text safe inside a table cell: newlines folded to spaces, `|` escaped.
 pub(crate) fn cell(text: &str) -> String {
     text.split_whitespace()
@@ -554,6 +628,53 @@ mod tests {
     #[test]
     fn cell_folds_newlines_and_escapes_pipes() {
         assert_eq!(cell("a |\n b\r\nc"), "a \\| b c");
+    }
+
+    const MSG: &str = "cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24";
+    const MEM: &str = "mem_6af73a8e794c43edb2f893d46ae09166";
+
+    #[test]
+    fn mask_pointers_replaces_ids_with_readable_placeholders() {
+        assert_eq!(
+            mask_pointers(&format!(
+                "Nano said yes (thread message {MSG}, 2026-11-16)."
+            )),
+            "Nano said yes (thread message [message id], 2026-11-16)."
+        );
+        assert_eq!(
+            mask_pointers(
+                "by user_017VLiNhKozoDrKfnzzxWqhg and cap_25efcb67097d4a16befb08c9990935e6"
+            ),
+            "by [user id] and [capture id]"
+        );
+    }
+
+    #[test]
+    fn mask_pointers_takes_ids_at_either_end_and_in_code_spans() {
+        assert_eq!(mask_pointers(MEM), "[memory id]");
+        assert_eq!(mask_pointers(&format!("{MEM} first")), "[memory id] first");
+        assert_eq!(mask_pointers(&format!("last {MSG}")), "last [message id]");
+        assert_eq!(
+            mask_pointers(&format!("see `{MEM}`, `{MSG}`.")),
+            "see [memory id], [message id]."
+        );
+        // A code span holding more than the id keeps its backticks.
+        assert_eq!(mask_pointers(&format!("`get {MEM}`")), "`get [memory id]`");
+    }
+
+    #[test]
+    fn mask_pointers_leaves_text_without_ids_unchanged() {
+        for text in [
+            "",
+            "Keep one log; no ids here.",
+            "Every row carries its `capture_id` and `session_id`.",
+            "mem_lone, cap_gen_7 and mem_hidden_3 are test names",
+            "xmem_6af73a8e794c43edb2f893d46ae09166 is not a word start",
+            "dialogs.sqlite3 and docs.sqlite3 are design names",
+            "naïve — unicode stays — mem_",
+        ] {
+            assert_eq!(mask_pointers(text), text);
+        }
     }
 
     #[test]
