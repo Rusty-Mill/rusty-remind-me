@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-20 — dashboard Candidates screen (card #1878, D1192)
+
+### Added
+- `#candidates` on the dashboard and `GET /api/candidates`: the held-back decisions and questions the daily run found, stated before inferred, with the quote, a link to the session, similar records and the `candidates keep|drop` commands. Read-only: keeping and dropping stay human-tier CLI until dashboard identity is settled.
+
+### Tests
+- `tests/candidates_test.rs` (API: order, counts, kept and dropped not listed, project filter, key required) and `dashboard_js/candidates.test.js` (grouping, commands, age); the nav, source-order and smoke lists include the screen.
+
 ## 2026-12-19 — decision and question candidates from saved sessions (card #1878, D1192, D1196)
 
 ### Added
