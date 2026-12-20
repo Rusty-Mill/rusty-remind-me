@@ -2112,6 +2112,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            "candidates" => {
+                let rest: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+                let op = match rest.as_slice() {
+                    ["list"] => Op::CandidatesList,
+                    ["keep", id, source @ ..] if !source.is_empty() => Op::CandidateKeep {
+                        id: (*id).to_string(),
+                        source: source.join(" "),
+                    },
+                    ["drop", id, reason @ ..] => Op::CandidateDrop {
+                        id: (*id).to_string(),
+                        reason: (!reason.is_empty()).then(|| reason.join(" ")),
+                    },
+                    _ => {
+                        eprintln!(
+                            "Usage: rusty-remind-me candidates list\n       rusty-remind-me candidates keep <id> <where you decided it>\n       rusty-remind-me candidates drop <id> [reason]"
+                        );
+                        std::process::exit(1);
+                    }
+                };
+                let out: serde_json::Value = Store::open(&db_path)?.call(op)?;
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
             "mutes" => {
                 let mutes: serde_json::Value = Store::open(&db_path)?.call(Op::Mutes)?;
                 println!("{}", serde_json::to_string_pretty(&mutes)?);
