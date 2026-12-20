@@ -45,7 +45,9 @@ FUSE mount is #1590.
 `admin backup` writes `backups/<stem>.docs` beside the other packages (ADR-0037's
 shape): `docs.sqlite3` copied with `VACUUM INTO` (read-only on the source, so the
 daemon's writer is never blocked past a five-second wait) and `manifest.jsonl`, one
-line per revision of every path, deleted and moved-away ones included. There are
+line per revision of every path, deleted and moved-away ones included, with its
+change (saved, deleted, moved to, moved from) and the move's other path, so move
+lineage is verified too. There are
 no blobs. Verify opens the copy read-only, runs SQLite's checks, lists every
 revision against the manifest and re-hashes every body. Restore puts a verified
 package back as `memory.db.docs/`, never over an existing directory, and

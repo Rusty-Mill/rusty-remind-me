@@ -27,13 +27,26 @@ use std::path::Path;
 pub const EXTENSION: &str = "docs";
 const MANIFEST: &str = "manifest.jsonl";
 
-/// One revision of one path.
+/// One revision of one path: what it holds, and what it did (`change`, and for
+/// a move the path at the other end), so a package keeps move lineage too.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct ManifestRow {
     path: String,
     rev: u64,
     hash: String,
     at: u64,
+    change: String,
+    other: Option<String>,
+}
+
+/// A revision's change as stable text, and the move's other end.
+fn change_of(change: &Change) -> (&'static str, Option<String>) {
+    match change {
+        Change::Saved => ("saved", None),
+        Change::Deleted => ("deleted", None),
+        Change::MovedTo(to) => ("moved_to", Some(to.to_string())),
+        Change::MovedFrom(from) => ("moved_from", Some(from.to_string())),
+    }
 }
 
 fn engine(e: &DocError) -> StoreError {
@@ -73,11 +86,14 @@ fn revisions(file: &Path) -> Result<Vec<ManifestRow>> {
                     )));
                 }
             }
+            let (change, other) = change_of(&record.change);
             rows.push(ManifestRow {
                 path: path.to_string(),
                 rev: id.0,
                 hash,
                 at,
+                change: change.to_owned(),
+                other,
             });
         }
     }
@@ -297,6 +313,55 @@ mod tests {
         assert!(log.read(&b, None).is_err(), "still deleted");
         assert_eq!(log.history(&b).unwrap().len(), 2, "its history came back");
         assert!(restore(&package, &restored).is_err(), "never over a store");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A move is a deletion at one path and a write at another in one step; the
+    /// package must keep which is which, not only the revisions and hashes.
+    #[test]
+    fn move_lineage_is_kept_and_a_changed_lineage_fails_verify() {
+        use rusty_vmd::{DocStore, Move};
+        let root = scratch("moves");
+        let store = root.join("store");
+        drop(DocLog::open(&store).unwrap());
+        let mut raw = rusty_vmd_sqlite::SqliteStore::open(store.join(FILE)).unwrap();
+        let from = DocPath::parse("old.md").unwrap();
+        let to = DocPath::parse("new.md").unwrap();
+        let head = raw.write(&from, "text", None, 1).unwrap().id;
+        raw.move_all(
+            &[Move {
+                from: from.clone(),
+                from_base: head,
+                to: to.clone(),
+                to_base: None,
+            }],
+            2,
+        )
+        .unwrap();
+        drop(raw);
+
+        let package = root.join("b.docs");
+        assert_eq!(create(&store, &package).unwrap(), 3);
+        let manifest = std::fs::read_to_string(package.join(MANIFEST)).unwrap();
+        assert!(
+            manifest.contains(r#""change":"moved_to","other":"new.md""#),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(r#""change":"moved_from","other":"old.md""#),
+            "{manifest}"
+        );
+        assert_eq!(verify(&package).unwrap(), 3);
+
+        // Same paths, revisions, hashes and times; only the lineage differs.
+        let conn = rusqlite::Connection::open(package.join(FILE)).unwrap();
+        conn.execute(
+            "UPDATE doc_rev SET moved = 'elsewhere.md' WHERE path = 'new.md'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(verify(&package).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
