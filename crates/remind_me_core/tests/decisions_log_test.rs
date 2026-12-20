@@ -66,14 +66,16 @@ fn live_log_lists_numbered_decisions_first_then_the_rest_by_event_date() {
     seed(&db);
     assert_eq!(
         export(&db, false),
-        seal("# Decisions: Mill\n\n\
+        seal(
+            "# Decisions: Mill\n\n\
          Generated from remind-me on 2026-11-05 by \
          `rusty-remind-me export --template decisions --project Mill`; do not hand-edit.\n\
          D1001 and up are global; lower numbers are this project's legacy numbers.\n\n\
-         | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n\
-         |---|---|---|---|---|---|---|---|---|\n\
-         | D2 | 2026-11-03 | Use the engine store and keep every line | one writer | — | — | open | — | `m-new` · capture `cap-1` |\n\
-         | — | 2026-10-30 | Keep one binary | — | — | — | done | — | `m-early` |\n")
+         | D | Date | Decision | Why |\n\
+         |---|---|---|---|\n\
+         | D2 | 2026-11-03 | Use the engine store and keep every line | one writer |\n\
+         | — | 2026-10-30 | Keep one binary | — |\n"
+        )
     );
 }
 
@@ -82,15 +84,22 @@ fn superseded_decisions_are_kept_on_request_and_point_at_their_successor() {
     let db = Database::open_in_memory().expect("database");
     seed(&db);
     let log = export(&db, true);
+    assert!(log.contains("| D | Date | Decision | Why | Status |\n|---|---|---|---|---|\n"));
+    assert!(log.contains("| D1 | 2026-11-01 | Use SQLite | small \\| local | superseded by D2 |\n"));
     assert!(log.contains(
-        "| D1 | 2026-11-01 | Use SQLite | small \\| local | — | — | superseded | D2 (`m-new`) | `m-old` |\n"
+        "| D2 | 2026-11-03 | Use the engine store and keep every line | one writer | open |\n"
     ));
+    assert!(log.contains("| — | 2026-10-30 | Keep one binary | — | done |\n"));
+    assert!(
+        !log.contains("m-new") && !log.contains("m-old"),
+        "no memory ids: {log}"
+    );
     assert!(log.contains("--project Mill --include-superseded`; do not hand-edit."));
     assert_eq!(log, export(&db, true), "re-runs are byte-identical");
 }
 
 #[test]
-fn pack_columns_render_and_an_undated_import_has_no_day() {
+fn rows_sort_by_number_and_an_undated_import_has_no_day() {
     let db = Database::open_in_memory().expect("database");
     {
         let store = db.store();
@@ -118,9 +127,8 @@ fn pack_columns_render_and_an_undated_import_has_no_day() {
     assert_eq!(
         rows,
         [
-            "| D9 | — | Ninth | why | — | [default] | open | — | `m-9` |",
-            "| D10 | 2026-11-01 | Tenth | why | Other \\| way | [stated] | open | — | \
-             Nano, thread: \"yes\" · `m-10` |",
+            "| D9 | — | Ninth | why |",
+            "| D10 | 2026-11-01 | Tenth | why |",
         ],
         "by number, not text: D9 before D10"
     );
@@ -404,17 +412,123 @@ fn only_and_except_split_one_project_into_two_logs() {
     assert!(only.contains(
         "`rusty-remind-me export --template decisions --project mill --only tag:default`"
     ));
-    assert!(only.contains("m-default") && !only.contains("m-stated") && !only.contains("m-gui"));
+    let (stated, default, gui) = (
+        "Nano picked SQLite",
+        "Defaults live in handoff",
+        "Dark theme",
+    );
+    assert!(only.contains(default) && !only.contains(stated) && !only.contains(gui));
     verify(&only).expect("sealed");
 
     let except = export_filtered(&db, "--except tag:default");
     assert!(except.contains("--project mill --except tag:default`"));
-    assert!(
-        !except.contains("m-default") && except.contains("m-stated") && except.contains("m-gui")
-    );
+    assert!(!except.contains(default) && except.contains(stated) && except.contains(gui));
 
     let gui_only = export_filtered(&db, "--only ref:gui-design");
-    assert!(gui_only.contains("m-gui") && !gui_only.contains("m-stated"));
+    assert!(gui_only.contains(gui) && !gui_only.contains(stated));
     let rest = export_filtered(&db, "--except ref:gui-design");
-    assert!(!rest.contains("m-gui") && rest.contains("m-stated") && rest.contains("m-default"));
+    assert!(!rest.contains(gui) && rest.contains(stated) && rest.contains(default));
+}
+
+// -- public rows (D1201) -----------------------------------------------------
+
+#[test]
+fn public_rows_carry_no_source_pointer_tag_or_rejected_cell() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut d1 = decision("mem_aaa111", "Keep one log", "2026-11-01T10:00:00Z");
+        d1.metadata = json!({
+            "decision_ref": "D1", "rationale": "one home", "rejected": "two logs",
+            "tag": "stated",
+            "source": "card cmsg_0123 tapped by user_0456; backup remind-me-2026-11-01.tar",
+        });
+        d1.capture_id = Some("cap_789".into());
+        d1.source_capture_id = Some("cap_790".into());
+        memories.insert(&d1).expect("insert");
+    }
+    let log = export(&db, false);
+    let rows: Vec<&str> = log.lines().filter(|l| l.starts_with("| D1 ")).collect();
+    assert_eq!(rows, ["| D1 | 2026-11-01 | Keep one log | one home |"]);
+    for pointer in [
+        "mem_aaa111",
+        "cap_789",
+        "cap_790",
+        "cmsg_0123",
+        "user_0456",
+        ".tar",
+        "two logs",
+        "[stated]",
+    ] {
+        assert!(!log.contains(pointer), "{pointer} leaked: {log}");
+    }
+    verify(&log).expect("still sealed");
+}
+
+#[test]
+fn a_superseded_row_names_its_replacement_by_number_only() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        // Replaced by an unnumbered memory: the status alone, no id.
+        let mut a = decision("m-a", "Alpha", "2026-11-01T10:00:00Z");
+        a.metadata = json!({"decision_ref": "D1", "rationale": "r"});
+        a.superseded_by = Some("m-b".into());
+        let mut b = decision("m-b", "Beta", "2026-11-02T10:00:00Z");
+        b.metadata = json!({"rationale": "r"});
+        // Reverted, and also pointing at a numbered replacement.
+        let mut c = decision("m-c", "Gamma", "2026-11-03T10:00:00Z");
+        c.metadata = json!({"decision_ref": "D3", "rationale": "r"});
+        c.outcome = Some("reverted".into());
+        c.superseded_by = Some("m-d".into());
+        let mut d = decision("m-d", "Delta", "2026-11-04T10:00:00Z");
+        d.metadata = json!({"decision_ref": "D4", "rationale": "r"});
+        for row in [a, b, c, d] {
+            memories.insert(&row).expect("insert");
+        }
+    }
+    let log = export(&db, true);
+    let rows: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("| D") || l.starts_with("| —"))
+        .skip(1)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "| D1 | 2026-11-01 | Alpha | r | superseded |",
+            "| D3 | 2026-11-03 | Gamma | r | reverted, replaced by D4 |",
+            "| D4 | 2026-11-04 | Delta | r | open |",
+            "| — | 2026-11-02 | Beta | r | open |",
+        ]
+    );
+    assert!(!log.contains("m-b") && !log.contains("m-d"), "{log}");
+}
+
+#[test]
+fn an_unnumbered_question_or_answer_shows_a_dash_not_its_id() {
+    let db = Database::open_in_memory().expect("database");
+    let store = db.store();
+    let memories = Memories::new(&store);
+    let mut bare = question("mem_q_bare", "mill", "Q-none", "2026-12-01T10:00:00Z");
+    bare.content = "Who owns the bare one?".into();
+    bare.metadata = json!({"blocking": "n", "source": "cmsg_0999"});
+    let numbered = question("mem_q_num", "mill", "Q1001", "2026-12-02T10:00:00Z");
+    let mut answer = decision("mem_d_bare", "Answer", "2026-12-03T10:00:00Z");
+    answer.metadata = json!({"rationale": "r", "answers": ["Q1001"]});
+    for row in [bare, numbered, answer] {
+        memories.insert(&row).expect("insert");
+    }
+    drop(store);
+    let list = render(&db, "questions", "mill");
+    assert!(
+        list.contains("- [ ] — (2026-12-01, n): Who owns the bare one?\n"),
+        "{list}"
+    );
+    assert!(list.contains("- [x] Q1001 → —\n"), "{list}");
+    for id in ["mem_q_bare", "mem_q_num", "mem_d_bare", "cmsg_0999"] {
+        assert!(!list.contains(id), "{id} leaked: {list}");
+    }
 }

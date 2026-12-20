@@ -2390,11 +2390,11 @@ fn an_exported_log_plans_back_as_unchanged() {
     .unwrap();
     let parsed = parse_log(&log.markdown);
     let by_ref = |r: &str| parsed.entries.iter().find(|e| e.decision_ref == r).unwrap();
-    assert_eq!(
-        by_ref("D1").source.as_deref(),
-        Some("Nano, thread: \"yes\" · `src`")
-    );
-    assert_eq!(by_ref("D2").source, None, "the ids alone are not a source");
+    // The public log carries no source, tag or rejected cell (D1201), so the
+    // plan has nothing to compare them with and leaves the stored ones be.
+    assert_eq!(by_ref("D1").source, None, "the source stays in remind-me");
+    assert_eq!(by_ref("D1").tag, None);
+    assert_eq!(by_ref("D1").rejected, None);
     assert_eq!(by_ref("D2").date, None, "a dash is no day");
     assert_eq!(by_ref("D10").tag, None);
     assert_eq!(

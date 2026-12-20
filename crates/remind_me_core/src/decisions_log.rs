@@ -15,8 +15,14 @@
 //! `content` on one line, never cut and never replaced by `metadata.title` (D185),
 //! so the file reads back as it was stored (D184); rejected
 //! `metadata.rejected`; tag `metadata.tag` as `[stated]`/`[default]`;
-//! status `outcome`, else `superseded` when superseded, else `open`; source
-//! `metadata.source`, then the memory id and capture.
+//! status `outcome`, else `superseded` when superseded, else `open`.
+//!
+//! The files are committed to public repos, so a row shows only its
+//! number, date, decision and why (D1201): rejected options, tag, the
+//! source pointer (`metadata.source`, memory and capture ids) and the
+//! replacing memory's id stay in remind-me. With `include_superseded` a
+//! Status column is added, so a replaced row is not read as live; it names
+//! the replacement by number only.
 
 use crate::db::memories::Memories;
 use crate::db::Store;
@@ -292,12 +298,12 @@ pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
         out.push_str("_No decisions recorded._\n");
         return out;
     }
-    out.push_str(
-        "| D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n",
-    );
-    out.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    match query.include_superseded {
+        true => out.push_str("| D | Date | Decision | Why | Status |\n|---|---|---|---|---|\n"),
+        false => out.push_str("| D | Date | Decision | Why |\n|---|---|---|---|\n"),
+    }
     for memory in decisions {
-        out.push_str(&row(memory, decisions));
+        out.push_str(&row(memory, decisions, query.include_superseded));
     }
     out
 }
@@ -383,20 +389,21 @@ pub(crate) fn code_span(text: &str) -> String {
     format!("{fence}{pad}{text}{pad}{fence}")
 }
 
-fn row(memory: &Memory, all: &[&Memory]) -> String {
-    let text = |key: &str| cell(metadata_str(memory, key).unwrap_or(NONE));
-    format!(
-        "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-        text("decision_ref"),
+/// One public row (D1201): number, date, decision and why, plus the
+/// status when the log keeps superseded rows.
+fn row(memory: &Memory, all: &[&Memory], with_status: bool) -> String {
+    let mut out = format!(
+        "| {} | {} | {} | {} |",
+        cell(metadata_str(memory, "decision_ref").unwrap_or(NONE)),
         cell(event_day(memory).as_deref().unwrap_or(NONE)),
         cell(title(memory)),
-        text("rationale"),
-        text("rejected"),
-        tag(memory),
-        cell(status(memory)),
-        superseded_by(memory, all),
-        source(memory),
-    )
+        cell(metadata_str(memory, "rationale").unwrap_or(NONE)),
+    );
+    if with_status {
+        out.push_str(&format!(" {} |", status_cell(memory, all)));
+    }
+    out.push('\n');
+    out
 }
 
 /// The decision's event time (D177) as a UTC `YYYY-MM-DD`:
@@ -417,19 +424,6 @@ pub(crate) fn event_day(memory: &Memory) -> Option<String> {
     match memory.metadata.get("imported") {
         Some(serde_json::Value::Null) | None => Some(day(&memory.created_at)),
         Some(_) => None,
-    }
-}
-
-/// `metadata.tag` as `[stated]` or `[default]`, brackets added when the
-/// stored tag has none.
-fn tag(memory: &Memory) -> String {
-    let Some(tag) = metadata_str(memory, "tag") else {
-        return NONE.to_string();
-    };
-    let bare = tag.trim_start_matches('[').trim_end_matches(']').trim();
-    match bare.is_empty() {
-        true => NONE.to_string(),
-        false => cell(&format!("[{bare}]")),
     }
 }
 
@@ -461,34 +455,19 @@ fn status(memory: &Memory) -> &str {
     }
 }
 
-/// The replacing memory's id, led by its number when the log holds it.
-fn superseded_by(memory: &Memory, all: &[&Memory]) -> String {
-    let Some(id) = memory.superseded_by.as_deref() else {
-        return NONE.to_string();
-    };
-    let number = all
-        .iter()
-        .find(|m| m.id == id)
+/// The status, and for a replaced row the replacement's number when the
+/// log holds one: `superseded by D2`. Never a memory id (D1201).
+fn status_cell(memory: &Memory, all: &[&Memory]) -> String {
+    let status = cell(status(memory));
+    let number = memory
+        .superseded_by
+        .as_deref()
+        .and_then(|id| all.iter().find(|m| m.id == id))
         .and_then(|m| metadata_str(m, "decision_ref"));
     match number {
-        Some(n) => format!("{} ({})", cell(n), code(id)),
-        None => code(id),
-    }
-}
-
-/// `metadata.source` as written, then the memory id and its capture.
-fn source(memory: &Memory) -> String {
-    let capture = memory
-        .source_capture_id
-        .as_deref()
-        .or(memory.capture_id.as_deref());
-    let ids = match capture {
-        Some(c) => format!("{} · capture {}", code(&memory.id), code(c)),
-        None => code(&memory.id),
-    };
-    match metadata_str(memory, "source") {
-        Some(written) => format!("{} · {ids}", cell(written)),
-        None => ids,
+        Some(n) if status == "superseded" => format!("superseded by {}", cell(n)),
+        Some(n) => format!("{status}, replaced by {}", cell(n)),
+        None => status,
     }
 }
 
@@ -499,12 +478,6 @@ pub(crate) fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str>
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-/// An id as an inline code span, safe inside a table cell. Backticks are
-/// dropped: they would end the span, and no id format uses them.
-pub(crate) fn code(id: &str) -> String {
-    format!("`{}`", cell(&id.replace('`', "")))
 }
 
 /// Text safe inside a table cell: newlines folded to spaces, `|` escaped.
@@ -581,12 +554,6 @@ mod tests {
     #[test]
     fn cell_folds_newlines_and_escapes_pipes() {
         assert_eq!(cell("a |\n b\r\nc"), "a \\| b c");
-    }
-
-    #[test]
-    fn code_spans_survive_hostile_ids() {
-        assert_eq!(code("mem_1"), "`mem_1`");
-        assert_eq!(code("a`b|c\nd"), "`ab\\|c d`");
     }
 
     #[test]
