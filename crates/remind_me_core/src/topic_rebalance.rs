@@ -35,6 +35,10 @@ use std::path::{Path, PathBuf};
 /// than a seed's `max_depth` (3) because the leaves to split sit there.
 pub const MAX_DEPTH: usize = 6;
 
+/// Fewest members a part may hold; smaller ones join their nearest sibling
+/// (a hive test without it left about 80 parts of 1 to 7 members).
+pub const MIN_PART: usize = 25;
+
 /// One part a leaf splits into.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
@@ -314,6 +318,7 @@ fn split_nodes(points: &[Vec<f32>], room: usize) -> Vec<ClusterNode> {
         &SeedParams {
             top_k,
             max_depth: room,
+            min_part: MIN_PART,
             ..params
         },
     )
@@ -869,5 +874,57 @@ mod tests {
         let mut n = 0;
         let free = next_free(&tree, &mut taken, &topic_name("Big"), &mut n).unwrap();
         assert_eq!(free.label(), "Big / part 2", "part 1 exists");
+    }
+    /// Three tight groups of `each`, plus a few stray points along other axes.
+    fn groups_with_strays(each: usize, strays: usize) -> Vec<Vec<f32>> {
+        let mut points: Vec<Vec<f32>> = (0..each * 3)
+            .map(|i| v((i % 3) * 2, (i / 3) as f32 * 0.001))
+            .collect();
+        // Opposite to every group, so farthest-first seeding reaches them first.
+        points.extend((0..strays).map(|i| {
+            let mut out = vec![-1.0; 8];
+            out[6 + i % 2] = 0.2 + i as f32 * 0.05;
+            normalize(out)
+        }));
+        points
+    }
+
+    #[test]
+    fn strays_do_not_become_parts_of_their_own() {
+        let points = groups_with_strays(150, 7);
+        let plain = cluster_tree(
+            &points,
+            &SeedParams {
+                top_k: 3,
+                max_depth: 2,
+                ..SeedParams::default()
+            },
+        );
+        assert!(
+            plain.iter().skip(1).any(|n| n.members.len() < MIN_PART),
+            "the plain split peels strays off as tiny parts (this is what the fix is for)"
+        );
+        let nodes = split_nodes(&points, 3);
+        assert!(nodes.len() > 1, "it still splits");
+        for node in nodes.iter().skip(1) {
+            assert!(
+                node.members.len() >= MIN_PART,
+                "a part of {} members",
+                node.members.len()
+            );
+        }
+        let leaves: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(i, _)| !nodes.iter().any(|c| c.parent == Some(*i)))
+            .collect();
+        let placed: usize = leaves.iter().map(|(_, n)| n.members.len()).sum();
+        assert_eq!(
+            placed,
+            points.len(),
+            "every member lands in exactly one leaf"
+        );
+        assert!(leaves.iter().all(|(_, n)| n.members.len() <= 300));
     }
 }

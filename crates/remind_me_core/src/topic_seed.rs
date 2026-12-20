@@ -41,6 +41,11 @@ pub struct SeedParams {
     pub exemplars: usize,
     /// Lloyd iterations per split, at most.
     pub iterations: usize,
+    /// Smallest part a split may leave; `0` keeps the plain behaviour. Above
+    /// 0 the seeds skip the least typical quarter of a node (farthest-first
+    /// alone seeds on outliers, which come back as parts of 1 to 7), and a
+    /// part still under this size after clustering joins its nearest sibling.
+    pub min_part: usize,
 }
 
 impl Default for SeedParams {
@@ -52,6 +57,7 @@ impl Default for SeedParams {
             max_depth: 3,
             exemplars: 12,
             iterations: 25,
+            min_part: 0,
         }
     }
 }
@@ -129,7 +135,8 @@ pub fn cluster_tree(points: &[Vec<f32>], params: &SeedParams) -> Vec<ClusterNode
         // node below it. Any other node splits only into two or more.
         let floor = if node.depth == 0 { 1 } else { 2 };
         if k >= floor {
-            let parts = kmeans(points, &node.members, k, params.iterations);
+            let parts = kmeans(points, &node.members, k, params.iterations, params.min_part);
+            let parts = fold_small(points, parts, params.min_part);
             if parts.len() >= floor {
                 let depth = node.depth + 1;
                 for (members, centroid) in parts {
@@ -171,6 +178,35 @@ fn split_k(node: &ClusterNode, params: &SeedParams) -> usize {
     (n / params.split_per.max(1)).clamp(2, 8)
 }
 
+/// Merge each part under `min_part` members into the nearest part that is not
+/// small. Nothing changes when `min_part` is 0 or no part is small. When every
+/// part is small the node is not split: one part comes back.
+fn fold_small(
+    points: &[Vec<f32>],
+    parts: Vec<(Vec<usize>, Vec<f32>)>,
+    min_part: usize,
+) -> Vec<(Vec<usize>, Vec<f32>)> {
+    if min_part == 0 || parts.iter().all(|(own, _)| own.len() >= min_part) {
+        return parts;
+    }
+    let (mut kept, small): (Vec<_>, Vec<_>) = parts
+        .into_iter()
+        .partition(|(own, _)| own.len() >= min_part);
+    if kept.is_empty() {
+        return small.into_iter().take(1).collect();
+    }
+    for (own, _) in small {
+        for p in own {
+            let centers: Vec<Vec<f32>> = kept.iter().map(|(_, c)| c.clone()).collect();
+            kept[nearest(&points[p], &centers)].0.push(p);
+        }
+    }
+    for (own, center) in &mut kept {
+        *center = centroid(points, own);
+    }
+    kept
+}
+
 /// Split `members` into at most `k` non-empty clusters by spherical k-means,
 /// each with its unit centroid. Fewer when points coincide.
 fn kmeans(
@@ -178,8 +214,9 @@ fn kmeans(
     members: &[usize],
     k: usize,
     iterations: usize,
+    min_part: usize,
 ) -> Vec<(Vec<usize>, Vec<f32>)> {
-    let mut centers = farthest_first(points, members, k);
+    let mut centers = farthest_first(points, members, k, min_part > 0);
     let mut assignment: Vec<usize> = vec![usize::MAX; members.len()];
     for _ in 0..iterations.max(1) {
         let mut changed = false;
@@ -224,11 +261,29 @@ fn kmeans(
 /// Deterministic seeds: the member closest to the mean, then repeatedly the
 /// member least similar to every seed so far. Stops early when the rest
 /// coincide with a seed.
-fn farthest_first(points: &[Vec<f32>], members: &[usize], k: usize) -> Vec<Vec<f32>> {
+///
+/// With `typical_only`, the least typical quarter of `members` (furthest from
+/// the mean) is never a seed, so a few outliers cannot become parts of their
+/// own; they still join the nearest part when the points are assigned.
+fn farthest_first(
+    points: &[Vec<f32>],
+    members: &[usize],
+    k: usize,
+    typical_only: bool,
+) -> Vec<Vec<f32>> {
     let Some(&first) = members.first() else {
         return Vec::new();
     };
     let mean = centroid(points, members);
+    let pool: Vec<usize> = if typical_only {
+        let mut by_closeness = members.to_vec();
+        by_closeness.sort_by(|&a, &b| dot(&points[b], &mean).total_cmp(&dot(&points[a], &mean)));
+        by_closeness.truncate((members.len() * 3 / 4).max(k.min(members.len())));
+        by_closeness
+    } else {
+        members.to_vec()
+    };
+    let members = pool.as_slice();
     let start = members
         .iter()
         .copied()
@@ -738,6 +793,35 @@ mod tests {
             assert_eq!(node.members.len(), 10);
         }
         assert_eq!(cluster_tree(&points, &params), tree, "deterministic");
+    }
+
+    #[test]
+    fn small_parts_join_the_nearest_big_one_and_all_small_means_no_split() {
+        let points: Vec<Vec<f32>> = (0..13)
+            .map(|i| v(if i < 10 { 0 } else { 2 }, 0.0))
+            .collect();
+        let parts = vec![
+            ((0..10).collect::<Vec<_>>(), v(0, 0.0)),
+            ((10..13).collect::<Vec<_>>(), v(2, 0.0)),
+        ];
+        let folded = fold_small(&points, parts.clone(), 5);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].0.len(), 13, "the three joined the ten");
+        assert_eq!(
+            fold_small(&points, parts.clone(), 0),
+            parts,
+            "0 turns it off"
+        );
+        assert_eq!(
+            fold_small(&points, parts.clone(), 3),
+            parts,
+            "none small, none changed"
+        );
+        assert_eq!(
+            fold_small(&points, parts, 50).len(),
+            1,
+            "all small: not split"
+        );
     }
 
     #[test]
