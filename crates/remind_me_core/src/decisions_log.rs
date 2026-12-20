@@ -500,15 +500,23 @@ const POINTERS: [(&str, &str); 7] = [
 /// names (`capture_id`, `session_id`) and test ids (`mem_lone`) are short.
 const MIN_ID_BODY: usize = 16;
 
-/// `text` with every pointer id (a [`POINTERS`] prefix, then at least
-/// [`MIN_ID_BODY`] letters and digits, standing as its own word) replaced by
-/// its placeholder; an id that fills a code span loses the backticks too.
-/// The stored text is untouched: this only shapes what a public file shows.
+/// `text` as a public file shows it (D1201, D1203): every pointer id (a
+/// [`POINTERS`] prefix, then at least [`MIN_ID_BODY`] letters and digits,
+/// standing as its own word) becomes its placeholder, and every backup label
+/// ([`is_backup_label`]) becomes `[backup]`. A code span holding only the
+/// masked text loses its backticks. The stored text is untouched.
 pub fn mask_pointers(text: &str) -> String {
     let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let ids = mask_with(text, |rest| next_pointer(rest, id_char));
+    mask_with(&ids, next_backup)
+}
+
+/// Replace each `(offset, placeholder, length)` that `next` finds, widening
+/// it over a pair of backticks that hold only it.
+fn mask_with(text: &str, next: impl Fn(&str) -> Option<(usize, &'static str, usize)>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some((at, label, len)) = next_pointer(rest, id_char) {
+    while let Some((at, label, len)) = next(rest) {
         let (mut start, mut end) = (at, at + len);
         if rest[..start].ends_with('`') && rest[end..].starts_with('`') {
             start -= 1;
@@ -520,6 +528,63 @@ pub fn mask_pointers(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The first backup label in `text`, as a whole word.
+fn next_backup(text: &str) -> Option<(usize, &'static str, usize)> {
+    let word_char = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let mut from = 0;
+    while let Some(i) = text[from..].find(|c: char| c.is_ascii_alphabetic()) {
+        let at = from + i;
+        let end = text[at..]
+            .find(|c: char| !word_char(c))
+            .map_or(text.len(), |n| at + n);
+        let starts_word = !text[..at].chars().next_back().is_some_and(word_char);
+        // A sentence's full stop is not part of the name.
+        let word = text[at..end].trim_end_matches('.');
+        if starts_word && is_backup_label(word) {
+            return Some((at, "[backup]", word.len()));
+        }
+        from = end.max(at + 1);
+    }
+    None
+}
+
+/// Whether `word` is a backup or snapshot name as `admin backup` and the
+/// dialog passes write it: a label (a letter, then letters, digits and
+/// hyphens), `-`, a compact UTC stamp `YYYYMMDDTHHMMSS` with optional
+/// fraction digits and a `Z`, then optional `.ext` parts (`.engine`,
+/// `.dialogs`). An ISO date (`2026-12-19`) or plain hyphenated word is not.
+pub(crate) fn is_backup_label(word: &str) -> bool {
+    let label_ok = |label: &str| {
+        label.starts_with(|c: char| c.is_ascii_alphabetic())
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let stamp_len = |rest: &str| -> Option<usize> {
+        let b = rest.as_bytes();
+        let digits = |from: usize| {
+            b[from.min(b.len())..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count()
+        };
+        (digits(0) == 8 && b.get(8) == Some(&b'T')).then_some(())?;
+        let time = digits(9);
+        (time >= 6 && b.get(9 + time) == Some(&b'Z')).then_some(10 + time)
+    };
+    word.match_indices('-').any(|(dash, _)| {
+        let rest = &word[dash + 1..];
+        label_ok(&word[..dash])
+            && stamp_len(rest).is_some_and(|n| {
+                let tail = &rest[n..];
+                tail.is_empty()
+                    || tail.strip_prefix('.').is_some_and(|t| {
+                        t.split('.').all(|part| {
+                            !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric())
+                        })
+                    })
+            })
+    })
 }
 
 /// The first pointer id in `text`: its byte offset, placeholder and length.
@@ -663,6 +728,25 @@ mod tests {
     }
 
     #[test]
+    fn mask_pointers_replaces_backup_labels() {
+        // Synthetic labels in the shapes `admin backup` and the dialog passes write.
+        assert_eq!(
+            mask_pointers("restored from manual-20990101T000000123456Z before the move"),
+            "restored from [backup] before the move"
+        );
+        assert_eq!(
+            mask_pointers("kept `pre-backfill-20990101T000000Z.dialogs` and backups/manual-20990101T000000Z.engine."),
+            "kept [backup] and backups/[backup]."
+        );
+        assert_eq!(
+            mask_pointers("nightly-20990101T000000.5Z"),
+            "nightly-20990101T000000.5Z",
+            "fraction is digits only"
+        );
+        assert_eq!(mask_pointers("nightly-20990101T000000500Z"), "[backup]");
+    }
+
+    #[test]
     fn mask_pointers_leaves_text_without_ids_unchanged() {
         for text in [
             "",
@@ -672,6 +756,10 @@ mod tests {
             "xmem_6af73a8e794c43edb2f893d46ae09166 is not a word start",
             "dialogs.sqlite3 and docs.sqlite3 are design names",
             "naïve — unicode stays — mem_",
+            "a well-known pre-release on 2026-12-19, at 2026-12-19T17:28:24Z",
+            "manual-2026-12-19 and pre-backfill-run are not labels",
+            "-20990101T000000Z has no label; manual-20990101T000000 has no Z",
+            "x.manual-20990101T000000Z is inside another word",
         ] {
             assert_eq!(mask_pointers(text), text);
         }

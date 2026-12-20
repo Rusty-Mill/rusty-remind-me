@@ -2708,9 +2708,11 @@ fn a_log_with_masked_ids_plans_back_as_unchanged_and_still_sees_edits() {
         .insert(&decision(
             "m-1",
             "rusty-remind-me",
-            "Nano said yes (message cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24).",
+            "Nano said yes (message cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24) \
+             after backup manual-20990101T000000123456Z.",
             json!({"decision_ref": "D1",
-                   "rationale": "see `mem_6af73a8e794c43edb2f893d46ae09166`"}),
+                   "rationale": "see `mem_6af73a8e794c43edb2f893d46ae09166` and \
+                                 `pre-backfill-20990101T000000Z.dialogs`"}),
         ))
         .unwrap();
     let query = DecisionsQuery {
@@ -2721,7 +2723,8 @@ fn a_log_with_masked_ids_plans_back_as_unchanged_and_still_sees_edits() {
     let markdown = export(&store, &query).unwrap().markdown;
     assert!(
         markdown.contains(
-            "| D1 | 2026-11-01 | Nano said yes (message [message id]). | see [memory id] |"
+            "| D1 | 2026-11-01 | Nano said yes (message [message id]) after backup [backup]. \
+             | see [memory id] and [backup] |"
         ),
         "{markdown}"
     );

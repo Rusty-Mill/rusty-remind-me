@@ -574,3 +574,31 @@ fn ids_inside_decision_why_and_question_text_are_masked_and_the_seal_holds() {
         assert!(!log.contains(id) && !list.contains(id), "{id} leaked");
     }
 }
+
+#[test]
+fn backup_labels_in_decision_and_why_cells_are_masked_and_prose_stays() {
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        // Synthetic labels only.
+        let mut d = decision(
+            "m-d",
+            "Restore from manual-20990101T000000123456Z on 2026-12-19",
+            "2026-12-19T10:00:00Z",
+        );
+        d.metadata = json!({"decision_ref": "D5",
+            "rationale": "`pre-backfill-20990101T000000Z.dialogs` keeps a well-known copy"});
+        memories.insert(&d).expect("insert");
+    }
+    let log = export(&db, false);
+    assert!(
+        log.contains(
+            "| D5 | 2026-12-19 | Restore from [backup] on 2026-12-19 | \
+             [backup] keeps a well-known copy |"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains("20990101T"), "{log}");
+    verify(&log).expect("sealed");
+}

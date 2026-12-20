@@ -897,7 +897,11 @@ and Why (D1201): tag, rejected options, source pointers and memory ids stay in
 remind-me. Pointer ids quoted inside the decision, why or question text
 (`cmsg_`, `mem_`, `cap_`, `user_`, `session_`, `chan_`, `file_` followed by
 an id of 16 or more letters and digits) render as `[message id]`,
-`[memory id]` and so on; the stored text keeps them (D1203). The questions list
+`[memory id]` and so on, and a backup label written as
+`<label>-<YYYYMMDDTHHMMSS[digits]Z>[.ext]` (`admin backup` and dialog-pass
+names) renders as `[backup]`; the stored text keeps them (D1203). Only those
+patterns are masked: other pointers written in prose still show, so check a
+regenerated file for known labels before publishing it. The questions list
 likewise shows `—`, not a memory id, for a question or answering decision with
 no number. Rows with a
 `D<n>` ref come first, by number, then the rest by date. Each row is dated by
