@@ -35,6 +35,6 @@ remind-me tools. Prefer silence: three good candidates beat twenty.
    `blocking`, and `quote`: a **verbatim** span of the dialog that supports it, copied exactly. Do not paraphrase
    the quote and do not label it as anyone's words: the server decides whether it is stated or inferred. An answer
    of `skipped` (duplicate, already a candidate, dropped) is fine; do not retry it with other words.
-5. After a dialog, call `remind_me_candidates` with `action: "scanned"`, its `capture_id` and the `revision` that
+5. After a dialog, call `remind_me_candidates` with `action: "scanned"`, its `dialog_id` (the `id` `due` returned) and the `revision` that
    `due` returned. Do this even when it held nothing, or it comes back tomorrow.
 6. Finish with one line: dialogs read, candidates written, skipped, deferred, and input and output tokens used.

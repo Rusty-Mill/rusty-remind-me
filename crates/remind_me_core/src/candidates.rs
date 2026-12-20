@@ -499,7 +499,7 @@ pub fn add_since(
 pub struct Due {
     pub capture_id: String,
     pub id: String,
-    /// Changes whenever the dialog does; hand it back to [`mark_scanned`].
+    /// Changes whenever the dialog does; hand it back to [`mark_scanned`] with `id`.
     pub revision: String,
     /// Characters of text.
     pub chars: usize,
@@ -546,7 +546,7 @@ pub fn due(
             };
             let fresh = !row.sensitive
                 && row.updated_at <= settled
-                && !scanned.contains(&(capture_id.clone(), row.updated_at.clone()));
+                && !scanned.contains(&(row.id.clone(), row.updated_at.clone()));
             if fresh {
                 // After the strip a dialog row is a stub; size the real body.
                 let mut sized = row.clone();
@@ -594,25 +594,57 @@ fn scanned_revisions(store: &Store<'_>, since: &str) -> Result<HashSet<(String, 
         .into_iter()
         .take_while(|r| r.created_at.as_str() >= since)
         .filter_map(|r| {
-            let capture = r.metadata.get("capture_id")?.as_str()?.to_string();
+            let capture = r.metadata.get("dialog_id")?.as_str()?.to_string();
             let revision = r.metadata.get("revision")?.as_str()?.to_string();
             Some((capture, revision))
         })
         .collect())
 }
 
-/// Record that `capture_id` was scanned at `revision`, so [`due`] stops
-/// listing it until the dialog changes. A separate row, so the dialog is not
-/// touched and its revision does not move.
+/// Record that dialog row `dialog_id` was scanned at `revision`, so [`due`]
+/// stops listing that row until it changes. A separate row, so the dialog is
+/// not touched and its revision does not move. A sibling row of the same
+/// capture, even with the same timestamp, stays due.
+///
+/// The evidence must be a live, non-sensitive dialog row of a capture, still
+/// at `revision`, and (when `since` is set) created at or after it.
 ///
 /// # Errors
-/// Any store error.
-pub fn mark_scanned(store: &Store<'_>, capture_id: &str, revision: &str) -> Result<()> {
+/// [`StoreError::Invalid`] for a row that is missing, not a dialog, sensitive,
+/// older than `since` or no longer at `revision`; any store error.
+pub fn mark_scanned(
+    store: &Store<'_>,
+    dialog_id: &str,
+    revision: &str,
+    since: Option<DateTime<Utc>>,
+) -> Result<()> {
+    let row = Memories::new(store)
+        .get_live(dialog_id)?
+        .filter(|m| m.category == DIALOG_CATEGORY)
+        .ok_or_else(|| invalid(format!("{dialog_id} is not a live dialog row")))?;
+    let capture_id = row
+        .capture_id
+        .clone()
+        .ok_or_else(|| invalid(format!("dialog {dialog_id} has no capture")))?;
+    if row.sensitive {
+        return Err(invalid("the dialog is sensitive; it is not scanned"));
+    }
+    if since.is_some_and(|t| row.created_at < t.to_rfc3339()) {
+        return Err(invalid(format!(
+            "dialog {dialog_id} is older than {SINCE_ENV}; it is not scanned"
+        )));
+    }
+    if row.updated_at != revision {
+        return Err(invalid(format!(
+            "dialog {dialog_id} changed (now {}); it was not scanned at {revision}",
+            row.updated_at
+        )));
+    }
     let add = MemoryAddInput {
-        content: format!("Candidate scan of {capture_id} at {revision}"),
+        content: format!("Candidate scan of {dialog_id} at {revision}"),
         category: SCAN_CATEGORY.to_string(),
         source: SOURCE.to_string(),
-        metadata: json!({"capture_id": capture_id, "revision": revision}),
+        metadata: json!({"capture_id": capture_id, "dialog_id": dialog_id, "revision": revision}),
         extract: false,
         ..MemoryAddInput::default()
     };

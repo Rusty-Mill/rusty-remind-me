@@ -1838,18 +1838,30 @@ impl McpServer {
                                         .and_then(|v| v.as_str())
                                         .filter(|s| !s.trim().is_empty())
                                 };
-                                match (field("capture_id"), field("revision")) {
-                                    (Some(capture_id), Some(revision)) => {
-                                        match remind_me_core::candidates::mark_scanned(
-                                            &store, capture_id, revision,
-                                        ) {
-                                            Ok(()) => text(
-                                                json!({ "scanned": capture_id, "revision": revision }),
+                                match (field("dialog_id"), field("revision")) {
+                                    (Some(dialog_id), Some(revision)) => {
+                                        match remind_me_core::candidates::since_from_env() {
+                                            Ok(Some(since)) => {
+                                                match remind_me_core::candidates::mark_scanned(
+                                                    &store,
+                                                    dialog_id,
+                                                    revision,
+                                                    Some(since),
+                                                ) {
+                                                    Ok(()) => text(
+                                                        json!({ "scanned": dialog_id, "revision": revision }),
+                                                    ),
+                                                    Err(e) => fail(e.to_string()),
+                                                }
+                                            }
+                                            Ok(None) => fail(
+                                                "candidate scanning is off: REMIND_ME_CANDIDATES_SINCE is not set"
+                                                    .to_string(),
                                             ),
                                             Err(e) => fail(e.to_string()),
                                         }
                                     }
-                                    _ => fail("scanned needs capture_id and revision".to_string()),
+                                    _ => fail("scanned needs dialog_id and revision".to_string()),
                                 }
                             }
                             other => {
@@ -3544,8 +3556,8 @@ fn handler_table(req_id: Value) -> Value {
                             "action": { "type": "string", "enum": ["due", "add", "scanned"] },
                             "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "due: most dialogs to list" },
                             "idle_minutes": { "type": "integer", "minimum": 0, "default": 60, "description": "due: leave dialogs changed more recently than this" },
-                            "capture_id": { "type": "string", "description": "add, scanned: the dialog's capture" },
-                            "dialog_id": { "type": "string", "description": "add: the dialog row due returned as id (a continuation has its own); defaults to the capture's first row" },
+                            "capture_id": { "type": "string", "description": "add: the dialog's capture" },
+                            "dialog_id": { "type": "string", "description": "add (optional), scanned (required): the dialog row due returned as id (a continuation has its own); add defaults to the capture's first row" },
                             "kind": { "type": "string", "enum": ["decision", "question"], "description": "add" },
                             "content": { "type": "string", "description": "add: the decision or question, one self-contained sentence" },
                             "quote": { "type": "string", "description": "add: a verbatim span of the dialog that supports it" },
@@ -5772,7 +5784,7 @@ mod tests {
         for bad in [
             json!({"action": "keep"}),
             json!({"action": "add", "capture_id": "c"}),
-            json!({"action": "scanned", "capture_id": "c"}),
+            json!({"action": "scanned", "dialog_id": "d"}),
         ] {
             let out = call(&server, "remind_me_candidates", bad.clone());
             assert_eq!(out["isError"], true, "{bad}");

@@ -382,7 +382,7 @@ fn due_has_its_own_cutoff_idle_and_scanned_predicate() {
     assert!(listed[0].chars > 0);
 
     // Scanned at this revision: gone, whatever refinement does.
-    mark_scanned(&store, &cap, &listed[0].revision).unwrap();
+    mark_scanned(&store, &listed[0].id, &listed[0].revision, None).unwrap();
     assert!(due(&store, now - Duration::hours(1), 0, 10, now)
         .unwrap()
         .is_empty());
@@ -790,4 +790,69 @@ fn a_drop_after_a_keep_changes_nothing() {
     assert_eq!(row.metadata["decision_ref"], kept.metadata["decision_ref"]);
     assert_eq!(row.metadata[KEY]["state"], "kept");
     assert_eq!(row.metadata["quarantined"], false);
+}
+
+#[test]
+fn completing_one_row_leaves_its_same_timestamp_sibling_due() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let other = capture(
+        &store,
+        "**user:** Another settled session.\n\n**assistant:** Noted.",
+    );
+    let now = Utc::now() + Duration::minutes(5);
+    let first = due(&store, now - Duration::hours(1), 0, 10, now).unwrap();
+    assert_eq!(first.len(), 2);
+    // Make the second row a continuation of the first capture with the very
+    // same stored timestamps.
+    let (a, b) = (&first[0], &first[1]);
+    let at = a.revision.clone();
+    for id in [&a.id, &b.id] {
+        testing::set_memory_column(&store, id, "updated_at", at.clone()).unwrap();
+        testing::set_memory_column(&store, id, "created_at", at.clone()).unwrap();
+    }
+    let shared = if a.capture_id == cap { cap } else { other };
+    testing::set_memory_column(&store, &b.id, "capture_id", shared).unwrap();
+
+    mark_scanned(&store, &a.id, &at, None).unwrap();
+    let left = due(&store, now - Duration::hours(1), 0, 10, now).unwrap();
+    assert_eq!(left.len(), 1, "only the completed row is hidden");
+    assert_eq!(left[0].id, b.id);
+}
+
+#[test]
+fn completion_needs_live_eligible_evidence_at_the_revision() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let cap = capture(&store, DIALOG);
+    let now = Utc::now() + Duration::minutes(5);
+    let row = due(&store, now - Duration::hours(1), 0, 10, now)
+        .unwrap()
+        .remove(0);
+    let scans = |store: &Store<'_>| {
+        testing::memory_ids(store)
+            .unwrap()
+            .iter()
+            .filter(|id| text(store, id, "category").as_deref() == Some(SCAN_CATEGORY))
+            .count()
+    };
+
+    // Stale revision, unknown row, a row that is not a dialog, older than the cutoff.
+    assert!(mark_scanned(&store, &row.id, "1999-01-01T00:00:00+00:00", None).is_err());
+    assert!(mark_scanned(&store, "mem_missing", &row.revision, None).is_err());
+    let future = Utc::now() + Duration::hours(2);
+    let err = mark_scanned(&store, &row.id, &row.revision, Some(future)).unwrap_err();
+    assert!(err.to_string().contains("older than"), "{err}");
+    let summary = testing::memory_ids(&store)
+        .unwrap()
+        .into_iter()
+        .find(|id| text(&store, id, "category").as_deref() != Some("dialog"))
+        .expect("a summary row exists");
+    assert!(mark_scanned(&store, &summary, &row.revision, None).is_err());
+    // Sensitive rows are never recorded.
+    testing::set_memory_column(&store, &row.id, "sensitive", 1_i64).unwrap();
+    assert!(mark_scanned(&store, &row.id, &row.revision, None).is_err());
+    assert_eq!(scans(&store), 0, "no refused completion left a scan row");
+    let _ = cap;
 }
