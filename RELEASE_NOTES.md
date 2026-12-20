@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-20 — strip dry run counts revisions that still hold dialog text (card #1655, D1046)
+
+### Added
+- `dialogs strip` (dry run) reports `revisions_with_text` and `revision_text_bytes`: revisions of store dialogs whose snapshot still holds text, such as pre-#408 `recapture` revisions. The strip leaves them as they are, so the count is information only: not a refusal, not in `strip_digest`, and `--apply` is unchanged.
+
+### Tests
+- `tests/dialog_strip_test.rs`: a dialog revision with text is counted with its bytes, an empty one and a non-dialog revision are not, findings stay 0 and the digest does not change.
+
 ## 2026-12-19 — decision and question candidates from saved sessions (card #1878, D1192, D1196)
 
 ### Added

@@ -7,7 +7,9 @@
 //! yet is checked against its store row and blob (D225): the blob exists,
 //! has the row's size, hashes to its `body_hash` and equals the `memories`
 //! text. Any failure refuses the whole strip. The report's `strip_digest`
-//! names the rows to strip.
+//! names the rows to strip. It also counts the revisions of those dialogs
+//! that still hold text (pre-#408 `recapture` revisions, D1046): the strip
+//! leaves them as they are, so the count is information, not a refusal.
 //!
 //! [`apply`] refuses outside primary, on any refusal, and on a digest other
 //! than the approved one, before any backup or write. It takes an engine
@@ -27,6 +29,7 @@
 
 use crate::blobs::{content_key, BlobStore};
 use crate::db::dialogs::{dir_beside, DialogRecord, DialogStore};
+use crate::db::history::Revisions;
 use crate::db::memories::Memories;
 use crate::db::sqlite::{SqliteDialogs, DIALOGS_FILE};
 use crate::db::{Result, Store, StoreError};
@@ -64,6 +67,13 @@ pub struct Report {
     pub body_differs: Vec<String>,
     /// sha256 over the sorted (id, canonical hash) of the rows to strip.
     pub strip_digest: String,
+    /// Revisions of store dialogs whose snapshot still holds text, which
+    /// the strip leaves as they are (D1046). Not a refusal.
+    #[serde(default)]
+    pub revisions_with_text: u64,
+    /// Bytes of text those revisions hold.
+    #[serde(default)]
+    pub revision_text_bytes: u64,
 }
 
 impl Report {
@@ -137,8 +147,10 @@ fn plan_rows(store: &Store<'_>) -> Result<(Report, Vec<Planned>)> {
     let blobs = BlobStore::new(dir.join("blobs"));
     let mut report = Report::default();
     let mut rows = Vec::new();
+    let revisions = Revisions::new(store);
     for m in store_dialogs(store)? {
         report.store_dialogs += 1;
+        count_revision_text(&revisions, &m.id, &mut report)?;
         if is_stub(&m) {
             report.already_stubbed += 1;
             continue;
@@ -164,6 +176,18 @@ fn plan_rows(store: &Store<'_>) -> Result<(Report, Vec<Planned>)> {
     report.would_strip = rows.len() as u64;
     report.strip_digest = digest(&rows);
     Ok((report, rows))
+}
+
+/// Add `id`'s revisions that still hold text to `report` (D1046).
+fn count_revision_text(revisions: &Revisions<'_>, id: &str, report: &mut Report) -> Result<()> {
+    for revision in revisions.list(id, usize::MAX)? {
+        if revision.content.is_empty() {
+            continue;
+        }
+        report.revisions_with_text += 1;
+        report.revision_text_bytes += revision.content.len() as u64;
+    }
+    Ok(())
 }
 
 /// sha256 over each row's `id\thash\n`, in id order.

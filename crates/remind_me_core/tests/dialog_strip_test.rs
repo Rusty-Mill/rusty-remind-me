@@ -214,6 +214,61 @@ fn a_missing_or_corrupt_blob_is_refused_and_its_text_kept() {
     done(&dir);
 }
 
+#[test]
+fn the_dry_run_counts_dialog_revisions_that_hold_text_without_refusing() {
+    use remind_me_core::db::history::{Revisions, Tracked};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, db) = fresh("revisions");
+    let dialog = capture(&db, "user: the heron plan\nassistant: noted");
+    let other = queries::add_memory(
+        &db.store(),
+        remind_me_core::MemoryAddInput {
+            content: "a plain fact".into(),
+            category: "fact".into(),
+            source: "manual".into(),
+            metadata: serde_json::json!({}),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let before = plan(&db.store()).unwrap();
+    assert_eq!(
+        (before.revisions_with_text, before.revision_text_bytes),
+        (0, 0)
+    );
+
+    let snapshot = |content: &str| Tracked {
+        content: content.into(),
+        category: "dialog".into(),
+        tags: "[]".into(),
+        metadata: "{}".into(),
+        sensitive: Some(false),
+        project: None,
+    };
+    let store = db.store();
+    let revisions = Revisions::new(&store);
+    let at = "2026-12-01T00:00:00+00:00";
+    revisions
+        .insert(&dialog, &snapshot("user: older"), at, Some("recapture"))
+        .unwrap();
+    revisions
+        .insert(&dialog, &snapshot(""), at, Some("recapture"))
+        .unwrap();
+    revisions
+        .insert(&other, &snapshot("not a dialog"), at, None)
+        .unwrap();
+
+    let dry = plan(&store).unwrap();
+    assert_eq!((dry.revisions_with_text, dry.revision_text_bytes), (1, 11));
+    assert_eq!(dry.findings(), 0, "counting is not a refusal: {dry:?}");
+    assert_eq!(
+        dry.strip_digest, before.strip_digest,
+        "the digest ignores revisions"
+    );
+    done(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn after_a_strip_the_database_opens_in_primary_only_and_new_captures_are_stubs() {
