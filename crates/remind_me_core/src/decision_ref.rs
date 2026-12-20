@@ -185,7 +185,7 @@ pub(crate) fn request(
 }
 
 /// Refuse `next` unless [`PAUSE_ENV`] leaves numbering on.
-fn numbering_open() -> Result<()> {
+pub(crate) fn numbering_open() -> Result<()> {
     let value = match std::env::var(PAUSE_ENV) {
         Err(std::env::VarError::NotPresent) => return Ok(()),
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -361,6 +361,12 @@ pub(crate) fn recheck_on_update(
 /// its refs): one past the highest held, and never below
 /// the log's [`Log::start`]. Written into `row`'s metadata.
 pub(crate) fn assign_next(log: Log, holding: &[Memory], row: &mut NewMemory) -> Result<()> {
+    set_ref(row, log, next_ref(log, holding)?);
+    Ok(())
+}
+
+/// The reference [`assign_next`] would issue, as text (`D1201`).
+pub(crate) fn next_ref(log: Log, holding: &[Memory]) -> Result<String> {
     let highest = holding
         .iter()
         .filter_map(|m| log.stored(&m.metadata).and_then(|r| log.parse(r)))
@@ -374,8 +380,7 @@ pub(crate) fn assign_next(log: Log, holding: &[Memory], row: &mut NewMemory) -> 
             p = log.prefix()
         ))
     })?;
-    set_ref(row, log, format!("{}{next}", log.prefix()));
-    Ok(())
+    Ok(format!("{}{next}", log.prefix()))
 }
 
 /// Keep legacy `reference` for `row`, refused when another decision of the

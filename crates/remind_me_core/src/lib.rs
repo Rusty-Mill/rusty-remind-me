@@ -19,6 +19,7 @@ pub mod backup;
 pub mod blobs;
 pub mod board_projects;
 pub mod boundary;
+pub mod candidates;
 pub mod capture;
 pub mod claude_export;
 pub mod clients;

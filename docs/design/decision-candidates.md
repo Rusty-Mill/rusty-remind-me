@@ -25,6 +25,9 @@ Nothing the run writes can reach search, the decisions view or an export until N
   **before** the limit: `dialog` rows only, created after the approval cutoff (D1192), not sensitive (§2),
   settled for `idle_minutes: 60`, and `metadata.candidates_scanned_revision` below the capture's current
   revision. It does not use `undecomposed`, so refinement processing a capture first neither hides it from
+  candidate scans nor does a scanned capture keep occupying the batch. The mark is a separate
+  `candidate_scan` row `{capture_id, revision}` (writing it to the dialog would move its revision), set only
+  by the candidate scan, so the two passes are independent.
   candidate scans nor does a scanned capture keep occupying the batch. The mark is set only by
   `remind_me_candidates`, not by `remind_me_decompose`, so the two passes are independent.
 - **Schedule.** Daily, once, off-hours, as a scheduled Claude run (a routine file
@@ -68,6 +71,16 @@ survives listing, edit and keep. `CaptureRow` gains the flag so the check is exp
 
 Identity is **server-derived evidence**, not the run's choice of quote boundaries: `key` is
 `sha256(capture_id + turn index + normalised subject/predicate/object or, failing that, the claim's
+normalised claim)`. On write the server also matches the candidate against every retained
+candidate, **held, kept and dropped alike** (quarantined rows included, which the live-log check in §5
+skips), and a candidate is a repeat only on **evidence of the same claim**: the same `key`, or the same
+project and a word-for-word identical claim once case, spacing and a closing full stop are removed. Every word, number, sign and
+separator counts (12 and 64 strips, `foo-bar` and `foo_bar`, `-12` and `+12` are different claims). Approximate word overlap (0.6 or more) is only a
+hint: the candidate is written, and `candidate.similar` names up to five near records for the person
+judging it. A turn or a dialog alone is never a match, because one turn can hold two independent decisions or questions: the second is written, and
+dropping the first has no effect on it. A match to a dropped candidate refuses the write (`skipped:
+dropped`); to a held or kept one it is a no-op. A longer or shorter quote of the same claim therefore cannot
+bring a dropped proposal back, and a different claim from the same turn is never suppressed by it. No new column: all of it is `metadata`
 normalised first sentence)`. On write the server also matches the candidate against every retained
 candidate of the same project, **held, kept and dropped alike** (quarantined rows included, which the
 live-log check in §5 skips), by the same `capture_id` + turn index, or by the §5 similarity engine above
@@ -173,9 +186,33 @@ to 100 rows a day, which is why the prompt prefers silence and the list groups b
 3. **CLI first.** Keep and drop ship as `rusty-remind-me candidates keep|drop`. The dashboard button
    waits until its identity is settled; the screen is read-only until then.
 
-## Build plan if approved (three PRs, each with tests)
+## Build status
 
-1. Candidate shape, server-side `basis` check against the dialog, dedup, `remind_me_candidates` add.
-2. Keep/drop operations and the CLI, with the transaction tests (unregistered project, taken number,
+PR 1 (core, `candidates.rs`): shape, server-side basis, retained-row and live-log dedup, the sensitive
+refusal, the selection predicate and the scan mark. Built as library functions; the MCP and CLI surface
+(`remind_me_candidates`, `candidates list|keep|drop`) lands with PR 2. Differences from the plan above:
+
+- An `inferred` candidate carries `metadata.premises: [<dialog id>]`, because the basis rules (#1553) refuse
+  `inferred` without a premise.
+- Dedup: the same key, or the same project and an identical normalised claim (live records too). Word
+  overlap >= 0.6 only writes `candidate.similar` (shown on the list). Matching on shared entities comes later.
+- A held row has no review date; keep schedules it.
+
+PR 2 (keep, drop, CLI): `candidates::keep` and `drop_candidate` (human tier only, through the quarantine
+edit rules; keep resolves the project, issues the number from the global allocator in one transaction and
+schedules the review), `list_held`, three daemon ops and `rusty-remind-me candidates list|keep|drop`. The run's
+MCP surface is not here: release is CLI-only for the same reason (D203, a new tool is a D3/D17 ask), so the
+`remind_me_candidates` tool was raised with Nano and approved (D1196).
+
+PR 3 (the run's surface): `remind_me_candidates` (`pipeline` group; `due`, `add`, `scanned`), the cutoff
+`REMIND_ME_CANDIDATES_SINCE` (scan off while unset), and `docs/routines/decision-candidates.md` with the enforced
+token budget. Not built: the read-only dashboard screen (the CLI list is enough to start; D1192 puts the dashboard
+buttons after its identity is settled), and `candidate.similar` hints on the list. Scheduling the run itself is
+the owner's step: set the cutoff on the server, then create the scheduled task from the routine file.
+
+## Build plan (three PRs, each with tests)
+
+1. Candidate shape, server-side `basis` check against the dialog, dedup, selection predicate (library).
+2. MCP/CLI surface for the run, keep/drop operations and the CLI, with the transaction tests (unregistered project, taken number,
    non-human refusal, replay).
 3. Read-only Candidates screen, the routine file, and the schedule. The dashboard keep/drop buttons are out until dashboard identity is settled (D1192).
