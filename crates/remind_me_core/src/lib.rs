@@ -60,6 +60,7 @@ pub mod dialog_split;
 pub mod dialog_status;
 pub mod dialog_strip;
 pub mod digest;
+pub mod docs_backup;
 pub mod duplicates;
 pub mod embedder;
 pub mod entity;

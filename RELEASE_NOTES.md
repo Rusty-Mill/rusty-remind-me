@@ -6,10 +6,19 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Added
 - `#candidates` on the dashboard and `GET /api/candidates`: the held-back decisions and questions the daily run found, stated before inferred, with the quote, a link to the session, similar records and the `candidates keep|drop` commands. Read-only: keeping and dropping stay human-tier CLI until dashboard identity is settled.
+- `GET /api/candidates` fails closed: 401 when no API key is configured, 403 for a `read`-scoped key, allowed for `read-write` (the flat dashboard key) and `admin` (D1211). It lists quarantined claims and session quotes, which other reads do not.
 
 ### Tests
-- `tests/candidates_test.rs` (API: order, counts, kept and dropped not listed, project filter, key required) and `dashboard_js/candidates.test.js` (grouping, commands, age); the nav, source-order and smoke lists include the screen.
+- `tests/candidates_test.rs` (API: order, counts, kept and dropped not listed, project filter, key required) and the scope checks in `auth_test` (no key configured) and `api_keys_test` (none, unknown, read, read-write, admin, flat key) and `dashboard_js/candidates.test.js` (grouping, commands, age); the nav, source-order and smoke lists include the screen.
 
+
+## 2026-12-20 — strip dry run counts revisions that still hold dialog text (card #1655, D1046)
+
+### Added
+- `dialogs strip` (dry run) reports `revision_text` (`revisions`, `bytes`): revisions of store dialogs whose snapshot still holds text, such as pre-#408 `recapture` revisions. The strip leaves them as they are, so the count is information only: not a refusal and not in `strip_digest`. `--apply` never reads revisions. A report from an older daemon prints `revision_text: null` (not counted), never a zero.
+
+### Tests
+- `tests/dialog_strip_test.rs`: a dialog revision with text is counted with its bytes, an empty one and a non-dialog revision are not, findings stay 0 and the digest does not change; the apply's plan carries no count and strips as before; a legacy report reads as not counted, and measured zero and non-zero fixtures read back exactly.
 ## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
 
 ### Changed
@@ -29,6 +38,18 @@ Dated entries, newest first. One entry per merged pull request.
 - `rusty-remind-me candidates list|keep|drop`, human tier only. `keep` issues the next global number in one transaction, lifts the hold and tags the row `stated` or `agreed`; the project must be registered.
 - One new MCP tool, `remind_me_candidates` (group `pipeline`; actions `due`, `add`, `scanned`), approved as D1196. It cannot keep, drop or number a candidate. The scan is off until `REMIND_ME_CANDIDATES_SINCE` (RFC 3339) is set; nothing before that date is read (D1192: no backfill).
 - `docs/routines/decision-candidates.md`: the run's prompt, schedule and token budget.
+
+## 2026-12-19 — documents store backup: the `.docs` package, check, verify and restore (#1884, ADR-0044)
+
+### Added
+- `admin backup` writes `backups/<stem>.docs` beside the `.dialogs` and `.artifacts` packages when the node has a `docs.sqlite3`: a `VACUUM INTO` copy plus a manifest of every revision of every path (deleted ones too, each with its change and a move's other path, so move lineage is verified). Retention is the same ten; a node without the file writes none and the receipt says so (`docs` in the outcome).
+- `store check` checks the documents file and re-hashes every revision's body; `store verify` takes a `.docs` package; `store restore` puts it back as `memory.db.docs/` and compares it with the receipt like the others. A lost or tampered `.docs` package is a finding, and a restore of it is refused and leaves nothing.
+- `docs/backup-restore.md` lists the package.
+
+### Tests
+- `docs_backup` unit tests: round trip with history (an edit and a delete come back), tampered body, changed move lineage with every other field equal, dropped manifest row, bad manifest, damaged file, empty store, missing parent.
+- `store_tools` drill: a full backup restores main, dialogs, artifacts and docs with a clean check; a lost or tampered `.docs` package is found, with and without a receipt.
+- No live change: nothing writes `docs.sqlite3` on a host until a surface exists.
 
 ## 2026-12-19 — documents store: `<db>.docs/docs.sqlite3` through the vmd `DocStore` port (#1884, ADR-0044)
 
