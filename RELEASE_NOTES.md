@@ -2,6 +2,13 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-20 — strip dry run counts revisions that still hold dialog text (card #1655, D1046)
+
+### Added
+- `dialogs strip` (dry run) reports `revision_text` (`revisions`, `bytes`): revisions of store dialogs whose snapshot still holds text, such as pre-#408 `recapture` revisions. The strip leaves them as they are, so the count is information only: not a refusal and not in `strip_digest`. `--apply` never reads revisions. A report from an older daemon prints `revision_text: null` (not counted), never a zero.
+
+### Tests
+- `tests/dialog_strip_test.rs`: a dialog revision with text is counted with its bytes, an empty one and a non-dialog revision are not, findings stay 0 and the digest does not change; the apply's plan carries no count and strips as before; a legacy report reads as not counted, and measured zero and non-zero fixtures read back exactly.
 ## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
 
 ### Changed
