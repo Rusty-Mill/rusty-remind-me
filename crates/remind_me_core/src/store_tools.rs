@@ -17,6 +17,7 @@ use crate::backup::{BackupOutcome, DialogPackage};
 use crate::blobs::BlobStore;
 use crate::db::artifacts::{self, ArtifactStore};
 use crate::db::dialogs::{self, DialogStore};
+use crate::db::docs;
 use crate::db::sqlite::{
     integrity_findings, memory_count, SqliteArtifacts, SqliteDialogs, ARTIFACTS_FILE, DIALOGS_FILE,
     FILE,
@@ -58,6 +59,7 @@ pub struct StoreReport {
     pub store: FileCheck,
     pub dialogs: Option<FileCheck>,
     pub artifacts: Option<FileCheck>,
+    pub docs: Option<FileCheck>,
     /// Whether the companion packages were compared with the receipt of
     /// the backup run that wrote them. `false` means only the packages
     /// present were checked: a package lost since the backup cannot be
@@ -72,6 +74,7 @@ impl StoreReport {
         self.store.finding_count
             + self.dialogs.as_ref().map_or(0, |c| c.finding_count)
             + self.artifacts.as_ref().map_or(0, |c| c.finding_count)
+            + self.docs.as_ref().map_or(0, |c| c.finding_count)
     }
 }
 
@@ -85,10 +88,12 @@ impl StoreReport {
 pub fn check(db: &Path) -> Result<StoreReport> {
     let dialogs = dialogs::dir_beside(db).filter(|d| d.join(DIALOGS_FILE).is_file());
     let artifacts = artifacts::dir_beside(db).filter(|d| d.join(ARTIFACTS_FILE).is_file());
+    let docs = docs::dir_beside(db).filter(|d| d.join(docs::FILE).is_file());
     Ok(StoreReport {
         store: check_main(&sqlite_dir(db))?,
         dialogs: dialogs.map(|d| check_dialogs(&d)),
         artifacts: artifacts.map(|d| check_artifacts(&d)),
+        docs: docs.map(|d| check_docs(&d)),
         receipt_checked: false,
     })
 }
@@ -199,11 +204,11 @@ fn verified(c: Companion, verify: fn(&Path) -> Result<u64>) -> Option<FileCheck>
     Some(out)
 }
 
-/// Both companions of `backup`, judged against `receipt`.
-fn companions(
-    backup: &Path,
-    receipt: Option<&BackupOutcome>,
-) -> Result<(Option<FileCheck>, Option<FileCheck>)> {
+/// The three companions of `backup` (dialogs, artifacts, documents), judged
+/// against `receipt`.
+type Companions = (Option<FileCheck>, Option<FileCheck>, Option<FileCheck>);
+
+fn companions(backup: &Path, receipt: Option<&BackupOutcome>) -> Result<Companions> {
     let io = |e| StoreError::Engine(format!("{}: {e}", backup.display()));
     let dialogs = companion(
         backup,
@@ -217,9 +222,16 @@ fn companions(
         receipt.map(|r| &r.artifacts),
     )
     .map_err(io)?;
+    let docs = companion(
+        backup,
+        crate::docs_backup::EXTENSION,
+        receipt.map(|r| &r.docs),
+    )
+    .map_err(io)?;
     Ok((
         verified(dialogs, crate::dialog_backup::verify),
         verified(artifacts, crate::artifact_backup::verify),
+        verified(docs, crate::docs_backup::verify),
     ))
 }
 
@@ -238,7 +250,7 @@ fn companions(
 ///
 /// [`StoreError::Invalid`] if `backup` holds no store.
 pub fn check_backup(backup: &Path, receipt: Option<&BackupOutcome>) -> Result<StoreReport> {
-    let (dialogs, artifacts) = companions(backup, receipt)?;
+    let (dialogs, artifacts, docs) = companions(backup, receipt)?;
     let mut store = check_main(backup)?;
     if let Some(r) = receipt {
         if Path::new(&r.path).file_name() != backup.file_name() {
@@ -249,8 +261,23 @@ pub fn check_backup(backup: &Path, receipt: Option<&BackupOutcome>) -> Result<St
         store,
         dialogs,
         artifacts,
+        docs,
         receipt_checked: receipt.is_some(),
     })
+}
+
+fn check_docs(dir: &Path) -> FileCheck {
+    let file = dir.join(docs::FILE);
+    let mut out = FileCheck::default();
+    match integrity_findings(&file) {
+        Ok(findings) => findings.into_iter().for_each(|f| out.add(f)),
+        Err(e) => return failed(out, &file, &e),
+    }
+    match crate::docs_backup::count_checked(dir) {
+        Ok(rows) => out.rows = rows,
+        Err(e) => out.add(format!("{}: {e}", file.display())),
+    }
+    out
 }
 
 fn check_dialogs(dir: &Path) -> FileCheck {
@@ -315,6 +342,8 @@ pub struct Restored {
     /// no such package beside it.
     pub dialogs: Option<u64>,
     pub artifacts: Option<u64>,
+    /// Revisions restored from the `.docs` package.
+    pub docs: Option<u64>,
     /// [`check`] of the restored node.
     pub check: StoreReport,
     /// Whether the packages were compared with the backup run's receipt;
@@ -397,12 +426,16 @@ fn restore_into(backup: &Path, into: &Path, receipt: Option<&BackupOutcome>) -> 
             crate::artifact_backup::restore(&p, &artifacts::dir_beside(&db).unwrap_or_default())
         })
         .transpose()?;
+    let docs = sibling(crate::docs_backup::EXTENSION)
+        .map(|p| crate::docs_backup::restore(&p, &docs::dir_beside(&db).unwrap_or_default()))
+        .transpose()?;
     // A package lost between the first check and this copy is only seen
     // here: the restored inventory must be the one the receipt promised.
     if let Some(receipt) = receipt {
         let mismatches = inventory_mismatches([
             ("dialogs", expected_rows(&receipt.dialogs), dialogs),
             ("artifacts", expected_rows(&receipt.artifacts), artifacts),
+            ("docs", expected_rows(&receipt.docs), docs),
         ]);
         if !mismatches.is_empty() {
             return Err(StoreError::Invalid(format!(
@@ -422,6 +455,7 @@ fn restore_into(backup: &Path, into: &Path, receipt: Option<&BackupOutcome>) -> 
         memories: copied.rows,
         dialogs,
         artifacts,
+        docs,
         check,
         receipt_checked: receipt.is_some(),
     })
@@ -475,8 +509,8 @@ mod tests {
         dir
     }
 
-    /// A SQLite node at `<root>/memory.db` with two memories, two dialogs
-    /// and one artifact.
+    /// A SQLite node at `<root>/memory.db` with two memories, two dialogs,
+    /// one artifact and one document with two revisions.
     fn node(root: &Path) -> PathBuf {
         let db = root.join("memory.db");
         let live = Database::create_sqlite(&db).unwrap();
@@ -514,6 +548,10 @@ mod tests {
             ..NewArtifact::default()
         })
         .unwrap();
+        let mut docs = docs::DocLog::open(&docs::dir_beside(&db).unwrap()).unwrap();
+        let note = docs::DocPath::parse("notes/a.md").unwrap();
+        let first = docs.save(&note, "one", None, 10).unwrap().rev().id;
+        docs.save(&note, "two", Some(first), 20).unwrap();
         db
     }
 
@@ -525,6 +563,7 @@ mod tests {
         assert_eq!(report.store.rows, 2);
         assert_eq!(report.dialogs.unwrap().rows, 2);
         assert_eq!(report.artifacts.unwrap().rows, 1);
+        assert_eq!(report.docs.unwrap().rows, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -535,7 +574,7 @@ mod tests {
         let db = root.join("memory.db");
         drop(Database::create_sqlite(&db).unwrap());
         let report = check(&db).unwrap();
-        assert!(report.dialogs.is_none() && report.artifacts.is_none());
+        assert!(report.dialogs.is_none() && report.artifacts.is_none() && report.docs.is_none());
         assert_eq!(report.findings(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -579,17 +618,20 @@ mod tests {
         let backup = PathBuf::from(&outcome.path);
         assert!(backup.with_extension("dialogs").is_dir());
         assert!(backup.with_extension("artifacts").is_dir());
+        assert!(backup.with_extension("docs").is_dir());
 
         let into = root.join("restored");
         let restored = restore(&backup, &into, None).unwrap();
         assert_eq!(restored.memories, 2);
         assert_eq!(restored.dialogs, Some(2));
         assert_eq!(restored.artifacts, Some(1));
+        assert_eq!(restored.docs, Some(2));
         assert_eq!(restored.check.findings(), 0, "{:?}", restored.check);
         let report = check_backup(&backup, None).unwrap();
         assert_eq!(report.findings(), 0, "{report:?}");
         assert_eq!(report.dialogs.unwrap().rows, 2);
         assert_eq!(report.artifacts.unwrap().rows, 1);
+        assert_eq!(report.docs.unwrap().rows, 2);
         // A package that goes bad is a finding of the backup check, and a
         // restore of it fails and leaves nothing.
         let blob = BlobStore::new(backup.with_extension("dialogs").join("blobs"))
@@ -675,9 +717,11 @@ mod tests {
 
         // Main-only backups stay valid: the receipt says no companions.
         std::fs::remove_dir_all(backup.with_extension("dialogs")).unwrap();
+        std::fs::remove_dir_all(backup.with_extension("docs")).unwrap();
         let main_only = BackupOutcome {
             dialogs: DialogPackage::NoStore,
             artifacts: DialogPackage::NoStore,
+            docs: DialogPackage::NoStore,
             ..receipt.clone()
         };
         assert_eq!(
@@ -696,11 +740,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The documents package is judged like the others: lost, only the receipt
+    /// notices; a tampered body is a finding either way and refuses a restore.
+    #[test]
+    fn a_lost_or_tampered_docs_package_is_found() {
+        if !NO_REPLACE_RENAME {
+            return;
+        }
+        let root = scratch("docs_pkg");
+        let db = node(&root);
+        let live = Database::open_backend(
+            Box::new(crate::db::sqlite::SqliteTables::open_existing(&sqlite_dir(&db)).unwrap()),
+            Some(db.clone()),
+        )
+        .unwrap();
+        let receipt = crate::backup::create_backup(&live.store(), "docs").unwrap();
+        drop(live);
+        let backup = PathBuf::from(&receipt.path);
+        let package = backup.with_extension("docs");
+
+        let kept = root.join("docs-kept");
+        std::fs::rename(&package, &kept).unwrap();
+        assert_eq!(check_backup(&backup, None).unwrap().docs, None);
+        assert_eq!(check_backup(&backup, Some(&receipt)).unwrap().findings(), 1);
+        std::fs::rename(&kept, &package).unwrap();
+
+        let conn = rusqlite::Connection::open(package.join(docs::FILE)).unwrap();
+        conn.execute("UPDATE doc_rev SET body = 'x' WHERE body = 'one'", [])
+            .unwrap();
+        drop(conn);
+        let report = check_backup(&backup, None).unwrap();
+        assert_eq!(report.docs.unwrap().finding_count, 1);
+        let bad = root.join("restored");
+        assert!(restore(&backup, &bad, Some(&receipt)).is_err() && !bad.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The final comparison alone, deterministic: a companion that is gone
     /// by the time of the copy, one that appears, or a changed row count.
     #[test]
     fn the_restored_inventory_must_equal_the_receipts() {
-        let same = [("dialogs", Some(2), Some(2)), ("artifacts", None, None)];
+        let same = [
+            ("dialogs", Some(2), Some(2)),
+            ("artifacts", None, None),
+            ("docs", Some(4), Some(4)),
+        ];
         assert!(inventory_mismatches(same).is_empty());
         let lost = inventory_mismatches([("dialogs", Some(2), None), ("artifacts", None, None)]);
         assert_eq!(lost, ["dialogs: receipt says 2 rows, restored absent"]);

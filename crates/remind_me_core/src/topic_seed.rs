@@ -180,7 +180,8 @@ fn split_k(node: &ClusterNode, params: &SeedParams) -> usize {
 
 /// Merge each part under `min_part` members into the nearest part that is not
 /// small. Nothing changes when `min_part` is 0 or no part is small. When every
-/// part is small the node is not split: one part comes back.
+/// part is small they come back as one part holding every member, so the node
+/// is not split (the root alone keeps a single child) and no member is lost.
 fn fold_small(
     points: &[Vec<f32>],
     parts: Vec<(Vec<usize>, Vec<f32>)>,
@@ -193,7 +194,10 @@ fn fold_small(
         .into_iter()
         .partition(|(own, _)| own.len() >= min_part);
     if kept.is_empty() {
-        return small.into_iter().take(1).collect();
+        // One part holding every member: the node is not split, and none is lost.
+        let all: Vec<usize> = small.into_iter().flat_map(|(own, _)| own).collect();
+        let center = centroid(points, &all);
+        return vec![(all, center)];
     }
     for (own, _) in small {
         for p in own {
@@ -817,10 +821,14 @@ mod tests {
             parts,
             "none small, none changed"
         );
+        let all_small = fold_small(&points, parts, 50);
+        assert_eq!(all_small.len(), 1, "all small: not split");
+        let mut members = all_small[0].0.clone();
+        members.sort_unstable();
         assert_eq!(
-            fold_small(&points, parts, 50).len(),
-            1,
-            "all small: not split"
+            members,
+            (0..13).collect::<Vec<_>>(),
+            "and every member is kept"
         );
     }
 
