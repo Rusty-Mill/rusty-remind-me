@@ -8,6 +8,18 @@ Dated entries, newest first. One entry per merged pull request.
 - `topics rebalance` left about 80 parts of 1 to 7 members and 13 topics still over 300 on a hive scratch copy. Cause: farthest-first seeding picks outliers as seeds, so each level peeled a few strays into parts of their own until the depth cap. A split now seeds only from the most typical three quarters of a topic's members (strays still join the nearest part), and a part under 25 members (`MIN_PART`) joins its nearest sibling. `topics seed` is unchanged (`SeedParams::min_part` defaults to 0).
 - Not measured on real data yet: the acceptance (no topic over 300, none undersized) needs another hive scratch run before `--apply` on the live store.
 
+## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
+
+### Changed
+- `export --template decisions` renders four columns: D, Date, Decision and Why. Rejected, Tag, Status, Superseded by and Source are gone, so no Claude message id, memory id, capture id or backup file name reaches a committed file. With `--include-superseded` a fifth Status column says `superseded by D<n>` (by number only, never a memory id).
+- `export --template questions` shows `—` instead of a memory id for a question or an answering decision with no number. Numbered lines are unchanged.
+- Pointer ids quoted inside Decision, Why and question text (content, options, interim, recommend) are masked as they render (D1203, answers Q1043). `cmsg_`, `mem_`, `cap_`, `user_`, `session_`, `chan_` or `file_` followed by 16 or more letters and digits becomes `[message id]`, `[memory id]`, `[capture id]` and so on, and a code span holding only the id loses its backticks. A backup label written as `<label>-<YYYYMMDDTHHMMSS[digits]Z>` with optional `.ext` parts (the names `admin backup` and the dialog passes write) becomes `[backup]`. Field names such as `capture_id`, short test ids, ISO dates and ordinary hyphenated words stay. Only these patterns are masked; any other pointer written in prose still shows, so a regenerated file needs an acceptance scan for known labels before it is published. The stored text is never changed, and `decisions import` counts a row as unchanged when it matches the stored text as masked.
+- The seal and `--check` are unchanged. `decisions_jsonl` (read by jev, not committed) is unchanged. `decisions import` still reads older files with a Source column.
+- Not in this PR: regenerating `docs/handoff/DECISIONS.md` and `OPEN_QUESTIONS.md`, which only hive can do. Until then, `--check` against the old files reports them stale.
+
+### Tests
+- `decisions_log_test`: no source, capture, card, user, backup, tag or rejected text reaches a row; a superseded row names a numbered replacement and only its status for an unnumbered one; an unnumbered question and answer show `—`; ids in decision, why and question text are masked and the files stay sealed. The export → import round trip still plans every row as unchanged, masked rows included, and an edited masked row still plans as changed. Unit tests for `mask_pointers`: ids at the start, end and inside code spans; synthetic backup labels in prose, code spans and paths, in Decision and Why cells; text with no id, field names, short ids, ISO dates and hyphenated words unchanged.
+
 ## 2026-12-19 — decision and question candidates from saved sessions (card #1878, D1192, D1196)
 
 ### Added

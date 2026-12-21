@@ -1739,14 +1739,25 @@ fn place(
 fn difference(memory: &Memory, entry: &LogEntry) -> Option<&'static str> {
     // Both sides drop the same validated opening definition, so a row the
     // file writes as `D1: ...` reads as unchanged once stored that way.
+    // A public export masks pointer ids (D1201, D1203), so the file's words
+    // may match the stored text as masked rather than as stored.
     let project = memory.project.as_deref().unwrap_or("");
-    let stored = words(without_ref(&memory.content, &entry.decision_ref, project));
     let statement = entry.statement();
-    if stored != words(without_ref(&statement, &entry.decision_ref, project)) {
+    let file = words(without_ref(&statement, &entry.decision_ref, project));
+    let same = |stored: &str| {
+        let masked = crate::decisions_log::mask_pointers(stored);
+        words(without_ref(stored, &entry.decision_ref, project)) == file
+            || words(without_ref(&masked, &entry.decision_ref, project)) == file
+    };
+    if !same(&memory.content) {
         return Some("decision text differs");
     }
+    let file_why_words = words(entry.rationale.as_deref().unwrap_or(""));
     let stored_why = metadata_rationale(memory)
-        .map(words)
+        .map(|why| match words(why) {
+            plain if plain == file_why_words => plain,
+            _ => words(&crate::decisions_log::mask_pointers(why)),
+        })
         .filter(|w| !w.is_empty());
     let file_why = entry
         .rationale
