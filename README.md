@@ -901,8 +901,19 @@ MIT License. See [LICENSE](LICENSE) for details.
 `rusty-remind-me export --template decisions --project <p> [--out <path>]`
 renders a project's decision memories as a markdown decisions log, deterministic
 so a regenerated file diffs cleanly. Add `--include-superseded` to keep replaced
-decisions, marked with what replaced them. Columns are D, Date, Decision,
-Rationale, Rejected, Tag, Status, Superseded by and Source; rows with a
+decisions, with a Status column that names the replacement by number. The
+file is committed to public repos, so its columns are only D, Date, Decision
+and Why (D1201): tag, rejected options, source pointers and memory ids stay in
+remind-me. Pointer ids quoted inside the decision, why or question text
+(`cmsg_`, `mem_`, `cap_`, `user_`, `session_`, `chan_`, `file_` followed by
+an id of 16 or more letters and digits) render as `[message id]`,
+`[memory id]` and so on, and a backup label written as
+`<label>-<YYYYMMDDTHHMMSS[digits]Z>[.ext]` (`admin backup` and dialog-pass
+names) renders as `[backup]`; the stored text keeps them (D1203). Only those
+patterns are masked: other pointers written in prose still show, so check a
+regenerated file for known labels before publishing it. The questions list
+likewise shows `—`, not a memory id, for a question or answering decision with
+no number. Rows with a
 `D<n>` ref come first, by number, then the rest by date. Each row is dated by
 its event time (`metadata.occurred_at`) when it has one; an imported row with
 no logged day shows `—`. The Decision cell holds the whole decision on one
