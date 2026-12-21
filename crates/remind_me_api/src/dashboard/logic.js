@@ -230,6 +230,7 @@ const NAV = [
   { id: "timeline", label: "Timeline", words: ["journal", "history", "days"] },
   { id: "decisions", label: "Decisions", words: ["decided", "choices"] },
   { id: "questions", label: "Questions", words: ["asked", "open questions", "blocking"] },
+  { id: "candidates", label: "Candidates", words: ["held back", "found", "keep", "drop", "review"] },
   { id: "wiki", label: "Wiki", words: ["pages", "notes", "compile"] },
   // Route id stays `sources` so `#sources-<capture id>` links keep working (#1715).
   { id: "sources", label: "Dialogs", words: ["sources", "captures", "conversations", "transcripts"] },

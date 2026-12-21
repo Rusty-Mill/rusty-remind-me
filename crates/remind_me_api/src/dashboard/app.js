@@ -19,6 +19,7 @@ const SCREENS = {
   timeline: { main: timelineView, side: timelineSide, byProject: true },
   decisions: { main: decisionsView, byProject: true },
   questions: { main: questionsView, byProject: true },
+  candidates: { main: candidatesView, byProject: true },
   wiki: { main: wikiView, side: wikiSide },
   sources: { main: dialogsView },
   admin: { main: adminView },
@@ -36,7 +37,7 @@ function go(view, arg = "") {
 }
 
 /** What each view reads the first time it is shown (#1728). Views that load
- * themselves from their render (Timeline, Decisions, Questions, Explore's
+ * themselves from their render (Timeline, Decisions, Questions, Candidates, Explore's
  * sky) and Today and Item (applyRoute) are not listed. Writes refresh
  * through loadMemories. */
 const VIEW_LOADS = {
