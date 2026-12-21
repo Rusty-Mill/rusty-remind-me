@@ -206,8 +206,8 @@ MCP surface is not here: release is CLI-only for the same reason (D203, a new to
 
 PR 3 (the run's surface): `remind_me_candidates` (`pipeline` group; `due`, `add`, `scanned`), the cutoff
 `REMIND_ME_CANDIDATES_SINCE` (scan off while unset), and `docs/routines/decision-candidates.md` with the enforced
-token budget. Not built: the read-only dashboard screen (the CLI list is enough to start; D1192 puts the dashboard
-buttons after its identity is settled), and `candidate.similar` hints on the list. Scheduling the run itself is
+token budget. The read-only dashboard screen (`#candidates`, `GET /api/candidates`) shows the held list with the keep and drop
+commands; dashboard buttons wait for its identity (D1192). Scheduling the run itself is
 the owner's step: set the cutoff on the server, then create the scheduled task from the routine file.
 
 ## Build plan (three PRs, each with tests)

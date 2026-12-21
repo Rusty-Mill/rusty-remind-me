@@ -36,6 +36,17 @@ fn a_get_route_is_open_when_no_key_is_configured() {
 }
 
 #[test]
+fn the_candidates_route_is_refused_with_no_key_configured() {
+    let (server, root) = server("candidates-closed");
+    let response = get(&server, "/api/candidates");
+    assert_eq!(response.status, 401, "{}", response.body);
+    assert!(!response.body.contains("quote"), "{}", response.body);
+    // Other reads stay open in this mode; only the candidates route closes.
+    assert_eq!(get(&server, "/api/stats").status, 200);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_mutating_route_is_refused_with_no_key_configured() {
     let (server, root) = server("write-closed");
     let response = unauthed_json(&server, "POST", "/api/memories", r#"{"content":"x"}"#);

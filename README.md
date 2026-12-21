@@ -821,6 +821,7 @@ surfaces):
 | ------ | -------- | ----------- |
 | `GET` | `/health` | Server health check — `{"status": "ok", "version": "0.1.0"}` |
 | `GET` | `/api/stats` | Dashboard-level memory statistics |
+| `GET` | `/api/candidates` | Held-back decision and question candidates from the daily run, stated before inferred (`?project=` narrows). Needs a credential of scope `read-write` or `admin` (401 with no key configured, 403 for a `read` key). Read-only: keep and drop are the `candidates` CLI |
 | `GET` | `/api/memories` | List memories |
 | `POST` | `/api/memories` | Store a new memory (`MemoryAddInput` JSON body). Optional `project` (blank is unset) and `memory_type` work as on `remind_me_add`; an invalid kind, or a `decision` without `metadata.rationale`, is a 400 |
 | `GET` | `/api/memories/{memory_id}` | Fetch one memory by ID, with its `version` |
