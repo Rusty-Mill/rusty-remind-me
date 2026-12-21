@@ -2390,11 +2390,11 @@ fn an_exported_log_plans_back_as_unchanged() {
     .unwrap();
     let parsed = parse_log(&log.markdown);
     let by_ref = |r: &str| parsed.entries.iter().find(|e| e.decision_ref == r).unwrap();
-    assert_eq!(
-        by_ref("D1").source.as_deref(),
-        Some("Nano, thread: \"yes\" · `src`")
-    );
-    assert_eq!(by_ref("D2").source, None, "the ids alone are not a source");
+    // The public log carries no source, tag or rejected cell (D1201), so the
+    // plan has nothing to compare them with and leaves the stored ones be.
+    assert_eq!(by_ref("D1").source, None, "the source stays in remind-me");
+    assert_eq!(by_ref("D1").tag, None);
+    assert_eq!(by_ref("D1").rejected, None);
     assert_eq!(by_ref("D2").date, None, "a dash is no day");
     assert_eq!(by_ref("D10").tag, None);
     assert_eq!(
@@ -2694,4 +2694,46 @@ fn normalize_never_retypes_a_numbered_question() {
         .map(|r| (r.id.as_str(), r.note.as_str()))
         .collect();
     assert_eq!(notes, [("q-a", "holds a global number: its type stays")]);
+}
+
+// -- masked pointers round trip (D1203) ---------------------------------------
+
+#[test]
+fn a_log_with_masked_ids_plans_back_as_unchanged_and_still_sees_edits() {
+    use remind_me_core::decisions_log::{export, DecisionsQuery};
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let memories = Memories::new(&store);
+    memories
+        .insert(&decision(
+            "m-1",
+            "rusty-remind-me",
+            "Nano said yes (message cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24) \
+             after backup manual-20990101T000000123456Z.",
+            json!({"decision_ref": "D1",
+                   "rationale": "see `mem_6af73a8e794c43edb2f893d46ae09166` and \
+                                 `pre-backfill-20990101T000000Z.dialogs`"}),
+        ))
+        .unwrap();
+    let query = DecisionsQuery {
+        project: "rusty-remind-me".into(),
+        include_superseded: false,
+        filter: None,
+    };
+    let markdown = export(&store, &query).unwrap().markdown;
+    assert!(
+        markdown.contains(
+            "| D1 | 2026-11-01 | Nano said yes (message [message id]) after backup [backup]. \
+             | see [memory id] and [backup] |"
+        ),
+        "{markdown}"
+    );
+    let live = memories.live_of_type("decision").unwrap();
+    let plan = plan_import(&parse_log(&markdown), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.unchanged.len(), 1, "{}", render_import(&plan));
+
+    let edited = markdown.replace("Nano said yes", "Nano said no");
+    let plan = plan_import(&parse_log(&edited), "rusty-remind-me", "d.md", &live);
+    assert_eq!(plan.changed.len(), 1, "{}", render_import(&plan));
+    assert_eq!(plan.changed[0].note, "decision text differs");
 }
