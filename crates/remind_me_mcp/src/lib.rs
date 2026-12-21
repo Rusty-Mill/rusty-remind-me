@@ -1772,6 +1772,103 @@ impl McpServer {
                             }
                         }
                     }
+                    "remind_me_candidates" => {
+                        let text = |value: serde_json::Value| json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap() }] });
+                        let fail = |message: String| json!({ "isError": true, "content": [{ "type": "text", "text": format!("Candidates error: {message}") }] });
+                        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                        match action {
+                            "due" => match remind_me_core::candidates::since_from_env() {
+                                Err(e) => fail(e.to_string()),
+                                Ok(None) => text(json!({
+                                    "enabled": false,
+                                    "reason": format!("{} is not set, so no dialog is scanned", remind_me_core::candidates::SINCE_ENV),
+                                    "dialogs": [],
+                                })),
+                                Ok(Some(since)) => {
+                                    let limit = args
+                                        .get("limit")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(20)
+                                        .clamp(1, 100)
+                                        as usize;
+                                    let idle = args
+                                        .get("idle_minutes")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(60)
+                                        .min(u64::from(u32::MAX))
+                                        as u32;
+                                    match remind_me_core::candidates::due_now(
+                                        &store, since, idle, limit,
+                                    ) {
+                                        Ok(dialogs) => text(
+                                            json!({ "enabled": true, "since": since, "dialogs": dialogs }),
+                                        ),
+                                        Err(e) => fail(e.to_string()),
+                                    }
+                                }
+                            },
+                            "add" => match serde_json::from_value::<
+                                remind_me_core::candidates::CandidateInput,
+                            >(args.clone())
+                            {
+                                Ok(input) => match remind_me_core::candidates::since_from_env() {
+                                    Ok(Some(since)) => {
+                                        match remind_me_core::candidates::add_since(
+                                            &store,
+                                            &input,
+                                            Some(since),
+                                        ) {
+                                            Ok(added) => {
+                                                text(serde_json::to_value(added).unwrap())
+                                            }
+                                            Err(e) => fail(e.to_string()),
+                                        }
+                                    }
+                                    Ok(None) => fail(
+                                        "candidate scanning is off: REMIND_ME_CANDIDATES_SINCE is not set"
+                                            .to_string(),
+                                    ),
+                                    Err(e) => fail(e.to_string()),
+                                },
+                                Err(e) => fail(format!("invalid candidate: {e}")),
+                            },
+                            "scanned" => {
+                                let field = |k: &str| {
+                                    args.get(k)
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                };
+                                match (field("dialog_id"), field("revision")) {
+                                    (Some(dialog_id), Some(revision)) => {
+                                        match remind_me_core::candidates::since_from_env() {
+                                            Ok(Some(since)) => {
+                                                match remind_me_core::candidates::mark_scanned(
+                                                    &store,
+                                                    dialog_id,
+                                                    revision,
+                                                    Some(since),
+                                                ) {
+                                                    Ok(()) => text(
+                                                        json!({ "scanned": dialog_id, "revision": revision }),
+                                                    ),
+                                                    Err(e) => fail(e.to_string()),
+                                                }
+                                            }
+                                            Ok(None) => fail(
+                                                "candidate scanning is off: REMIND_ME_CANDIDATES_SINCE is not set"
+                                                    .to_string(),
+                                            ),
+                                            Err(e) => fail(e.to_string()),
+                                        }
+                                    }
+                                    _ => fail("scanned needs dialog_id and revision".to_string()),
+                                }
+                            }
+                            other => {
+                                fail(format!("unknown action {other:?}: use due, add or scanned"))
+                            }
+                        }
+                    }
                     "remind_me_skeleton_write" => {
                         let parsed: std::result::Result<remind_me_core::SkeletonWriteInput, _> =
                             serde_json::from_value(args.clone());
@@ -3448,6 +3545,27 @@ fn handler_table(req_id: Value) -> Value {
                             "limit": { "type": "integer", "minimum": 1, "default": 10, "description": "When listing, how many sessions." },
                             "response_format": { "type": "string", "enum": ["markdown", "json"] }
                         }
+                    }
+                },
+                {
+                    "name": "remind_me_candidates",
+                    "description": "remind-me pipeline: find decisions and questions in saved sessions and hold them back for a person to keep or drop. action=due lists settled dialogs not yet scanned (empty until REMIND_ME_CANDIDATES_SINCE is set; each has est_tokens for your budget). action=add writes one candidate from a verbatim quote of the dialog; it is quarantined, has no D or Q number, and the server, not you, decides whether the words are stated or inferred. A claim already live in the log, or one a person dropped, is skipped. action=scanned records that a dialog revision was read. You cannot keep, drop or number a candidate; a person does that with `rusty-remind-me candidates`.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "action": { "type": "string", "enum": ["due", "add", "scanned"] },
+                            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "due: most dialogs to list" },
+                            "idle_minutes": { "type": "integer", "minimum": 0, "default": 60, "description": "due: leave dialogs changed more recently than this" },
+                            "capture_id": { "type": "string", "description": "add: the dialog's capture" },
+                            "dialog_id": { "type": "string", "description": "add (optional), scanned (required): the dialog row due returned as id (a continuation has its own); add defaults to the capture's first row" },
+                            "kind": { "type": "string", "enum": ["decision", "question"], "description": "add" },
+                            "content": { "type": "string", "description": "add: the decision or question, one self-contained sentence" },
+                            "quote": { "type": "string", "description": "add: a verbatim span of the dialog that supports it" },
+                            "rationale": { "type": "string", "description": "add: why, required for a decision" },
+                            "blocking": { "type": "boolean", "description": "add: whether something waits on it, required for a question" },
+                            "revision": { "type": "string", "description": "scanned: the revision due returned" }
+                        },
+                        "required": ["action"]
                     }
                 },
                 {
@@ -5635,6 +5753,42 @@ mod tests {
             found
         );
         assert!(text_of(&found).contains("the plan is to ship"));
+    }
+
+    #[test]
+    fn candidates_tool_is_scan_off_until_a_cutoff_and_refuses_bad_calls() {
+        let server = McpServer::new(Database::open_in_memory().unwrap());
+
+        let due = call(&server, "remind_me_candidates", json!({"action": "due"}));
+        assert_ne!(due["isError"], true, "{due}");
+        let body: Value = serde_json::from_str(&text_of(&due)).unwrap();
+        assert_eq!(
+            body["enabled"], false,
+            "scan is off without a cutoff: {body}"
+        );
+        assert_eq!(body["dialogs"], json!([]));
+
+        let add = call(
+            &server,
+            "remind_me_candidates",
+            json!({"action": "add", "capture_id": "cap_missing", "kind": "decision",
+                   "content": "Use SQLite", "quote": "use SQLite", "rationale": "simpler"}),
+        );
+        assert_eq!(add["isError"], true);
+        assert!(
+            text_of(&add).contains("scanning is off"),
+            "add is refused while the cutoff is unset: {}",
+            text_of(&add)
+        );
+
+        for bad in [
+            json!({"action": "keep"}),
+            json!({"action": "add", "capture_id": "c"}),
+            json!({"action": "scanned", "dialog_id": "d"}),
+        ] {
+            let out = call(&server, "remind_me_candidates", bad.clone());
+            assert_eq!(out["isError"], true, "{bad}");
+        }
     }
 
     #[test]

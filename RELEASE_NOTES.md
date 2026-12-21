@@ -2,6 +2,26 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
+
+### Changed
+- `export --template decisions` renders four columns: D, Date, Decision and Why. Rejected, Tag, Status, Superseded by and Source are gone, so no Claude message id, memory id, capture id or backup file name reaches a committed file. With `--include-superseded` a fifth Status column says `superseded by D<n>` (by number only, never a memory id).
+- `export --template questions` shows `—` instead of a memory id for a question or an answering decision with no number. Numbered lines are unchanged.
+- Pointer ids quoted inside Decision, Why and question text (content, options, interim, recommend) are masked as they render (D1203, answers Q1043). `cmsg_`, `mem_`, `cap_`, `user_`, `session_`, `chan_` or `file_` followed by 16 or more letters and digits becomes `[message id]`, `[memory id]`, `[capture id]` and so on, and a code span holding only the id loses its backticks. A backup label written as `<label>-<YYYYMMDDTHHMMSS[digits]Z>` with optional `.ext` parts (the names `admin backup` and the dialog passes write) becomes `[backup]`. Field names such as `capture_id`, short test ids, ISO dates and ordinary hyphenated words stay. Only these patterns are masked; any other pointer written in prose still shows, so a regenerated file needs an acceptance scan for known labels before it is published. The stored text is never changed, and `decisions import` counts a row as unchanged when it matches the stored text as masked.
+- The seal and `--check` are unchanged. `decisions_jsonl` (read by jev, not committed) is unchanged. `decisions import` still reads older files with a Source column.
+- Not in this PR: regenerating `docs/handoff/DECISIONS.md` and `OPEN_QUESTIONS.md`, which only hive can do. Until then, `--check` against the old files reports them stale.
+
+### Tests
+- `decisions_log_test`: no source, capture, card, user, backup, tag or rejected text reaches a row; a superseded row names a numbered replacement and only its status for an unnumbered one; an unnumbered question and answer show `—`; ids in decision, why and question text are masked and the files stay sealed. The export → import round trip still plans every row as unchanged, masked rows included, and an edited masked row still plans as changed. Unit tests for `mask_pointers`: ids at the start, end and inside code spans; synthetic backup labels in prose, code spans and paths, in Decision and Why cells; text with no id, field names, short ids, ISO dates and hyphenated words unchanged.
+
+## 2026-12-19 — decision and question candidates from saved sessions (card #1878, D1192, D1196)
+
+### Added
+- Held-back candidates: a scheduled Claude run proposes decisions and questions found in settled sessions. Each is a quarantined `decision` or `question` with no D or Q number, a verbatim quote and a pointer to its dialog. The server decides `stated` or `inferred`: only a plain `user` turn of a trusted dialog, with no harness envelope and no assistant echo, is `stated`. Sensitive dialogs are never read, and a claim already live in the log or one you dropped is skipped. Design: `docs/design/decision-candidates.md`.
+- `rusty-remind-me candidates list|keep|drop`, human tier only. `keep` issues the next global number in one transaction, lifts the hold and tags the row `stated` or `agreed`; the project must be registered.
+- One new MCP tool, `remind_me_candidates` (group `pipeline`; actions `due`, `add`, `scanned`), approved as D1196. It cannot keep, drop or number a candidate. The scan is off until `REMIND_ME_CANDIDATES_SINCE` (RFC 3339) is set; nothing before that date is read (D1192: no backfill).
+- `docs/routines/decision-candidates.md`: the run's prompt, schedule and token budget.
+
 ## 2026-12-19 — documents store backup: the `.docs` package, check, verify and restore (#1884, ADR-0044)
 
 ### Added
@@ -13,6 +33,7 @@ Dated entries, newest first. One entry per merged pull request.
 - `docs_backup` unit tests: round trip with history (an edit and a delete come back), tampered body, changed move lineage with every other field equal, dropped manifest row, bad manifest, damaged file, empty store, missing parent.
 - `store_tools` drill: a full backup restores main, dialogs, artifacts and docs with a clean check; a lost or tampered `.docs` package is found, with and without a receipt.
 - No live change: nothing writes `docs.sqlite3` on a host until a surface exists.
+
 
 ## 2026-12-19 — documents store: `<db>.docs/docs.sqlite3` through the vmd `DocStore` port (#1884, ADR-0044)
 

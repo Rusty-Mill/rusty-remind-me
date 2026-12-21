@@ -10,6 +10,11 @@
 //! An `answers` entry of Q1001 and up names a global question in any
 //! project; a bare legacy `Q49` names Q49 of the decision's own project,
 //! and `"<project> Q49"` another project's.
+//!
+//! The file is committed to public repos, so a line shows only the
+//! question's number, date, blocking, text, options, interim and
+//! recommendation, or what answered it (D1201). A question or answering
+//! decision with no number shows `—`, never its memory id.
 
 use std::collections::HashSet;
 
@@ -17,7 +22,8 @@ use crate::db::memories::Memories;
 use crate::db::Store;
 use crate::decision_ref::Log;
 use crate::decisions_log::{
-    cell, code, code_span, day, event_day, is_live, metadata_str, shell_quote, DecisionsLog,
+    cell, code_span, day, event_day, is_live, mask_pointers, metadata_str, shell_quote,
+    DecisionsLog,
 };
 use crate::export_filter::ExportFilter;
 use crate::models::Memory;
@@ -26,11 +32,14 @@ use crate::models::Memory;
 pub const GLOBAL_LINE: &str =
     "Q1001 and up are global; lower numbers are this project's legacy numbers.";
 
+/// Placeholder for a missing number.
+const NONE: &str = "—";
+
 /// Where a question stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
     Open,
-    /// The refs (or ids) of the live decisions answering it.
+    /// The refs of the live decisions answering it (`—` for one with none).
     Answered(Vec<String>),
     Abandoned,
 }
@@ -160,7 +169,7 @@ fn state(question: &Memory, answering: &[&Memory], ambiguous: &TextRefs) -> Stat
     let by: Vec<String> = answering
         .iter()
         .filter(|d| answers(d, question, ambiguous))
-        .map(|d| metadata_str(d, Log::Decision.key()).map_or_else(|| code(&d.id), cell))
+        .map(|d| metadata_str(d, Log::Decision.key()).map_or_else(|| NONE.to_string(), cell))
         .collect();
     if !by.is_empty() {
         return State::Answered(by);
@@ -257,7 +266,7 @@ fn blocking_cell(question: &Memory) -> Option<String> {
 /// abandoned` when abandoned.
 fn line(question: &Memory, state: &State) -> String {
     let reference =
-        metadata_str(question, Log::Question.key()).map_or_else(|| code(&question.id), cell);
+        metadata_str(question, Log::Question.key()).map_or_else(|| NONE.to_string(), cell);
     match state {
         State::Answered(by) => format!("- [x] {reference} → {}\n", by.join(", ")),
         State::Abandoned => format!("- [x] {reference} → abandoned\n"),
@@ -276,7 +285,8 @@ fn line(question: &Memory, state: &State) -> String {
             let extras: Vec<String> = ["options", "interim", "recommend"]
                 .into_iter()
                 .filter_map(|key| {
-                    metadata_str(question, key).map(|v| format!("{key}: {}", cell(v)))
+                    metadata_str(question, key)
+                        .map(|v| format!("{key}: {}", cell(&mask_pointers(v))))
                 })
                 .collect();
             let extras = match extras.is_empty() {
@@ -285,7 +295,7 @@ fn line(question: &Memory, state: &State) -> String {
             };
             format!(
                 "- [ ] {reference}{when}: {}{extras}\n",
-                cell(&question.content)
+                cell(&mask_pointers(&question.content))
             )
         }
     }

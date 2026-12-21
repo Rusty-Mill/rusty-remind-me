@@ -130,7 +130,7 @@ pick up a new stdio server until it restarts.
 | Group | Tools |
 | --- | --- |
 | `core` (always on) | search, brief, get, add, update, delete, auto_capture, resolve, entity, digest, server_status |
-| `pipeline` | queue and the refinement steps it feeds: decompose, annotate, normalize_apply, reclassify, promote, consolidate, feedback, entity_upsert, entity_traverse, persona, provenance, skeleton_read, skeleton_write, revert, project |
+| `pipeline` | queue and the refinement steps it feeds: candidates, decompose, annotate, normalize_apply, reclassify, promote, consolidate, feedback, entity_upsert, entity_traverse, persona, provenance, skeleton_read, skeleton_write, revert, project |
 | `wiki` | wiki_read, wiki_write, wiki_delete, wiki_compile |
 | `import` | import, undo_import, capture_transcript |
 | `admin` | backup, reindex, archive_prune, export_memories, revoke_clients, api_key (also `rusty-remind-me admin <verb>`; `self-update` is CLI-only) |
@@ -634,6 +634,15 @@ rusty-remind-me quarantine release mem_4b307c2bd6ec4deb8c891a4b28cc592a
 ```
 A model or hook that sets `quarantined: false` is refused, and a metadata replacement or a revert that leaves the keys out keeps them. Whatever the capture-only token rewrites, such as a session summary, is held again, and a held fact is never promotion evidence.
 
+#### Decision and question candidates
+Candidates are decisions and questions proposed from saved sessions and held back (quarantined, no D or Q number) until a person reviews them (`docs/design/decision-candidates.md`, D1167, D1192). Only a person can decide, from the CLI:
+```bash
+rusty-remind-me candidates list
+rusty-remind-me candidates keep mem_... "Nano, CLI, 2026-12-19"
+rusty-remind-me candidates drop mem_... "not a decision"
+```
+`keep` issues the next global number in the same transaction, lifts the hold, and tags the row `stated` (the server found the words in your own turn) or `agreed` (an inference you approved); the project must be registered. `drop` keeps the row so the same claim is not proposed again. A model or hook is refused.
+
 ### 9. Knowledge Graph Entity Management
 Upserts an entity with optional category/kind classification:
 ```bash
@@ -891,8 +900,19 @@ MIT License. See [LICENSE](LICENSE) for details.
 `rusty-remind-me export --template decisions --project <p> [--out <path>]`
 renders a project's decision memories as a markdown decisions log, deterministic
 so a regenerated file diffs cleanly. Add `--include-superseded` to keep replaced
-decisions, marked with what replaced them. Columns are D, Date, Decision,
-Rationale, Rejected, Tag, Status, Superseded by and Source; rows with a
+decisions, with a Status column that names the replacement by number. The
+file is committed to public repos, so its columns are only D, Date, Decision
+and Why (D1201): tag, rejected options, source pointers and memory ids stay in
+remind-me. Pointer ids quoted inside the decision, why or question text
+(`cmsg_`, `mem_`, `cap_`, `user_`, `session_`, `chan_`, `file_` followed by
+an id of 16 or more letters and digits) render as `[message id]`,
+`[memory id]` and so on, and a backup label written as
+`<label>-<YYYYMMDDTHHMMSS[digits]Z>[.ext]` (`admin backup` and dialog-pass
+names) renders as `[backup]`; the stored text keeps them (D1203). Only those
+patterns are masked: other pointers written in prose still show, so check a
+regenerated file for known labels before publishing it. The questions list
+likewise shows `—`, not a memory id, for a question or answering decision with
+no number. Rows with a
 `D<n>` ref come first, by number, then the rest by date. Each row is dated by
 its event time (`metadata.occurred_at`) when it has one; an imported row with
 no logged day shows `—`. The Decision cell holds the whole decision on one
