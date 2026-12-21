@@ -24,7 +24,6 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Tests
 - `tests/dialog_strip_test.rs`: a dialog revision with text is counted with its bytes, an empty one and a non-dialog revision are not, findings stay 0 and the digest does not change; the apply's plan carries no count and strips as before; a legacy report reads as not counted, and measured zero and non-zero fixtures read back exactly.
-
 ## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
 
 ### Changed
@@ -696,7 +695,6 @@ Builds on the trust-tier module from the entry below.
 ### Tests
 - Unit: tier ordering and prefix mapping, unset and unrecognised writers, the capture-token pin and a look-alike, weights (defaults, partial overrides, refusals), the three config states; quarantine on write and edit (forged records, replacements, releases by each tier, bad flags).
 - `tests/quarantine_test.rs`: search excludes and `include_quarantined` restores; listing count agrees with the page; capture-token writes held, dialogs not; a bad flag refused at write; only a person releases, by update or the release call; a higher tier outranks an otherwise equal hit; decomposed facts from a capture-token session are held and supersede nothing; expansions; a revert keeps the hold; a held fact is refused as promotion evidence; a capture-token summary refresh is held again; the paged API search leaves held memories out; an annotated held fact supersedes nothing; a direct metadata edit keeps the hold and a model cannot release through it.
-
 ## 2026-12-01 — Writer trust tiers, library slice (Mill Board #1442, D201)
 
 ### Added
@@ -837,7 +835,6 @@ Builds on the trust-tier module from the entry below.
 
 ### Tests
 - Event time dates a decision ahead of `valid_from` and the logged day, a point time is taken as its UTC day, and a malformed one falls back. An import row with a Date gets the day span and one without gets none. The header carries the command, with `--include-superseded` when asked; projects with spaces, shell syntax, a quote, a backtick or a newline stay one literal argument and keep the code span intact (compared as text, never run). `--check` flags a missing file and a hand edit, passes a freshly written one, and never writes; `--check` without `--out` is refused. - Only live decisions come back for `decision`, a type with no rows returns nothing, a blank value is unset, a window listing is narrowed too, and an unknown value is refused with the allowed list.
-
 ## 2026-11-29 — Dated dialog listing is bounded by the dialog store (Mill Board #1650, D172, D175)
 
 ### Changed
@@ -1226,7 +1223,6 @@ Builds on the trust-tier module from the entry below.
 
 ### Tests
 - Fold parsing (blank side, same spelling, two different projects refused); fold sets (ambiguous, inverse, chained, cyclic refused) and a second apply that renames nothing; a respell skipped after an intervening project edit to another fold's spelling; respell matches the exact spelling, any type, and honours `--project`; one apply run respells, retypes and adds a ref to a row folded in the same run, leaves no-rationale and claim rows alone, schedules no review, records a revision, and a second run does nothing; CLI parsing of repeated `--fold` and its refusals.
-
 ## 2026-11-26 — Shadow-write captured dialogs to the dialog store (Mill Board #528, D82)
 
 ### Added
@@ -4858,7 +4854,6 @@ the reference rather than hand-edited, per ADR-0007.
 - `Request::query_bool_default_false` is deliberately not the negation of
   `query_bool_default_true`: a bare `?include_deleted` with no value reads as
   *on*, which is how a query-string flag is normally written.
-
 ## 2026-08-05 — `clear_superseded` on `remind_me_update` (#174)
 
 ### Added
@@ -4889,7 +4884,6 @@ the reference rather than hand-edited, per ADR-0007.
   *name* and reported 61/61. A follow-up pass comparing every reference
   `*Input` model's fields against this crate's structs found this and three
   siblings (#175, #176, #177). Name-matching alone is not a parity check.
-
 ## 2026-08-05 — Sidecar processes (#169)
 
 ### Added
@@ -4930,7 +4924,6 @@ the reference rather than hand-edited, per ADR-0007.
   exactly this as its issue #139.
 - Sidecar stdio is detached. A child writing to the MCP server's stdout would
   corrupt the JSON-RPC stream, which is the one unrecoverable failure here.
-
 ## 2026-08-05 — Fix a ~50% flake in the recalibration boundary test (#180)
 
 ### Fixed
@@ -4998,7 +4991,6 @@ the reference rather than hand-edited, per ADR-0007.
   seconds.
 - `server_status` counts the status call itself in `calls_in_flight`; the
   reference does the same, since its own `arm()` is active during the call.
-
 ## 2026-08-05 — The `list` CLI subcommand (#167)
 
 ### Added
@@ -6181,7 +6173,6 @@ were present here as well.
   addendum for how the reference's `memories_vec`-recreation-on-mismatch and
   ANN-index-invalidation steps were adapted to this crate's own
   `vec_embeddings` table and its lack of an ANN index.
-
 ## 2026-08-01 — Pre-migration snapshot guard (#95)
 
 ### Added
