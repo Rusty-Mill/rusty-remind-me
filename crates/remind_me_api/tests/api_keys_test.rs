@@ -438,3 +438,31 @@ fn a_registered_key_name_stamps_its_client() {
     assert_eq!(response.json()["client"], "dashboard");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_candidates_route_needs_a_read_write_key() {
+    let _guard = env_lock().lock().unwrap();
+    let _store = Store::new("candidates");
+    let read = api_keys::create_key("viewer", SCOPE_READ).unwrap();
+    let write = api_keys::create_key("editor", SCOPE_READ_WRITE).unwrap();
+    let admin = api_keys::create_key("owner", api_keys::SCOPE_ADMIN).unwrap();
+    let (server, root) = authed_server("candidates-scopes");
+    let get = |auth: Option<&str>| call(&server, "GET", "/api/candidates", auth, None, "");
+
+    assert_eq!(get(None).status, 401, "no credential");
+    assert_eq!(get(Some("Bearer wrong")).status, 401, "unknown key");
+    let refused = get(Some(&bearer(&read)));
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("scope=read"), "{}", refused.body);
+    assert_eq!(get(Some(&bearer(&write))).status, 200);
+    assert_eq!(get(Some(&bearer(&admin))).status, 200);
+    assert_eq!(
+        get(Some(&bearer(KEY))).status,
+        200,
+        "the flat dashboard key"
+    );
+    // A read key still reads everything else.
+    let stats = call(&server, "GET", "/api/stats", Some(&bearer(&read)), None, "");
+    assert_eq!(stats.status, 200);
+    std::fs::remove_dir_all(root).unwrap();
+}

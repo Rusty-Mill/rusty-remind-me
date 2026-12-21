@@ -108,6 +108,7 @@ fn the_dashboard_sources_are_served_in_dependency_order() {
         "admin.js",
         "palette.js",
         "today.js",
+        "candidates.js",
         "app.js",
     ];
 

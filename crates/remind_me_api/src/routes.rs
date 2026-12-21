@@ -207,6 +207,7 @@ const DASHBOARD_SOURCES: &[(&str, &str)] = &[
     ("today.js", include_str!("dashboard/today.js")),
     ("decisions.js", include_str!("dashboard/decisions.js")),
     ("questions.js", include_str!("dashboard/questions.js")),
+    ("candidates.js", include_str!("dashboard/candidates.js")),
     ("sky.js", include_str!("dashboard/sky.js")),
     ("app.js", include_str!("dashboard/app.js")),
 ];
@@ -748,6 +749,42 @@ pub fn api_questions(
         Ok(view) => ok(view),
         Err(e) => internal_err(e),
     }
+}
+
+/// `core::candidates::list_held`, the dashboard's Candidates screen (card
+/// #1878, D1192): the decisions and questions a scheduled run found and held
+/// back, stated before inferred. Read-only; keeping or dropping is the
+/// human-tier CLI. `?project=` narrows, case-insensitive.
+pub fn api_candidates(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let project = req
+        .query_str("project")
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty());
+    let held = match core::candidates::list_held(store) {
+        Ok(held) => held,
+        Err(e) => return internal_err(e),
+    };
+    let held: Vec<_> = held
+        .into_iter()
+        .filter(|c| {
+            project
+                .as_deref()
+                .is_none_or(|p| c.project.as_deref().is_some_and(|q| q.to_lowercase() == p))
+        })
+        .collect();
+    let stated = held
+        .iter()
+        .filter(|c| c.basis.as_deref() == Some("stated"))
+        .count();
+    ok(serde_json::json!({
+        "counts": { "stated": stated, "inferred": held.len() - stated },
+        "candidates": held,
+    }))
 }
 
 /// Body of `POST /api/memories/{id}/resolve`.
@@ -2224,6 +2261,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["GET"],
         pattern: "/api/questions",
         handler: api_questions,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/candidates",
+        handler: api_candidates,
     },
     Route {
         methods: &["GET"],

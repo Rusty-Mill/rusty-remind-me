@@ -2,6 +2,16 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-20 — dashboard Candidates screen (card #1878, D1192)
+
+### Added
+- `#candidates` on the dashboard and `GET /api/candidates`: the held-back decisions and questions the daily run found, stated before inferred, with the quote, a link to the session, similar records and the `candidates keep|drop` commands. Read-only: keeping and dropping stay human-tier CLI until dashboard identity is settled.
+- `GET /api/candidates` fails closed: 401 when no API key is configured, 403 for a `read`-scoped key, allowed for `read-write` (the flat dashboard key) and `admin` (D1211). It lists quarantined claims and session quotes, which other reads do not.
+
+### Tests
+- `tests/candidates_test.rs` (API: order, counts, kept and dropped not listed, project filter, key required) and the scope checks in `auth_test` (no key configured) and `api_keys_test` (none, unknown, read, read-write, admin, flat key) and `dashboard_js/candidates.test.js` (grouping, commands, age); the nav, source-order and smoke lists include the screen.
+
+
 ## 2026-12-20 — strip dry run counts revisions that still hold dialog text (card #1655, D1046)
 
 ### Added

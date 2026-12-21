@@ -90,6 +90,10 @@ const MUTATING_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 /// key passes [`check_auth`] for anything under it.
 const ADMIN_PATH: &str = "/api/admin";
 const ADMIN_PREFIX: &str = "/api/admin/";
+/// The held-back candidates route: quarantined claims and verbatim session
+/// quotes, so it needs a credential of at least [`Scope::ReadWrite`] (card
+/// #1878, D1192; read-scoped keys are the ones handed to other clients).
+const CANDIDATES_PATH: &str = "/api/candidates";
 
 const AUTO_COMPILE_PATH: &str = "/api/wiki/compile/auto";
 
@@ -406,6 +410,11 @@ fn is_admin_path(path: &str) -> bool {
     path == ADMIN_PATH || path.starts_with(ADMIN_PREFIX)
 }
 
+/// Whether `path` is the candidates route, which needs a credential.
+fn is_candidates_path(path: &str) -> bool {
+    path == CANDIDATES_PATH
+}
+
 /// `Ok` with the verified key's name (`None` when no key is configured and
 /// the request may proceed unauthenticated), or `Err((status, body))` with
 /// the response to send.
@@ -422,7 +431,7 @@ fn check_auth(
                 })),
             ));
         }
-        if is_admin_path(&request.path) {
+        if is_admin_path(&request.path) || is_candidates_path(&request.path) {
             return Err((401, Body::Json(json!({ "error": "Unauthorized" }))));
         }
         return Ok(None);
@@ -460,6 +469,13 @@ fn refusal(name: &str, scope: Scope, request: &http::Request) -> Option<String> 
                 scope.as_str()
             )
         });
+    }
+    if is_candidates_path(&request.path) && scope < Scope::ReadWrite {
+        return Some(format!(
+            "API key '{}' has scope={}; the candidates route requires a read-write or admin key",
+            name,
+            scope.as_str()
+        ));
     }
     let key = VerifiedKey {
         name: name.to_string(),
