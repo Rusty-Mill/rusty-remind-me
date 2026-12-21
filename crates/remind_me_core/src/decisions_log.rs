@@ -15,8 +15,16 @@
 //! `content` on one line, never cut and never replaced by `metadata.title` (D185),
 //! so the file reads back as it was stored (D184); rejected
 //! `metadata.rejected`; tag `metadata.tag` as `[stated]`/`[default]`;
-//! status `outcome`, else `superseded` when superseded, else `open`; source
-//! `metadata.source`, then the memory id and capture.
+//! status `outcome`, else `superseded` when superseded, else `open`.
+//!
+//! The files are committed to public repos, so a row shows only its
+//! number, date, decision and why (D1201): rejected options, tag, the
+//! source pointer (`metadata.source`, memory and capture ids) and the
+//! replacing memory's id stay in remind-me. Pointer ids quoted inside the
+//! decision and why text are masked as they render ([`mask_pointers`],
+//! D1203); the stored text keeps them. With `include_superseded` a
+//! Status column is added, so a replaced row is not read as live; it names
+//! the replacement by number only.
 
 use crate::db::memories::Memories;
 use crate::db::Store;
@@ -292,12 +300,12 @@ pub fn render(query: &DecisionsQuery, decisions: &[&Memory]) -> String {
         out.push_str("_No decisions recorded._\n");
         return out;
     }
-    out.push_str(
-        "| D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |\n",
-    );
-    out.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    match query.include_superseded {
+        true => out.push_str("| D | Date | Decision | Why | Status |\n|---|---|---|---|---|\n"),
+        false => out.push_str("| D | Date | Decision | Why |\n|---|---|---|---|\n"),
+    }
     for memory in decisions {
-        out.push_str(&row(memory, decisions));
+        out.push_str(&row(memory, decisions, query.include_superseded));
     }
     out
 }
@@ -383,20 +391,23 @@ pub(crate) fn code_span(text: &str) -> String {
     format!("{fence}{pad}{text}{pad}{fence}")
 }
 
-fn row(memory: &Memory, all: &[&Memory]) -> String {
-    let text = |key: &str| cell(metadata_str(memory, key).unwrap_or(NONE));
-    format!(
-        "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-        text("decision_ref"),
+/// One public row (D1201): number, date, decision and why, plus the
+/// status when the log keeps superseded rows.
+fn row(memory: &Memory, all: &[&Memory], with_status: bool) -> String {
+    let mut out = format!(
+        "| {} | {} | {} | {} |",
+        cell(metadata_str(memory, "decision_ref").unwrap_or(NONE)),
         cell(event_day(memory).as_deref().unwrap_or(NONE)),
-        cell(title(memory)),
-        text("rationale"),
-        text("rejected"),
-        tag(memory),
-        cell(status(memory)),
-        superseded_by(memory, all),
-        source(memory),
-    )
+        cell(&mask_pointers(title(memory))),
+        cell(&mask_pointers(
+            metadata_str(memory, "rationale").unwrap_or(NONE)
+        )),
+    );
+    if with_status {
+        out.push_str(&format!(" {} |", status_cell(memory, all)));
+    }
+    out.push('\n');
+    out
 }
 
 /// The decision's event time (D177) as a UTC `YYYY-MM-DD`:
@@ -417,19 +428,6 @@ pub(crate) fn event_day(memory: &Memory) -> Option<String> {
     match memory.metadata.get("imported") {
         Some(serde_json::Value::Null) | None => Some(day(&memory.created_at)),
         Some(_) => None,
-    }
-}
-
-/// `metadata.tag` as `[stated]` or `[default]`, brackets added when the
-/// stored tag has none.
-fn tag(memory: &Memory) -> String {
-    let Some(tag) = metadata_str(memory, "tag") else {
-        return NONE.to_string();
-    };
-    let bare = tag.trim_start_matches('[').trim_end_matches(']').trim();
-    match bare.is_empty() {
-        true => NONE.to_string(),
-        false => cell(&format!("[{bare}]")),
     }
 }
 
@@ -461,34 +459,19 @@ fn status(memory: &Memory) -> &str {
     }
 }
 
-/// The replacing memory's id, led by its number when the log holds it.
-fn superseded_by(memory: &Memory, all: &[&Memory]) -> String {
-    let Some(id) = memory.superseded_by.as_deref() else {
-        return NONE.to_string();
-    };
-    let number = all
-        .iter()
-        .find(|m| m.id == id)
+/// The status, and for a replaced row the replacement's number when the
+/// log holds one: `superseded by D2`. Never a memory id (D1201).
+fn status_cell(memory: &Memory, all: &[&Memory]) -> String {
+    let status = cell(status(memory));
+    let number = memory
+        .superseded_by
+        .as_deref()
+        .and_then(|id| all.iter().find(|m| m.id == id))
         .and_then(|m| metadata_str(m, "decision_ref"));
     match number {
-        Some(n) => format!("{} ({})", cell(n), code(id)),
-        None => code(id),
-    }
-}
-
-/// `metadata.source` as written, then the memory id and its capture.
-fn source(memory: &Memory) -> String {
-    let capture = memory
-        .source_capture_id
-        .as_deref()
-        .or(memory.capture_id.as_deref());
-    let ids = match capture {
-        Some(c) => format!("{} · capture {}", code(&memory.id), code(c)),
-        None => code(&memory.id),
-    };
-    match metadata_str(memory, "source") {
-        Some(written) => format!("{} · {ids}", cell(written)),
-        None => ids,
+        Some(n) if status == "superseded" => format!("superseded by {}", cell(n)),
+        Some(n) => format!("{status}, replaced by {}", cell(n)),
+        None => status,
     }
 }
 
@@ -501,10 +484,139 @@ pub(crate) fn metadata_str<'m>(memory: &'m Memory, key: &str) -> Option<&'m str>
         .filter(|s| !s.is_empty())
 }
 
-/// An id as an inline code span, safe inside a table cell. Backticks are
-/// dropped: they would end the span, and no id format uses them.
-pub(crate) fn code(id: &str) -> String {
-    format!("`{}`", cell(&id.replace('`', "")))
+/// Pointer kinds a public file never shows (D1201, Q1043's default): the
+/// id prefix and the readable placeholder that replaces the id.
+const POINTERS: [(&str, &str); 7] = [
+    ("cmsg_", "[message id]"),
+    ("mem_", "[memory id]"),
+    ("cap_", "[capture id]"),
+    ("user_", "[user id]"),
+    ("session_", "[session id]"),
+    ("chan_", "[channel id]"),
+    ("file_", "[file id]"),
+];
+
+/// Shortest id body masked: real ids are 26 to 46 characters, while field
+/// names (`capture_id`, `session_id`) and test ids (`mem_lone`) are short.
+const MIN_ID_BODY: usize = 16;
+
+/// `text` as a public file shows it (D1201, D1203): every pointer id (a
+/// [`POINTERS`] prefix, then at least [`MIN_ID_BODY`] letters and digits,
+/// standing as its own word) becomes its placeholder, and every backup label
+/// ([`is_backup_label`]) becomes `[backup]`. A code span holding only the
+/// masked text loses its backticks. The stored text is untouched.
+pub fn mask_pointers(text: &str) -> String {
+    let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let ids = mask_with(text, |rest| next_pointer(rest, id_char));
+    mask_with(&ids, next_backup)
+}
+
+/// Replace each `(offset, placeholder, length)` that `next` finds, widening
+/// it over a pair of backticks that hold only it.
+fn mask_with(text: &str, next: impl Fn(&str) -> Option<(usize, &'static str, usize)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, label, len)) = next(rest) {
+        let (mut start, mut end) = (at, at + len);
+        if rest[..start].ends_with('`') && rest[end..].starts_with('`') {
+            start -= 1;
+            end += 1;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(label);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The first backup label in `text`, as a whole word.
+fn next_backup(text: &str) -> Option<(usize, &'static str, usize)> {
+    let word_char = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let mut from = 0;
+    while let Some(i) = text[from..].find(|c: char| c.is_ascii_alphabetic()) {
+        let at = from + i;
+        let end = text[at..]
+            .find(|c: char| !word_char(c))
+            .map_or(text.len(), |n| at + n);
+        let starts_word = !text[..at].chars().next_back().is_some_and(word_char);
+        // A sentence's full stop is not part of the name.
+        let word = text[at..end].trim_end_matches('.');
+        if starts_word && is_backup_label(word) {
+            return Some((at, "[backup]", word.len()));
+        }
+        from = end.max(at + 1);
+    }
+    None
+}
+
+/// Whether `word` is a backup or snapshot name as `admin backup` and the
+/// dialog passes write it: a label (a letter, then letters, digits and
+/// hyphens), `-`, a compact UTC stamp `YYYYMMDDTHHMMSS` with optional
+/// fraction digits and a `Z`, then optional `.ext` parts (`.engine`,
+/// `.dialogs`). An ISO date (`2026-12-19`) or plain hyphenated word is not.
+pub(crate) fn is_backup_label(word: &str) -> bool {
+    let label_ok = |label: &str| {
+        label.starts_with(|c: char| c.is_ascii_alphabetic())
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let stamp_len = |rest: &str| -> Option<usize> {
+        let b = rest.as_bytes();
+        let digits = |from: usize| {
+            b[from.min(b.len())..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count()
+        };
+        (digits(0) == 8 && b.get(8) == Some(&b'T')).then_some(())?;
+        let time = digits(9);
+        (time >= 6 && b.get(9 + time) == Some(&b'Z')).then_some(10 + time)
+    };
+    word.match_indices('-').any(|(dash, _)| {
+        let rest = &word[dash + 1..];
+        label_ok(&word[..dash])
+            && stamp_len(rest).is_some_and(|n| {
+                let tail = &rest[n..];
+                tail.is_empty()
+                    || tail.strip_prefix('.').is_some_and(|t| {
+                        t.split('.').all(|part| {
+                            !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric())
+                        })
+                    })
+            })
+    })
+}
+
+/// The first pointer id in `text`: its byte offset, placeholder and length.
+fn next_pointer(
+    text: &str,
+    id_char: impl Fn(char) -> bool,
+) -> Option<(usize, &'static str, usize)> {
+    let mut from = 0;
+    while from < text.len() {
+        let found = POINTERS
+            .iter()
+            .filter_map(|(prefix, label)| {
+                text[from..]
+                    .find(prefix)
+                    .map(|i| (from + i, *prefix, *label))
+            })
+            .min_by_key(|(i, _, _)| *i)?;
+        let (at, prefix, label) = found;
+        let starts_word = !text[..at].chars().next_back().is_some_and(&id_char);
+        let body = text[at + prefix.len()..]
+            .find(|c: char| !id_char(c))
+            .unwrap_or(text.len() - at - prefix.len());
+        let id_body = &text[at + prefix.len()..at + prefix.len() + body];
+        if starts_word
+            && id_body.len() >= MIN_ID_BODY
+            && id_body.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Some((at, label, prefix.len() + body));
+        }
+        from = at + prefix.len();
+    }
+    None
 }
 
 /// Text safe inside a table cell: newlines folded to spaces, `|` escaped.
@@ -583,10 +695,74 @@ mod tests {
         assert_eq!(cell("a |\n b\r\nc"), "a \\| b c");
     }
 
+    const MSG: &str = "cmsg_012spbR8vYb6jWVUuV6ALzxuFKrgpWmztBvZxxLurqZu24";
+    const MEM: &str = "mem_6af73a8e794c43edb2f893d46ae09166";
+
     #[test]
-    fn code_spans_survive_hostile_ids() {
-        assert_eq!(code("mem_1"), "`mem_1`");
-        assert_eq!(code("a`b|c\nd"), "`ab\\|c d`");
+    fn mask_pointers_replaces_ids_with_readable_placeholders() {
+        assert_eq!(
+            mask_pointers(&format!(
+                "Nano said yes (thread message {MSG}, 2026-11-16)."
+            )),
+            "Nano said yes (thread message [message id], 2026-11-16)."
+        );
+        assert_eq!(
+            mask_pointers(
+                "by user_017VLiNhKozoDrKfnzzxWqhg and cap_25efcb67097d4a16befb08c9990935e6"
+            ),
+            "by [user id] and [capture id]"
+        );
+    }
+
+    #[test]
+    fn mask_pointers_takes_ids_at_either_end_and_in_code_spans() {
+        assert_eq!(mask_pointers(MEM), "[memory id]");
+        assert_eq!(mask_pointers(&format!("{MEM} first")), "[memory id] first");
+        assert_eq!(mask_pointers(&format!("last {MSG}")), "last [message id]");
+        assert_eq!(
+            mask_pointers(&format!("see `{MEM}`, `{MSG}`.")),
+            "see [memory id], [message id]."
+        );
+        // A code span holding more than the id keeps its backticks.
+        assert_eq!(mask_pointers(&format!("`get {MEM}`")), "`get [memory id]`");
+    }
+
+    #[test]
+    fn mask_pointers_replaces_backup_labels() {
+        // Synthetic labels in the shapes `admin backup` and the dialog passes write.
+        assert_eq!(
+            mask_pointers("restored from manual-20990101T000000123456Z before the move"),
+            "restored from [backup] before the move"
+        );
+        assert_eq!(
+            mask_pointers("kept `pre-backfill-20990101T000000Z.dialogs` and backups/manual-20990101T000000Z.engine."),
+            "kept [backup] and backups/[backup]."
+        );
+        assert_eq!(
+            mask_pointers("nightly-20990101T000000.5Z"),
+            "nightly-20990101T000000.5Z",
+            "fraction is digits only"
+        );
+        assert_eq!(mask_pointers("nightly-20990101T000000500Z"), "[backup]");
+    }
+
+    #[test]
+    fn mask_pointers_leaves_text_without_ids_unchanged() {
+        for text in [
+            "",
+            "Keep one log; no ids here.",
+            "Every row carries its `capture_id` and `session_id`.",
+            "mem_lone, cap_gen_7 and mem_hidden_3 are test names",
+            "xmem_6af73a8e794c43edb2f893d46ae09166 is not a word start",
+            "dialogs.sqlite3 and docs.sqlite3 are design names",
+            "naïve — unicode stays — mem_",
+            "a well-known pre-release on 2026-12-19, at 2026-12-19T17:28:24Z",
+            "manual-2026-12-19 and pre-backfill-run are not labels",
+            "-20990101T000000Z has no label; manual-20990101T000000 has no Z",
+            "x.manual-20990101T000000Z is inside another word",
+        ] {
+            assert_eq!(mask_pointers(text), text);
+        }
     }
 
     #[test]
