@@ -113,8 +113,8 @@ Shape, in D168's pattern:
   refuses on any failure (`blob_missing`, `blob_mismatch`, `body_differs`) and on any dialog row
   with no store row. The report carries `strip_digest` over the sorted (id, canonical hash) of the
   rows to strip (D225). It also counts revisions of store dialogs that still hold text
-  (`revisions_with_text`, `revision_text_bytes`; D1046): the strip leaves them, and the count is
-  not a refusal.
+  (`revision_text`: `revisions`, `bytes`; D1046): the strip leaves them, the count is not a
+  refusal, `--apply` never reads them, and `null` means not counted (an older daemon).
 - `dialogs strip --apply --strip-digest <hex>`: recomputes the plan and refuses on any mismatch,
   and takes an engine backup itself (`pre-strip-<UTC>`) before the first write. It strips in
   batches. For each batch, under the store lock and before the batch commits, it reads and hashes

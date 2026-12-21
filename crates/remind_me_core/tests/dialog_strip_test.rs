@@ -7,7 +7,9 @@ mod test_env;
 use remind_me_core::capture::auto_capture;
 use remind_me_core::db::queries;
 use remind_me_core::dialog_shadow::{ENV, MODE_ENV};
-use remind_me_core::dialog_strip::{apply, plan, restore, ApplyError, Refused, MARKER};
+use remind_me_core::dialog_strip::{
+    apply, plan, restore, ApplyError, Refused, RevisionText, MARKER,
+};
 use remind_me_core::{AutoCaptureInput, Database};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -215,7 +217,7 @@ fn a_missing_or_corrupt_blob_is_refused_and_its_text_kept() {
 }
 
 #[test]
-fn the_dry_run_counts_dialog_revisions_that_hold_text_without_refusing() {
+fn the_dry_run_counts_dialog_revisions_that_hold_text_and_apply_does_not() {
     use remind_me_core::db::history::{Revisions, Tracked};
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, db) = fresh("revisions");
@@ -234,8 +236,9 @@ fn the_dry_run_counts_dialog_revisions_that_hold_text_without_refusing() {
     .id;
     let before = plan(&db.store()).unwrap();
     assert_eq!(
-        (before.revisions_with_text, before.revision_text_bytes),
-        (0, 0)
+        before.revision_text,
+        Some(RevisionText::default()),
+        "a measured zero"
     );
 
     let snapshot = |content: &str| Tracked {
@@ -260,12 +263,29 @@ fn the_dry_run_counts_dialog_revisions_that_hold_text_without_refusing() {
         .unwrap();
 
     let dry = plan(&store).unwrap();
-    assert_eq!((dry.revisions_with_text, dry.revision_text_bytes), (1, 11));
+    let counted = RevisionText {
+        revisions: 1,
+        bytes: 11,
+    };
+    assert_eq!(dry.revision_text, Some(counted));
     assert_eq!(dry.findings(), 0, "counting is not a refusal: {dry:?}");
     assert_eq!(
         dry.strip_digest, before.strip_digest,
         "the digest ignores revisions"
     );
+    drop(store);
+    // The apply plans without the census (dry run only, D1046), strips as
+    // before and leaves the revision as it was.
+    #[cfg(unix)]
+    {
+        let applied = apply(&db, &dry.strip_digest).unwrap();
+        assert_eq!(
+            applied.plan.revision_text, None,
+            "apply never counts revisions"
+        );
+        assert_eq!((applied.stripped, applied.verified), (1, 1));
+        assert_eq!(plan(&db.store()).unwrap().revision_text, Some(counted));
+    }
     done(&dir);
 }
 
@@ -348,4 +368,39 @@ fn off_unix_a_clean_plan_is_refused_before_anything_is_written() {
         "user: the egret plan\nassistant: noted"
     );
     done(&dir);
+}
+
+#[test]
+fn a_report_without_the_count_reads_as_not_counted_not_as_zero() {
+    let legacy = serde_json::json!({
+        "store_dialogs": 1, "already_stubbed": 0, "would_strip": 1, "would_free_bytes": 4,
+        "no_store_row": [], "blob_missing": [], "blob_mismatch": [], "body_differs": [],
+        "strip_digest": "d"
+    });
+    let read = |extra: Option<serde_json::Value>| {
+        let mut v = legacy.clone();
+        if let Some(e) = extra {
+            v["revision_text"] = e;
+        }
+        serde_json::from_value::<remind_me_core::dialog_strip::Report>(v)
+            .unwrap()
+            .revision_text
+    };
+    assert_eq!(read(None), None, "an older daemon's report");
+    assert_eq!(
+        read(Some(serde_json::json!({"revisions": 0, "bytes": 0}))),
+        Some(RevisionText::default())
+    );
+    assert_eq!(
+        read(Some(serde_json::json!({"revisions": 2, "bytes": 30}))),
+        Some(RevisionText {
+            revisions: 2,
+            bytes: 30
+        })
+    );
+    let printed = serde_json::to_value(remind_me_core::dialog_strip::Report::default()).unwrap();
+    assert!(
+        printed["revision_text"].is_null(),
+        "not counted prints as null"
+    );
 }

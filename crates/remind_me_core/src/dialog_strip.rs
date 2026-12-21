@@ -7,9 +7,10 @@
 //! yet is checked against its store row and blob (D225): the blob exists,
 //! has the row's size, hashes to its `body_hash` and equals the `memories`
 //! text. Any failure refuses the whole strip. The report's `strip_digest`
-//! names the rows to strip. It also counts the revisions of those dialogs
-//! that still hold text (pre-#408 `recapture` revisions, D1046): the strip
-//! leaves them as they are, so the count is information, not a refusal.
+//! names the rows to strip. The dry run alone also counts the revisions of
+//! store dialogs that still hold text (pre-#408 `recapture` revisions,
+//! D1046): the strip leaves them as they are, so the count is information,
+//! not a refusal, and [`apply`] never reads them.
 //!
 //! [`apply`] refuses outside primary, on any refusal, and on a digest other
 //! than the approved one, before any backup or write. It takes an engine
@@ -67,13 +68,19 @@ pub struct Report {
     pub body_differs: Vec<String>,
     /// sha256 over the sorted (id, canonical hash) of the rows to strip.
     pub strip_digest: String,
-    /// Revisions of store dialogs whose snapshot still holds text, which
-    /// the strip leaves as they are (D1046). Not a refusal.
+    /// Revisions of store dialogs that still hold text, which the strip
+    /// leaves as they are (D1046). Not a refusal. `None` when not counted:
+    /// a report from a daemon that predates the count.
     #[serde(default)]
-    pub revisions_with_text: u64,
+    pub revision_text: Option<RevisionText>,
+}
+
+/// Revisions of store dialogs whose snapshot still holds text (D1046).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionText {
+    pub revisions: u64,
     /// Bytes of text those revisions hold.
-    #[serde(default)]
-    pub revision_text_bytes: u64,
+    pub bytes: u64,
 }
 
 impl Report {
@@ -147,10 +154,8 @@ fn plan_rows(store: &Store<'_>) -> Result<(Report, Vec<Planned>)> {
     let blobs = BlobStore::new(dir.join("blobs"));
     let mut report = Report::default();
     let mut rows = Vec::new();
-    let revisions = Revisions::new(store);
     for m in store_dialogs(store)? {
         report.store_dialogs += 1;
-        count_revision_text(&revisions, &m.id, &mut report)?;
         if is_stub(&m) {
             report.already_stubbed += 1;
             continue;
@@ -178,16 +183,20 @@ fn plan_rows(store: &Store<'_>) -> Result<(Report, Vec<Planned>)> {
     Ok((report, rows))
 }
 
-/// Add `id`'s revisions that still hold text to `report` (D1046).
-fn count_revision_text(revisions: &Revisions<'_>, id: &str, report: &mut Report) -> Result<()> {
-    for revision in revisions.list(id, usize::MAX)? {
-        if revision.content.is_empty() {
-            continue;
+/// The revisions of `store`'s store dialogs that still hold text (D1046).
+fn revision_text(store: &Store<'_>) -> Result<RevisionText> {
+    let revisions = Revisions::new(store);
+    let mut count = RevisionText::default();
+    for m in store_dialogs(store)? {
+        for revision in revisions.list(&m.id, usize::MAX)? {
+            if revision.content.is_empty() {
+                continue;
+            }
+            count.revisions += 1;
+            count.bytes += revision.content.len() as u64;
         }
-        report.revisions_with_text += 1;
-        report.revision_text_bytes += revision.content.len() as u64;
     }
-    Ok(())
+    Ok(count)
 }
 
 /// sha256 over each row's `id\thash\n`, in id order.
@@ -199,14 +208,16 @@ fn digest(rows: &[Planned]) -> String {
     content_key(text.as_bytes())
 }
 
-/// The strip's dry run. Writes nothing.
+/// The strip's dry run, with the revision count (D1046). Writes nothing.
 ///
 /// # Errors
 ///
 /// [`StoreError::Invalid`] with no dialog store; the store's error if
 /// either store or a blob cannot be read.
 pub fn plan(store: &Store<'_>) -> Result<Report> {
-    plan_rows(store).map(|(report, _)| report)
+    let (mut report, _) = plan_rows(store)?;
+    report.revision_text = Some(revision_text(store)?);
+    Ok(report)
 }
 
 /// Why an apply refused before any backup or write.
