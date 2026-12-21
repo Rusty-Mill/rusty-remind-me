@@ -162,6 +162,19 @@ pub enum Op {
     QuarantineRelease {
         id: String,
     },
+    /// The held decision and question candidates ([`crate::candidates`]).
+    CandidatesList,
+    /// Keep a held candidate and number it; the caller's session must be a
+    /// person's.
+    CandidateKeep {
+        id: String,
+        source: String,
+    },
+    /// Drop a held candidate; the caller's session must be a person's.
+    CandidateDrop {
+        id: String,
+        reason: Option<String>,
+    },
     /// Turn a mute off, keeping its record.
     Unmute {
         target: String,
@@ -568,6 +581,13 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
         ),
         Op::Mutes => to_value(crate::mute::list(store)),
         Op::QuarantineRelease { id } => to_value(crate::quarantine::release_memory(store, id)),
+        Op::CandidatesList => to_value(crate::candidates::list_held(store)),
+        Op::CandidateKeep { id, source } => to_value(crate::candidates::keep(store, id, source)),
+        Op::CandidateDrop { id, reason } => to_value(crate::candidates::drop_candidate(
+            store,
+            id,
+            reason.as_deref(),
+        )),
         Op::DialogsCheck { full } => {
             let depth = if *full {
                 crate::dialog_reconcile::Depth::Full

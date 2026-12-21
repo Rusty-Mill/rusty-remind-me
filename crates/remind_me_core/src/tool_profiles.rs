@@ -66,8 +66,9 @@ pub const CORE: [&str; 11] = [
 ];
 
 /// The LLM-driven refinement loops: `queue` hands out work, the rest apply it.
-pub const PIPELINE: [&str; 16] = [
+pub const PIPELINE: [&str; 17] = [
     "remind_me_queue",
+    "remind_me_candidates",
     "remind_me_decompose",
     "remind_me_annotate",
     "remind_me_normalize_apply",
