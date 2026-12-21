@@ -34,7 +34,6 @@ Dated entries, newest first. One entry per merged pull request.
 - `store_tools` drill: a full backup restores main, dialogs, artifacts and docs with a clean check; a lost or tampered `.docs` package is found, with and without a receipt.
 - No live change: nothing writes `docs.sqlite3` on a host until a surface exists.
 
-
 ## 2026-12-19 — documents store: `<db>.docs/docs.sqlite3` through the vmd `DocStore` port (#1884, ADR-0044)
 
 ### Added
