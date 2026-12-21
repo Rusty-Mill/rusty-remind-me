@@ -551,14 +551,17 @@ fn next_backup(text: &str) -> Option<(usize, &'static str, usize)> {
 }
 
 /// Whether `word` is a backup or snapshot name as `admin backup` and the
-/// dialog passes write it: a label (a letter, then letters, digits and
-/// hyphens), `-`, a compact UTC stamp `YYYYMMDDTHHMMSS` with optional
+/// dialog passes write it, or a file kept under such a suffix
+/// (`node.env.pre-profile-<stamp>`): a label (a letter, then letters, digits,
+/// hyphens and dots), `-`, a compact UTC stamp `YYYYMMDDTHHMMSS` with optional
 /// fraction digits and a `Z`, then optional `.ext` parts (`.engine`,
 /// `.dialogs`). An ISO date (`2026-12-19`) or plain hyphenated word is not.
 pub(crate) fn is_backup_label(word: &str) -> bool {
     let label_ok = |label: &str| {
         label.starts_with(|c: char| c.is_ascii_alphabetic())
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
     };
     let stamp_len = |rest: &str| -> Option<usize> {
         let b = rest.as_bytes();
@@ -744,6 +747,12 @@ mod tests {
             "fraction is digits only"
         );
         assert_eq!(mask_pointers("nightly-20990101T000000500Z"), "[backup]");
+        // A file kept under a backup suffix is masked whole, file name included.
+        assert_eq!(
+            mask_pointers("Backup node.env.pre-profile-20990101T000000Z. Purpose: x"),
+            "Backup [backup]. Purpose: x"
+        );
+        assert_eq!(mask_pointers("x.manual-20990101T000000Z"), "[backup]");
     }
 
     #[test]
@@ -759,7 +768,7 @@ mod tests {
             "a well-known pre-release on 2026-12-19, at 2026-12-19T17:28:24Z",
             "manual-2026-12-19 and pre-backfill-run are not labels",
             "-20990101T000000Z has no label; manual-20990101T000000 has no Z",
-            "x.manual-20990101T000000Z is inside another word",
+            "1.manual-20990101T000000Z starts with a digit",
         ] {
             assert_eq!(mask_pointers(text), text);
         }

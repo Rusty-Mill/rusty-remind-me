@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-21 — export mask covers files kept under a backup suffix (D1203)
+
+### Fixed
+- A file name kept under a backup suffix, such as `node.env.pre-profile-<YYYYMMDDTHHMMSSZ>`, now renders as `[backup]` in Decision, Why and question text. Before, a dot in the name before the suffix stopped the backup-label rule from matching, so the name reached the regenerated rusty-remind-me DECISIONS.md. Found by the acceptance scan before republication.
+
 ## 2026-12-20 — public decision and question exports drop source pointers (D1201, D1203, #1712)
 
 ### Changed
