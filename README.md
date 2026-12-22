@@ -337,8 +337,8 @@ card #1756 phase H). It is located by the path `~/.remind-me/memory.db`: the
 store stands beside that path. A new node creates its SQLite store on first
 start. A node that still has only an engine store (`memory.engine`) or an old
 `memory.db` is refused: the engine store is retired and this build no longer
-opens or copies it (card #1756 phase H, D1226). Read it with a release before
-this one (`store copy`), then run the node on SQLite. A node that sets
+opens or copies it (card #1756 phase H, D1226). Move it first with a release
+that still has `store copy` (see §13), then run the node on SQLite. A node that sets
 `REMIND_ME_STORE=sqlite` opens an existing store and never creates one;
 `REMIND_ME_STORE=engine` is refused.
 
@@ -762,8 +762,14 @@ and holds `<db>.daemon.lock` while it runs.
 The engine store (ADR-0023, ADR-0025) is gone from this build: SQLite is the
 only store (card #1756 phase H, D1226, D1228). A node that still holds
 `memory.engine` is refused with the remedy. To move one over, use a release
-before the removal: `rusty-remind-me store copy --from ENGINE_DIR --to DIR`
-(see that release's README), then run the node on the SQLite store. The
+before the removal (any tag before PR 568 merged), on a backup of the engine
+store, never the live one:
+```bash
+rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR            # rehearsal in a scratch dir, removed afterwards
+rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR --apply    # builds DIR.partial, renames to DIR at zero findings
+rusty-remind-me store parity --source ENGINE_BACKUP_DIR --target DIR    # exit 1 on any difference
+```
+Then run the node on the SQLite store at `DIR` with this build. The
 `store copy|parity|preflight` verbs and `copy-store` now exit with a message
 saying they are retired.
 

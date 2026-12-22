@@ -318,11 +318,11 @@ impl Database {
         for p in [&sqlite, &engine, path] {
             if present(p)? {
                 return Err(StoreError::Invalid(format!(
-                    "{} is already there but is not a SQLite store, and {} is not set (the \
-                     default is now sqlite). Set {}=engine to keep opening an engine store, \
-                     or move it with `rusty-remind-me store copy`; nothing was created",
+                    "{} is already there but is not a SQLite store. The engine store is \
+                     retired: this build cannot open or copy it, and {}=engine is refused. \
+                     Move it to SQLite first with a release that still has `store copy` \
+                     (before the engine removal, card #1756 phase H); nothing was created",
                     p.display(),
-                    store_kind::ENV,
                     store_kind::ENV
                 )));
             }

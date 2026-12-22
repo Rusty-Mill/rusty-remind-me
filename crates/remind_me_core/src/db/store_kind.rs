@@ -145,7 +145,10 @@ mod tests {
         std::fs::create_dir_all(engine_dir(&path)).unwrap();
         let err = crate::db::Database::open_default(&path).err().unwrap();
         let text = err.to_string();
-        assert!(text.contains(ENV) && text.contains("engine"), "{text}");
+        assert!(
+            text.contains("retired") && text.contains("store copy"),
+            "{text}"
+        );
         assert!(!sqlite_dir(&path).exists(), "nothing created");
         std::fs::remove_dir_all(engine_dir(&path)).unwrap();
 
