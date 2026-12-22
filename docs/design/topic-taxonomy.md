@@ -148,6 +148,7 @@ plan to `<store>.topics/rebalance-<run>.json` first, so a stopped run is
 finished from that file (only the members it names move) on the next run. Naming by the model,
 new-leaf and merge proposals and the confirm/reject lifecycle below are still
 to do; rename a part with `topics rename`.
+Splits seed from the most typical three quarters of a topic's members and fold any part under 25 members (`MIN_PART`) into its nearest sibling, so strays do not become parts of 1 to 7 (hive scratch run 2026-12-20).
 
 Proposals are confirmed or rejected like ADR-0027 project proposals (keyed,
 a rejection is remembered). Moving members on a confirmed split re-links

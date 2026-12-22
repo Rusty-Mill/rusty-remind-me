@@ -7,6 +7,12 @@ Dated entries, newest first. One entry per merged pull request.
 ### Fixed
 - A file name kept under a backup suffix, such as `node.env.pre-profile-<YYYYMMDDTHHMMSSZ>`, now renders as `[backup]` in Decision, Why and question text. Before, a dot in the name before the suffix stopped the backup-label rule from matching, so the name reached the regenerated rusty-remind-me DECISIONS.md. Found by the acceptance scan before republication.
 
+## 2026-12-20 — topics rebalance: no tiny parts, no outlier seeds (card #1816, D1152)
+
+### Fixed
+- `topics rebalance` left about 80 parts of 1 to 7 members and 13 topics still over 300 on a hive scratch copy. Cause: farthest-first seeding picks outliers as seeds, so each level peeled a few strays into parts of their own until the depth cap. A split now tries two seedings, one from the most typical three quarters of a topic's members (strays still join the nearest part) and one from all of them, folds any part under 25 members (`MIN_PART`) into its nearest sibling, and keeps the one whose largest part is smaller (typical on a tie), so a real group under a quarter of the topic is still split off. `topics seed` is unchanged (`SeedParams::min_part` defaults to 0).
+- Not measured on real data yet: the acceptance (no topic over 300, none undersized) needs another hive scratch run before `--apply` on the live store.
+
 ## 2026-12-20 — dashboard Candidates screen (card #1878, D1192)
 
 ### Added
