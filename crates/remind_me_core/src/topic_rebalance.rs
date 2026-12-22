@@ -927,4 +927,46 @@ mod tests {
         );
         assert!(leaves.iter().all(|(_, n)| n.members.len() <= 300));
     }
+    /// A unit vector from its two coordinates.
+    fn xy(x: f32, y: f32) -> Vec<f32> {
+        normalize(vec![x, y])
+    }
+
+    fn copies(n: usize, x: f32, y: f32) -> Vec<Vec<f32>> {
+        (0..n).map(|_| xy(x, y)).collect()
+    }
+
+    /// Part sizes of a one-level split, ascending, and whether every member
+    /// lands in exactly one part.
+    fn one_level(points: &[Vec<f32>]) -> (Vec<usize>, bool) {
+        let nodes = split_nodes(points, 1);
+        let mut sizes: Vec<usize> = nodes.iter().skip(1).map(|n| n.members.len()).collect();
+        sizes.sort_unstable();
+        let mut all: Vec<usize> = nodes
+            .iter()
+            .skip(1)
+            .flat_map(|n| n.members.iter().copied())
+            .collect();
+        all.sort_unstable();
+        (sizes, all == (0..points.len()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_small_real_group_is_still_split_off() {
+        // 60 of 310 is under a quarter: seeding only from typical members would
+        // never see it and leave one part of 310.
+        let mut points = copies(250, 1.0, 0.0);
+        points.extend(copies(60, 0.0, 1.0));
+        assert_eq!(one_level(&points), (vec![60, 250], true));
+    }
+
+    #[test]
+    fn the_better_seeding_wins_when_the_typical_one_leaves_a_big_part() {
+        // Typical-only seeds find two groups and leave 280 and 350; all-member
+        // seeds give 280, 250 and 100.
+        let mut points = copies(280, 1.0, 0.0);
+        points.extend(copies(250, 0.0, 1.0));
+        points.extend(copies(100, -1.0, 0.0));
+        assert_eq!(one_level(&points), (vec![100, 250, 280], true));
+    }
 }

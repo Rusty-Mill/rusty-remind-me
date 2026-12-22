@@ -42,7 +42,7 @@ pub struct SeedParams {
     /// Lloyd iterations per split, at most.
     pub iterations: usize,
     /// Smallest part a split may leave; `0` keeps the plain behaviour. Above
-    /// 0 the seeds skip the least typical quarter of a node (farthest-first
+    /// 0 a split also tries seeds that skip the least typical quarter (farthest-first
     /// alone seeds on outliers, which come back as parts of 1 to 7), and a
     /// part still under this size after clustering joins its nearest sibling.
     pub min_part: usize,
@@ -135,8 +135,11 @@ pub fn cluster_tree(points: &[Vec<f32>], params: &SeedParams) -> Vec<ClusterNode
         // node below it. Any other node splits only into two or more.
         let floor = if node.depth == 0 { 1 } else { 2 };
         if k >= floor {
-            let parts = kmeans(points, &node.members, k, params.iterations, params.min_part);
-            let parts = fold_small(points, parts, params.min_part);
+            let parts = if params.min_part > 0 {
+                best_split(points, &node.members, k, params)
+            } else {
+                kmeans(points, &node.members, k, params.iterations, false)
+            };
             if parts.len() >= floor {
                 let depth = node.depth + 1;
                 for (members, centroid) in parts {
@@ -176,6 +179,33 @@ fn split_k(node: &ClusterNode, params: &SeedParams) -> usize {
         return 0;
     }
     (n / params.split_per.max(1)).clamp(2, 8)
+}
+
+/// The better of two splits of `members`, each with parts under
+/// `params.min_part` folded away: one seeded from the typical members, one from
+/// all of them. Seeding from typical members stops strays becoming parts, but
+/// can leave a real group under a quarter of the node out of the seeds, so
+/// neither always wins. The one whose largest part is smaller is taken; a tie
+/// goes to the typical seeding, and a split that failed to split (one part)
+/// has the largest part there is.
+fn best_split(
+    points: &[Vec<f32>],
+    members: &[usize],
+    k: usize,
+    params: &SeedParams,
+) -> Vec<(Vec<usize>, Vec<f32>)> {
+    let try_seeding = |typical_only: bool| {
+        let parts = kmeans(points, members, k, params.iterations, typical_only);
+        fold_small(points, parts, params.min_part)
+    };
+    let largest = |parts: &[(Vec<usize>, Vec<f32>)]| parts.iter().map(|(own, _)| own.len()).max();
+    let typical = try_seeding(true);
+    let all = try_seeding(false);
+    if largest(&all) < largest(&typical) {
+        all
+    } else {
+        typical
+    }
 }
 
 /// Merge each part under `min_part` members into the nearest part that is not
@@ -218,9 +248,9 @@ fn kmeans(
     members: &[usize],
     k: usize,
     iterations: usize,
-    min_part: usize,
+    typical_only: bool,
 ) -> Vec<(Vec<usize>, Vec<f32>)> {
-    let mut centers = farthest_first(points, members, k, min_part > 0);
+    let mut centers = farthest_first(points, members, k, typical_only);
     let mut assignment: Vec<usize> = vec![usize::MAX; members.len()];
     for _ in 0..iterations.max(1) {
         let mut changed = false;
