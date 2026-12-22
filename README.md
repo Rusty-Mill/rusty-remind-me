@@ -773,7 +773,15 @@ rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR            # rehear
 rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR --apply    # builds DIR.partial, renames to DIR at zero findings
 rusty-remind-me store parity --source ENGINE_BACKUP_DIR --target DIR    # exit 1 on any difference
 ```
-Then run the node on the SQLite store at `DIR` with this build. The
+`--apply` needs a rename that refuses to replace, so it works only on Linux
+x86_64 or aarch64; elsewhere the pinned build can rehearse but refuses to
+apply. The copy covers the main store only (memories, vectors, entities,
+references). Dialogs, artifacts and docs move as their backup packages
+(`store restore`, see `store` usage); keep or restore them beside the new
+node, because primary-mode dialog reads refuse a node whose dialog store is
+missing. That test receipt covers main-store memories and vectors only, not a
+full-node migration. Then run the node on the SQLite store at `DIR` with this
+build. The
 `store copy|parity|preflight` verbs and `copy-store` now exit with a message
 saying they are retired.
 
