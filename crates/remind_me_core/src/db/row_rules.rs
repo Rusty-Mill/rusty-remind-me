@@ -324,27 +324,6 @@ fn drawn_from(row: &MemoryRow) -> String {
     drawn_at(&row.metadata, &row.created_at)
 }
 
-/// What the settled-capture count reads from a row: nothing but ids and
-/// times, so no body, tags or revision is carried past this point.
-#[cfg(feature = "engine")]
-pub(crate) enum Stamp {
-    Fact(FactStamp),
-    Capture(CaptureStamp),
-}
-
-/// The [`Stamp`] row `row` contributes to the settled-capture count, if any.
-#[cfg(feature = "engine")]
-pub(crate) fn stamp(row: &MemoryRow) -> Option<Stamp> {
-    if let Some(source) = &row.source_capture_id {
-        return Some(Stamp::Fact((source.clone(), drawn_from(row))));
-    }
-    let capture = row
-        .capture_id
-        .as_ref()
-        .filter(|_| row.deleted_at.is_none())?;
-    Some(Stamp::Capture((capture.clone(), row.updated_at.clone())))
-}
-
 /// Up to which revision each capture has been decomposed: the newest
 /// [`drawn_from`] among the memories naming it as their `source_capture_id`.
 fn decomposed_at(rows: impl Iterator<Item = MemoryRow>) -> HashMap<String, String> {

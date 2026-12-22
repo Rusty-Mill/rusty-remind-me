@@ -44,8 +44,6 @@ uuid = { version = "1.0", features = ["v4", "v5"] }
 sha256 = "1.5"
 dirs = "5.0"
 parking_lot = "0.12"
-# The node's store (ADR-0023, ADR-0025).
-rusty_multimodal_db_engine = { workspace = true, optional = true }
 pdf-extract = { version = "0.12", optional = true }
 # default-features off: the default `rustls` feature is the legacy hyper-0.14 /
 # rustls-0.21 client (RUSTSEC-2026-0098/-0099/-0104, -0258); keep the rest.
@@ -80,14 +78,6 @@ rusty_json = { workspace = true }
 
 [features]
 default = []
-# The retiring engine store: `REMIND_ME_STORE=engine`, `store copy` and `store compare`
-# from an engine or an old SQLite file. Off by default; the engine code is deleted in
-# an import-only build for six months (card #1756 phase H, D1070, D1185). It is the only
-# user of the engine crate, so the default build does not compile it.
-# `engine-test-support` adds the engine's journal-fault hooks for the tests that inject
-# them; it is test-only and never part of a release build.
-engine = ["dep:rusty_multimodal_db_engine"]
-engine-test-support = ["engine", "rusty_multimodal_db_engine/test-support"]
 # PDF text extraction. Optional so a build that does not want a PDF parser
 # does not carry one (71 transitive crates), matching the reference's own
 # lazily-imported `pdf` extra. Feature-off, `.pdf` import reports the format
@@ -171,14 +161,3 @@ backtrace = { version = "0.3", optional = true }
 [[bin]]
 name = "watchdog_stack_probe"
 required-features = ["stack-dumps"]
-
-# The R3 store benchmark's tests (the minimum-size run) run with `cargo test`.
-[[example]]
-name = "store_bench"
-test = true
-required-features = ["engine"]
-
-# R3's query embedder for G2 on D1 (D59); its tests run with `cargo test`.
-[[example]]
-name = "embed_queries"
-test = true

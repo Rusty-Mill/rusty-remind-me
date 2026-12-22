@@ -8,7 +8,7 @@
 > The monorepo crates it uses are git dependencies pinned to one `libs-*` tag
 > (root `Cargo.toml`).
 
-`rusty_remind_me` is a native Rust port of `remind-me`. It equips AI assistants (such as Claude Desktop, Antigravity, Cursor, OpenAI Codex, and custom LLM agents) with persistent, searchable memory using full-text search on the embedded `rusty_multimodal_db` engine, ACT-R inspired memory vitality decay, Reciprocal Rank Fusion (RRF) search ranking, a structured Knowledge Graph entity system, and automated markdown wiki compilation.
+`rusty_remind_me` is a native Rust port of `remind-me`. It equips AI assistants (such as Claude Desktop, Antigravity, Cursor, OpenAI Codex, and custom LLM agents) with persistent, searchable memory using full-text search on the embedded SQLite store, ACT-R inspired memory vitality decay, Reciprocal Rank Fusion (RRF) search ranking, a structured Knowledge Graph entity system, and automated markdown wiki compilation.
 
 ---
 
@@ -194,7 +194,7 @@ rusty_remind_me/
 │   ├── configure_mcp.ps1       # PowerShell auto-configuration script for Windows
 │   └── configure_mcp.py        # Cross-platform Python auto-configuration script
 └── crates/
-    ├── remind_me_core/         # Domain models, the SQLite store (the engine is import-only), ACT-R decay, RRF ranking
+    ├── remind_me_core/         # Domain models, the SQLite store, ACT-R decay, RRF ranking
     ├── remind_me_mcp/          # Stdio JSON-RPC MCP protocol engine & tool handlers
     ├── remind_me_api/          # Async REST HTTP server daemon (`rusty_http` + `tokio`)
     ├── remind_me_remote/       # Remote MCP connector over Streamable HTTP (claude.ai, OAuth 2.1)
@@ -335,35 +335,32 @@ By default the store is `~/.remind-me/memory.sqlite/`, one SQLite file
 (`REMIND_ME_STORE=sqlite`, the default since the engine's retirement began,
 card #1756 phase H). It is located by the path `~/.remind-me/memory.db`: the
 store stands beside that path. A new node creates its SQLite store on first
-start. A node that still has an engine store (`memory.engine`) or an old
-`memory.db` and no `REMIND_ME_STORE` is refused with the remedy: set
-`REMIND_ME_STORE=engine` to keep opening the engine, or move it with
-`rusty-remind-me store copy`. A node that sets `REMIND_ME_STORE=sqlite`
-opens an existing store and never creates one. The engine store is described
-in [The Engine Store](#13-the-engine-store-import-only). The engine is behind the
-`engine` cargo feature, off by default: a default build refuses
-`REMIND_ME_STORE=engine`, `store copy|parity|preflight` and `copy-store` with a
-message that names the feature. Build with `--features engine` to use them.
+start. A node that still has only an engine store (`memory.engine`) or an old
+`memory.db` is refused: the engine store is retired and this build no longer
+opens or copies it (card #1756 phase H, D1226). Read it with a release before
+this one (`store copy`), then run the node on SQLite. A node that sets
+`REMIND_ME_STORE=sqlite` opens an existing store and never creates one;
+`REMIND_ME_STORE=engine` is refused.
 
 Two environment variables override the path, most specific first:
 
 | Variable | Names a | Notes |
 | --- | --- | --- |
-| `REMIND_ME_DB_PATH` | the database **file** path (`.../memory.db`); the store is `.../memory.sqlite/` beside it (`.../memory.engine` for an engine store) | Wins if both are set. |
-| `REMIND_ME_MCP_DIR` | **directory** holding `memory.sqlite/` (or `memory.engine`) | Also where the wiki, API keys and connector token live. |
+| `REMIND_ME_DB_PATH` | the database **file** path (`.../memory.db`); the store is `.../memory.sqlite/` beside it  | Wins if both are set. |
+| `REMIND_ME_MCP_DIR` | **directory** holding `memory.sqlite/`  | Also where the wiki, API keys and connector token live. |
 
 A leading `~` is expanded in either. A variable set to the empty string counts as unset.
 
 ## Coming from the Python `remind_me`
 
-The Python [`remind_me`](https://github.com/baileyrd/remind_me) this project was ported from is **retired** (ADR-0023). A `memory.db` the Python server wrote at its last schema (v29) has to be opened once with rusty-remind-me 0.2.x, which brings it to v32; this build then copies it onto the engine on its first start (ADR-0025). After that, moving over is a matter of pointing your MCP clients at `rusty-remind-me` instead:
+The Python [`remind_me`](https://github.com/baileyrd/remind_me) this project was ported from is **retired** (ADR-0023). A `memory.db` the Python server wrote at its last schema (v29) has to be opened once with rusty-remind-me 0.2.x, which brings it to v32; a release before engine retirement then copied it onto the engine (ADR-0025), and `store copy` moved it to SQLite. After that, moving over is a matter of pointing your MCP clients at `rusty-remind-me` instead:
 
 ```bash
 rusty-remind-me configure                             # JSON output (the default)
 rusty-remind-me configure --default-format markdown   # the Python server's output format
 ```
 
-Do not run the Python server against the same `memory.db` afterwards. The node's store is the engine directory beside it; the file is never read again after the copy, so anything Python writes there is not seen.
+Do not run the Python server against the same `memory.db` afterwards. The node's store is the SQLite directory beside it; the file is never read again after the copy, so anything Python writes there is not seen.
 
 `REMIND_ME_DEFAULT_RESPONSE_FORMAT` accepts `json` (the default) or `markdown`, and affects **only** the tools where the Python server had no `response_format` parameter at all — it returned Markdown from those and offered no JSON, whereas this port offers both and defaults to JSON so existing callers keep working. Tools that mirror a Python input model already use that model's own default and are untouched by this setting: Markdown for `search`, `list`, `wiki_list`, `stats`, `history`, `digest` and `list_reminders`, JSON for `vitality_report`. A per-call `"response_format"` argument always wins over the setting, in both directions.
 
@@ -383,7 +380,7 @@ wrote it:
 | `REMIND_ME_MILL_BOARD_URL` | Mill Board's base URL on this machine (`http://localhost` or `http://127.x.x.x`, e.g. `http://127.0.0.1:8787`); any other host is refused, because the token travels unencrypted. A board on another host needs a separately reviewed secure transport. The store daemon fetches the board's project list from it at start and every 10 minutes into `board_projects.json` beside the store; while that file exists, Mill Board decides which projects take global decision and question numbers (ADR-0043). `remind_me_server_status` reports it under `board_projects` | unset (ADR-0027 registry decides) |
 | `REMIND_ME_MILL_BOARD_TOKEN_FILE` | A file holding the bearer token for `REMIND_ME_MILL_BOARD_URL` | unset |
 | `REMIND_ME_SYNC_DISABLE` | `1`/`true`/`yes`/`on`: stop a store that synced before the removal from keeping sync bookkeeping (outbox rows and delete tombstones) and empty its outbox | unset |
-| `REMIND_ME_COMPACT_INTERVAL_SECS` | Seconds between the store daemon's compactions of the engine tables it has written to since the last one; `0` turns them off. Read by the daemon only | `3600` |
+| `REMIND_ME_COMPACT_INTERVAL_SECS` | Seconds between the store daemon's compactions of the store tables it has written to since the last one; `0` turns them off. Read by the daemon only | `3600` |
 
 `rusty-remind-me configure --node-id ID` writes the MCP entry with that
 identity for every configured client in one command.
@@ -761,40 +758,14 @@ The daemon writes `<db>.daemon.json`, `<db>.daemon.token` (mode 600) and
 `<db>.daemon.log` beside the database (`remind_me.db.daemon.json` and so on),
 and holds `<db>.daemon.lock` while it runs.
 
-### 13. The Engine Store (import-only)
-The engine is the retired store (ADR-0023, ADR-0025; SQLite is the default
-again, card #1756 phase H). Its code, `db::engine` and the
-`rusty_multimodal_db_engine` crate, stays behind the off-by-default `engine`
-feature for six months (D1070) so `store copy|parity|preflight` can read an
-engine store; it is then deleted. Everything below applies only to a build
-with `--features engine` and to a node that still holds `memory.engine`, a
-directory of tables beside the path the store is configured at. A node that still has a SQLite `memory.db` from an
-earlier build and no `memory.engine` copies the file onto the engine on its
-first start: every id is kept, every row is verified after it is written,
-and if any row cannot be copied the node refuses to start and says which,
-leaving `memory.db` as it was. Every later start uses `memory.engine` and
-never opens the file again; it can be archived or deleted.
-
-- The copy reads a `memory.db` at schema version 30, 31 or 32. An older
-  file (the Python reference's v29 or earlier) has to be opened once with
-  rusty-remind-me 0.2.x first, which brings it to v32.
-- This section describes the engine as it was. Move an engine store to SQLite
-  with `rusty-remind-me store copy` (an `engine` build), then run the node on
-  the default store.
-- Only one process opens the engine store, so the store daemon (§11)
-  serves every client. A client that cannot use a running daemon says why
-  and that `rusty-remind-me daemon stop` releases the store.
-- Backups are `backups/*.engine` directories, each a copy of the engine
-  directory taken while the tables are held; restoring is putting one back
-  as `memory.engine`. Backups taken while the node stored in SQLite
-  (`backups/*.db`) still list and are pruned in turn.
-
-`copy-store` copies an old SQLite file into a separate engine directory
-without touching the node:
-```bash
-rusty-remind-me copy-store --to ./engine-copy                  # from the configured database path
-rusty-remind-me copy-store --from old.db --to ./engine-copy    # from another file
-```
+### 13. The retired engine store
+The engine store (ADR-0023, ADR-0025) is gone from this build: SQLite is the
+only store (card #1756 phase H, D1226, D1228). A node that still holds
+`memory.engine` is refused with the remedy. To move one over, use a release
+before the removal: `rusty-remind-me store copy --from ENGINE_DIR --to DIR`
+(see that release's README), then run the node on the SQLite store. The
+`store copy|parity|preflight` verbs and `copy-store` now exit with a message
+saying they are retired.
 
 ### Projects from Mill Board
 

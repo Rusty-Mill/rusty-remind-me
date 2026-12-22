@@ -3,15 +3,9 @@
 mod test_env;
 
 mod adr_cmd;
-#[cfg(feature = "engine")]
-mod copy_store;
 mod daemon;
 mod session;
 mod store_cmd;
-#[cfg(feature = "engine")]
-mod store_compare;
-#[cfg(feature = "engine")]
-mod store_copy_cmd;
 
 use daemon::Store;
 use remind_me_api::ApiServer;
@@ -1590,18 +1584,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => print!("{log}"),
                 }
             }
-            "copy-store" if cfg!(not(feature = "engine")) => {
-                eprintln!("copy-store needs a build with the `engine` feature (the engine store is retired)");
+            "copy-store" => {
+                eprintln!(
+                    "copy-store is retired with the engine store (card #1756 phase H, D1226)"
+                );
                 std::process::exit(1);
             }
-            #[cfg(feature = "engine")]
-            "copy-store" => match copy_store::parse(&args[2..], &db_path) {
-                Ok(parsed) => copy_store::run(&parsed)?,
-                Err(message) => {
-                    eprintln!("{}", message);
-                    std::process::exit(1);
-                }
-            },
             "store" => match store_cmd::parse(&args[2..]) {
                 Ok(verb) => {
                     if store_cmd::run(&verb, &db_path)? {

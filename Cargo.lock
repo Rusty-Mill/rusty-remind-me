@@ -2174,15 +2174,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "memmap2"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2848,7 +2839,6 @@ dependencies = [
  "rusty_hex",
  "rusty_json",
  "rusty_libc",
- "rusty_multimodal_db_engine",
  "rusty_oauth",
  "rusty_oauth_server",
  "rusty_percent",
@@ -3287,18 +3277,6 @@ dependencies = [
  "rusty_serve",
  "rusty_time",
  "rusty_tokio",
-]
-
-[[package]]
-name = "rusty_multimodal_db_engine"
-version = "0.2.0"
-source = "git+https://github.com/Rusty-Mill/rusty_mill?tag=libs-2026.12.1#859d0cd53313076eb1f061a9f0e2bb95760bc488"
-dependencies = [
- "bincode",
- "memmap2",
- "serde",
- "thiserror 1.0.69",
- "uuid",
 ]
 
 [[package]]
@@ -4400,7 +4378,6 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
- "serde_core",
  "sha1_smol",
  "wasm-bindgen",
 ]

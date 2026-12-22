@@ -165,18 +165,15 @@ same reason §5 stopped reproducing the schema DDL.
 
 ## 5. Storage
 
-The node's store is SQLite, one `remind_me.sqlite3` in `memory.sqlite/` (the
-default since card #1756 phase H; the engine is import-only behind the `engine`
-feature until about 2027-06-12, D1070, then deleted). What follows describes
-the table-group layout, which both stores share, and the engine records under
-`db/engine/`, which only an `engine` build compiles. Each table group has a
-repository under `crates/remind_me_core/src/db/` (`memories.rs`,
-`entities.rs`, `outbox.rs`, `wiki.rs`, …) that callers reach through a
-`Store` handle, and each repository is a thin layer over the module that
-owns its records under `db/engine/`. Records are serialised positionally,
-so a change to a record's fields bumps its `SchemaTag` and adds an open-time
-upgrade from the previous layout (`db/engine/memories_v31.rs` is the
-pattern); `#[serde(default)]` covers only the JSON journal.
+The node's store is SQLite, one `remind_me.sqlite3` in `memory.sqlite/`. The
+engine store and its code (`db/engine/`, the `rusty_multimodal_db_engine`
+crate) were removed on 2026-12-22 (card #1756 phase H, D1226, D1228). Each
+table group has a repository under `crates/remind_me_core/src/db/`
+(`memories.rs`, `entities.rs`, `outbox.rs`, `wiki.rs`, …) that callers reach
+through a `Store` handle and a port trait with a SQLite adapter (ADR-0035).
+The rest of this section, and mentions of `db/engine/` elsewhere in this
+file and in module docs, describe the retired engine and are kept as history
+(its positional records, journal and undo log do not exist in SQLite).
 
 Derived data — the memories' full-text index and tag index, the wiki's
 full-text index — is rebuilt from the records at open and kept in step by

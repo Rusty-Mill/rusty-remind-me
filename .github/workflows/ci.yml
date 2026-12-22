@@ -91,11 +91,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The retiring engine store (off by default; the other legs and the default
-          # build run without it). Also runs the CLI's engine-only commands below.
-          - { feature: engine, test: true, clippy: true }
-          # The engine's journal-fault hooks (test-only; the import-only build above has none).
-          - { feature: engine-test-support, test: true, clippy: true }
           - { feature: pdf, test: true, clippy: true }
           - { feature: cloud-backup, test: true, clippy: true }
           - { feature: ann, test: true, clippy: false }
@@ -123,11 +118,6 @@ jobs:
       - name: cargo clippy --features ${{ matrix.feature }}
         if: matrix.clippy
         run: cargo clippy --locked -p remind_me_core --features ${{ matrix.feature }} --all-targets -- -D warnings
-      - name: cargo test and clippy the CLI with the engine feature
-        if: matrix.feature == 'engine'
-        run: |
-          cargo test --locked -p rusty-remind-me --features engine
-          cargo clippy --locked -p rusty-remind-me --features engine --all-targets -- -D warnings
 
   # ocr/rerank/local-embed share one rten/tokenizers runtime; this is the only
   # leg that exercises them initialising together in one process.

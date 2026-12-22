@@ -9,11 +9,6 @@ repository = "https://github.com/Rusty-Mill/rusty_mill"
 [package.metadata.rusty_mill]
 layer = "apps"
 
-[features]
-default = []
-# `store copy|parity|preflight` and `copy-store`: the retiring engine store (card #1756 phase H, D1185).
-engine = ["remind_me_core/engine"]
-
 [dependencies]
 remind_me_core.workspace = true
 remind_me_mcp.workspace = true
