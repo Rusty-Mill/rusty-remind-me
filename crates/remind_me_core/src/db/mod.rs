@@ -320,8 +320,9 @@ impl Database {
                 return Err(StoreError::Invalid(format!(
                     "{} is already there but is not a SQLite store. The engine store is \
                      retired: this build cannot open or copy it, and {}=engine is refused. \
-                     Move it to SQLite first with a release that still has `store copy` \
-                     (before the engine removal, card #1756 phase H); nothing was created",
+                     Move it to SQLite first with a build of revision ab1e4569 \
+                     (`cargo build --features engine`, then `store copy --apply`; see the \
+                     README, section 13); nothing was created",
                     p.display(),
                     store_kind::ENV
                 )));

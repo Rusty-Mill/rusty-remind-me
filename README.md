@@ -761,9 +761,13 @@ and holds `<db>.daemon.lock` while it runs.
 ### 13. The retired engine store
 The engine store (ADR-0023, ADR-0025) is gone from this build: SQLite is the
 only store (card #1756 phase H, D1226, D1228). A node that still holds
-`memory.engine` is refused with the remedy. To move one over, use a release
-before the removal (any tag before PR 568 merged), on a backup of the engine
-store, never the live one:
+`memory.engine` is refused with the remedy. To move one over, build the last revision that still has the engine reader,
+`ab1e4569ac23b4c049ec7ecd488376a0702482f7` (`main` just before PR 568), with
+`cargo build --release --locked -p rusty-remind-me --features engine`; the
+default build of that revision has no engine reader. Run it on a backup of
+the engine store, never the live one. At that revision `store_parity_cli_test`
+checks that a rehearsal leaves no destination and that `--apply` builds a
+parity-checked SQLite store with the source unchanged:
 ```bash
 rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR            # rehearsal in a scratch dir, removed afterwards
 rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR --apply    # builds DIR.partial, renames to DIR at zero findings

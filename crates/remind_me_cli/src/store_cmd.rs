@@ -64,7 +64,7 @@ pub fn parse(args: &[String]) -> Result<Verb, String> {
         }),
         ["copy" | "parity" | "preflight", ..] => Err(format!(
             "`store {}` is retired with the engine store (card #1756 phase H, D1226); \
-             use a release before it to copy an engine store\n{USAGE}",
+             build revision ab1e4569 with `--features engine` to copy an engine store (README, section 13)\n{USAGE}",
             args[0]
         )),
         _ => Err(usage()),
