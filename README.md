@@ -767,7 +767,8 @@ only store (card #1756 phase H, D1226, D1228). A node that still holds
 default build of that revision has no engine reader. Run it on a backup of
 the engine store, never the live one. At that revision `store_parity_cli_test`
 checks that a rehearsal leaves no destination and that `--apply` builds a
-parity-checked SQLite store with the source unchanged:
+parity-checked SQLite store (it does not itself assert the source is
+byte-for-byte unchanged, so run on a backup):
 ```bash
 rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR            # rehearsal in a scratch dir, removed afterwards
 rusty-remind-me store copy --from ENGINE_BACKUP_DIR --to DIR --apply    # builds DIR.partial, renames to DIR at zero findings
