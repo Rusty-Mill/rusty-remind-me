@@ -23,7 +23,6 @@ rusty_hex = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026
 rusty_json = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
 rusty_libc = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
 rusty_mcp_server = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
-rusty_multimodal_db_engine = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
 rusty_oauth = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
 rusty_oauth_server = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
 rusty_percent = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }

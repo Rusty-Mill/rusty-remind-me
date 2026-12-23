@@ -31,8 +31,8 @@ from the same knowledge base [stated] (D1). One remote MCP server holds one stor
 
 ## Shape
 `remind_me_core` (domain and store, blocking) ← `remind_me_api` (hand-rolled HTTP) and `remind_me_mcp` (stdio);
-`remind_me_remote` (the only async crate) → mcp; `remind_me_cli` → all four. Store: SQLite in-process (default; the
-`rusty_multimodal_db` engine is import-only behind the `engine` feature until about 2027-06-12, D1070), one port trait per
+`remind_me_remote` (the only async crate) → mcp; `remind_me_cli` → all four. Store: SQLite in-process (the
+`rusty_multimodal_db` engine and its `engine` feature were removed, D1226, D1228), one port trait per
 table group with an adapter per store and a conformance suite (ADR-0035).
 
 ## Traps and conventions

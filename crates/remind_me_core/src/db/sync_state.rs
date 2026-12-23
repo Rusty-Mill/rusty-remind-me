@@ -303,37 +303,3 @@ macro_rules! sync_state_conformance {
 }
 #[doc(hidden)]
 pub use crate::sync_state_conformance;
-
-#[cfg(all(test, feature = "engine"))]
-mod tests {
-    use super::*;
-    use crate::db::engine;
-
-    /// The facade reaches the engine through the port, and a send sent again
-    /// replaces its record in the engine's send table.
-    #[test]
-    fn sends_replace_and_the_facade_reads_through_the_port() {
-        let db = crate::db::engine::testing::database();
-        let store = db.store();
-        let state = SyncState::new(&store);
-        state.set_flag("k", "1").unwrap();
-        assert_eq!(state.flag("k").unwrap().as_deref(), Some("1"));
-        state.stamp_push("hub", "t0").unwrap();
-        assert_eq!(state.remotes().unwrap().len(), 1);
-
-        state.record_sends("hub", &[1, 2], "t1").unwrap();
-        state.record_sends("hub", &[2], "t2").unwrap();
-        let sent: Vec<(i64, String)> = crate::testing::sends(&store)
-            .unwrap()
-            .into_iter()
-            .map(|(_, outbox_id, sent_at)| (outbox_id, sent_at))
-            .collect();
-        assert_eq!(sent, vec![(1, "t1".into()), (2, "t2".into())]);
-        assert_eq!(
-            engine::outbox::sent(
-                engine::testing::tables(&mut store.backend().lock().unwrap()).unwrap()
-            ),
-            vec![(1, "t1".to_string()), (2, "t2".to_string())]
-        );
-    }
-}

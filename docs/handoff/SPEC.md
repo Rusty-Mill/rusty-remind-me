@@ -26,8 +26,7 @@ one knowledge base (D1 [stated]). One remote MCP server holds one store (ADR-003
 Five crates: `remind_me_core` (domain and store, blocking), `remind_me_mcp` (stdio
 JSON-RPC), `remind_me_api` (hand-rolled HTTP), `remind_me_remote` (Streamable HTTP
 connector, the only async crate), `remind_me_cli` (binary `rusty-remind-me`).
-Store: SQLite in-process (the `rusty_multimodal_db` engine is import-only behind the
-`engine` feature, D1070), behind one port per table group (ADR-0035). ARCHITECTURE.md § 2 is authoritative.
+Store: SQLite in-process (the `rusty_multimodal_db` engine was removed, D1226, D1228), behind one port per table group (ADR-0035). ARCHITECTURE.md § 2 is authoritative.
 
 ## Decisions
 Architecture decisions live in `docs/adr/` (ADR-0001 onward). Keep that numbering;

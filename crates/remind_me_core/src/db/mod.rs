@@ -14,8 +14,6 @@ pub mod curation;
 pub mod derived;
 pub mod dialogs;
 pub mod docs;
-#[cfg(feature = "engine")]
-pub mod engine;
 pub mod entities;
 pub mod feedback;
 pub mod history;
@@ -46,8 +44,6 @@ pub use legacy_sqlite::SCHEMA_VERSION;
 pub use store::{Result, SecondarySource, Store, StoreError};
 
 use backend::{Backend, BackendHandle, BackendLock};
-#[cfg(feature = "engine")]
-use engine::EngineTables;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -226,39 +222,6 @@ pub fn partial_dir(dir: &Path) -> PathBuf {
     PathBuf::from(partial)
 }
 
-/// Copy the SQLite file `file` into the engine directory `dir` on a store's
-/// first open, saying on stderr what it is doing. The copy runs once and
-/// takes minutes on a large store (two for a real 15,000-memory node), so a
-/// node that went quiet for that long would look hung. A daemon's stderr is
-/// its `.daemon.log`.
-#[cfg(feature = "engine")]
-fn copy_logging_progress(file: &Path, dir: &Path) -> Result<()> {
-    let started = std::time::Instant::now();
-    eprintln!(
-        "rusty-remind-me: copying {} onto the engine at {}. This happens once, on the \
-         first start with this build, and can take a few minutes on a large store; \
-         clients wait for it.",
-        file.display(),
-        dir.display()
-    );
-    let mut log_table = |done: engine::copy::TableDone| {
-        if done.rows > 0 {
-            eprintln!(
-                "rusty-remind-me: copied {} rows of {} in {:.1}s",
-                done.rows,
-                done.table,
-                done.elapsed.as_secs_f64()
-            );
-        }
-    };
-    engine::copy::copy_into_place(file, dir, &mut log_table)?;
-    eprintln!(
-        "rusty-remind-me: copy finished in {:.1}s",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(())
-}
-
 /// Whether anything, even a dangling link, stands at `p`; any probe error
 /// other than "not found" is returned, never read as absent.
 fn present(p: &Path) -> Result<bool> {
@@ -329,54 +292,12 @@ impl Database {
             None => return Self::open_default(path),
             Some(store_kind::StoreKind::Engine) => {}
         }
-        Self::open_engine_or_refuse(path)
-    }
-
-    #[cfg(feature = "engine")]
-    fn open_engine_or_refuse(path: &Path) -> Result<Self> {
-        Self::open_engine(path)
-    }
-
-    #[cfg(not(feature = "engine"))]
-    fn open_engine_or_refuse(_: &Path) -> Result<Self> {
         Err(StoreError::Invalid(format!(
-            "{}=engine needs a build with the `engine` feature (the engine store is retired)",
+            "{}=engine is retired: this build no longer opens an engine store (card #1756 \
+             phase H, D1226). Use {}=sqlite, or an older release to read it",
+            store_kind::ENV,
             store_kind::ENV
         )))
-    }
-
-    /// The engine store beside `path`, the retiring store (`REMIND_ME_STORE=engine`):
-    /// its directory is [`engine_dir`], created on the first open, and an old SQLite
-    /// file there with no engine directory is copied onto it first. Removed with the
-    /// engine (card #1756 phase H).
-    #[cfg(feature = "engine")]
-    pub fn open_engine<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let path = path.as_ref();
-        // The same fence `open` applies first (D229): a stripped store must not
-        // be read back as text in shadow or off.
-        crate::dialog_strip::refuse_unless_primary(path)?;
-        if node_mode::from_env()? {
-            return Err(StoreError::Invalid(format!(
-                "{} needs {}=sqlite: the engine cannot be opened without writing",
-                node_mode::ENV,
-                store_kind::ENV
-            )));
-        }
-        let dir = engine_dir(path);
-        let copied = !dir.exists() && path.is_file();
-        if copied {
-            copy_logging_progress(path, &dir)?;
-        }
-        let db = Self::open_backend(
-            Box::new(EngineTables::open(&dir)?),
-            Some(path.to_path_buf()),
-        )?;
-        if copied {
-            // The SQLite store's open used to rewrite entity ids an earlier
-            // build derived differently; a copied store gets that once.
-            crate::entity::renormalize_entity_ids(&db.store())?;
-        }
-        Ok(db)
     }
 
     /// A node with no `REMIND_ME_STORE`: its SQLite store if it has one;
@@ -397,11 +318,12 @@ impl Database {
         for p in [&sqlite, &engine, path] {
             if present(p)? {
                 return Err(StoreError::Invalid(format!(
-                    "{} is already there but is not a SQLite store, and {} is not set (the \
-                     default is now sqlite). Set {}=engine to keep opening an engine store, \
-                     or move it with `rusty-remind-me store copy`; nothing was created",
+                    "{} is already there but is not a SQLite store. The engine store is \
+                     retired: this build cannot open or copy it, and {}=engine is refused. \
+                     Move it to SQLite first with a build of revision ab1e4569 \
+                     (`cargo build --features engine`, then `store copy --apply`; see the \
+                     README, section 13); nothing was created",
                     p.display(),
-                    store_kind::ENV,
                     store_kind::ENV
                 )));
             }

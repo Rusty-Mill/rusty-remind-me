@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-22 — remove the engine store (card #1756 phase H, D1226, D1228)
+
+### Removed
+- `db/engine/` (about 12,800 lines), `EngineTables`, the `engine` and `engine-test-support` features, the `rusty_multimodal_db_engine` dependency (and `memmap2` from the lockfile), and the engine-only tests. Nothing keeps an `engine-import`: D1226 supersedes D1193's keep-engine-import clause and D1070 point 3 (D1228), because reading an engine store needs the engine code itself. An older release still reads it.
+- `store copy|parity|preflight` and `copy-store` now exit with a "retired" message; `REMIND_ME_STORE=engine` and a node holding only `memory.engine` are refused with the remedy. `store_copy`, `store_parity` and `store_preflight` (only the engine copy used them), the R3 `store_bench` and `embed_queries` examples and the standalone `bench/attest_store` crate (it built on `EngineTables`) are gone too. No MCP tool changed.
+- Two `deny.toml` advisory ignores (RUSTSEC-2023-0018, RUSTSEC-2025-0141) that only the engine needed; `cargo deny check advisories` is clean. The aws-sigv4 vendored patch stays: it belongs to `cloud-backup`, not the engine.
+- The engine data on the remindme host is untouched; deleting it is a separate ask (D1173 point 5).
+
 ## 2026-12-21 — export mask covers files kept under a backup suffix (D1203)
 
 ### Fixed

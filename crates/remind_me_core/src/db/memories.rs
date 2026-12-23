@@ -925,12 +925,9 @@ impl<'c> Memories<'c> {
         Ok(())
     }
 
-    /// Insert `row` exactly as stored elsewhere: no quarantine rule, no
-    /// client write count. Only the offline store copy
-    /// ([`crate::store_copy`]) uses this, because a row it carries was
-    /// already judged where it was written, and re-judging it would
-    /// re-quarantine a released capture and replace its release record.
-    /// Crate-private so no request path can reach it.
+    /// Insert `row` exactly as given: no quarantine rule, no client write
+    /// count. Tests only, to seed a row that was already judged elsewhere.
+    #[cfg(test)]
     pub(crate) fn insert_verbatim(&self, row: &NewMemory) -> Result<()> {
         MemoryStore::insert(&mut *self.backend.lock()?, row)
     }
