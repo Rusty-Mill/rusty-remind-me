@@ -5,7 +5,7 @@ use remind_me_core::db::memories::{Memories, NewMemory};
 use remind_me_core::db::Store;
 use remind_me_core::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
 use remind_me_core::wiki_compile::{run, AutoOptions, PageDraft, PageRequest, WikiWriter};
-use remind_me_core::wiki_fs::{pending_compile_count, Wiki};
+use remind_me_core::wiki_fs::{pending_compile_count, Wiki, WikiCompile};
 use remind_me_core::Database;
 use std::cell::RefCell;
 
@@ -568,4 +568,86 @@ fn a_refused_draft_is_retried_once_with_the_reason() {
     let saved = w.read_page(&db.store(), "Rust").unwrap().unwrap().content;
     assert!(saved.contains("`9001`") && saved.contains("`mem_a`"));
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// One memory per second from `12:00:00`: `open`, `sensitive` or
+/// `quarantined`.
+fn remember_kinds(store: &Store<'_>, memories: &[(&str, &str)]) {
+    for (n, (id, kind)) in memories.iter().enumerate() {
+        let at = format!("2026-11-05T12:00:{n:02}+00:00");
+        let mut row = NewMemory::new(*id, format!("Rust text of {id}"), &at);
+        row.sensitive = *kind == "sensitive";
+        if *kind == "quarantined" {
+            row.metadata = serde_json::json!({"quarantined": true});
+        }
+        Memories::new(store).insert(&row).unwrap();
+    }
+}
+
+#[test]
+fn hidden_memories_reach_no_brief_batch_or_count() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, root) = wiki("hidden");
+    remember_kinds(
+        &store,
+        &[
+            ("mem_secret", "sensitive"),
+            ("mem_open", "open"),
+            ("mem_held", "quarantined"),
+        ],
+    );
+
+    let batch = w.pending_batch(&store, 1).unwrap().unwrap();
+    let ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["mem_open"]);
+    assert_eq!(pending_compile_count(&store).unwrap(), 1);
+
+    let WikiCompile::Brief { pending, brief, .. } = w.compile(&store, 10, false, None).unwrap()
+    else {
+        panic!("expected a brief");
+    };
+    assert_eq!(pending, 1);
+    assert!(!brief.contains("mem_secret") && !brief.contains("mem_held"));
+
+    let marked = w.compile(&store, 10, true, Some(&batch.through)).unwrap();
+    assert!(matches!(
+        marked,
+        WikiCompile::Integrated {
+            sources_marked: 1,
+            ..
+        }
+    ));
+    assert_eq!(pending_compile_count(&store).unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_queue_of_only_hidden_memories_is_empty_and_does_not_stall_later_ones() {
+    let db = Database::open_in_memory().unwrap();
+    let (w, root) = wiki("hidden-only");
+    remember_kinds(
+        &db.store(),
+        &[("mem_secret", "sensitive"), ("mem_held", "quarantined")],
+    );
+
+    assert!(w.pending_batch(&db.store(), 10).unwrap().is_none());
+    assert_eq!(pending_compile_count(&db.store()).unwrap(), 0);
+    assert!(matches!(
+        w.compile(&db.store(), 10, true, None).unwrap(),
+        WikiCompile::Noop { .. }
+    ));
+
+    Memories::new(&db.store())
+        .insert(&NewMemory::new(
+            "mem_later",
+            "Rust borrows".to_string(),
+            "2026-11-05T13:00:00+00:00",
+        ))
+        .unwrap();
+    let scribe = Scribe::new(Fault::None);
+    let report = run(&w, &db, &scribe, None, &AutoOptions::default()).unwrap();
+    assert_eq!((report.sources_integrated, report.pending), (1, 0));
+    assert_eq!(scribe.calls.borrow()[0].1, ["mem_later"]);
+    let _ = std::fs::remove_dir_all(&root);
 }
