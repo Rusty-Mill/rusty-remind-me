@@ -208,6 +208,29 @@ fn best_split(
     }
 }
 
+/// Why a split of all of `points` into `k` parts came out as one: the part
+/// sizes each seeding gave before and after folding parts under
+/// `params.min_part`, largest first, such as `typical 380/30/16 -> 396`.
+pub(crate) fn explain_split(points: &[Vec<f32>], k: usize, params: &SeedParams) -> String {
+    let members: Vec<usize> = (0..points.len()).collect();
+    let sizes = |parts: &[(Vec<usize>, Vec<f32>)]| {
+        let mut sizes: Vec<usize> = parts.iter().map(|(own, _)| own.len()).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        sizes
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let one = |name: &str, typical_only: bool| {
+        let raw = kmeans(points, &members, k, params.iterations, typical_only);
+        let before = sizes(&raw);
+        let folded = fold_small(points, raw, params.min_part);
+        format!("{name} {before} -> {}", sizes(&folded))
+    };
+    format!("k={k}: {}; {}", one("typical", true), one("all", false))
+}
+
 /// Merge each part under `min_part` members into the nearest part that is not
 /// small. Nothing changes when `min_part` is 0 or no part is small. When every
 /// part is small they come back as one part holding every member, so the node
