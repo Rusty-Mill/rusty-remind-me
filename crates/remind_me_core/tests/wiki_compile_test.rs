@@ -679,7 +679,7 @@ fn remember_captured(store: &Store<'_>, rows: &[Captured<'_>]) {
 }
 
 #[test]
-fn a_dialog_that_is_untrusted_or_tied_to_a_hidden_memory_is_not_compiled() {
+fn a_raw_row_that_is_untrusted_or_tied_to_a_hidden_memory_is_not_compiled() {
     let db = Database::open_in_memory().unwrap();
     let store = db.store();
     let (w, root) = wiki("dialogs");
@@ -701,12 +701,16 @@ fn a_dialog_that_is_untrusted_or_tied_to_a_hidden_memory_is_not_compiled() {
             ),
             ("d_open", "dialog", Some("c5"), "cli", "open"),
             ("d_import", "dialog", None, "cli", "open"),
+            // A skeleton is raw text of its capture, whoever wrote it.
+            ("k_secret", "skeleton", Some("c1"), "cli", "open"),
+            ("k_token", "skeleton", Some("c4"), "cli", "open"),
+            ("k_open", "skeleton", Some("c5"), "cli", "open"),
         ],
     );
 
     let batch = w.pending_batch(&store, 20).unwrap().unwrap();
     let ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["d_open", "d_import"]);
-    assert_eq!(pending_compile_count(&store).unwrap(), 2);
+    assert_eq!(ids, ["d_open", "d_import", "k_open"]);
+    assert_eq!(pending_compile_count(&store).unwrap(), 3);
     let _ = std::fs::remove_dir_all(&root);
 }

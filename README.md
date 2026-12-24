@@ -694,8 +694,8 @@ rusty-remind-me wiki-import ./wiki-pages
 Compiles pending memories into wiki pages with a local model (ADR-0033).
 Sensitive and quarantined memories are never compile sources, by hand or with
 the model; one unflagged after the compile has passed it is not picked up later.
-Raw dialogs written with the capture-only token, or whose capture has a
-sensitive or quarantined summary or fact, are never compile sources either.
+Neither are the dialog and skeleton of a capture that was written with the
+capture-only token or has a sensitive or quarantined summary or fact.
 Off until both settings name an OpenAI-compatible server (llama.cpp, vLLM,
 Ollama) and a model; the configured embedder, if any, decides which page each
 memory belongs to:
