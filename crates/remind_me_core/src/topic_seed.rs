@@ -181,14 +181,48 @@ fn split_k(node: &ClusterNode, params: &SeedParams) -> usize {
     (n / params.split_per.max(1)).clamp(2, 8)
 }
 
-/// The better of two splits of `members`, each with parts under
+/// Most parts a split into `k` is retried with.
+const MAX_K: usize = 8;
+
+/// `k`, then twice that, and so on up to [`MAX_K`] (never past half of `n`).
+fn k_ladder(k: usize, n: usize) -> Vec<usize> {
+    let cap = MAX_K.min(n / 2).max(k);
+    let mut ladder = vec![k];
+    while let Some(&last) = ladder.last() {
+        if last >= cap {
+            break;
+        }
+        ladder.push((last * 2).min(cap));
+    }
+    ladder
+}
+
+/// The better of two splits of `members` into `k` parts, each with parts under
 /// `params.min_part` folded away: one seeded from the typical members, one from
 /// all of them. Seeding from typical members stops strays becoming parts, but
 /// can leave a real group under a quarter of the node out of the seeds, so
 /// neither always wins. The one whose largest part is smaller is taken; a tie
 /// goes to the typical seeding, and a split that failed to split (one part)
-/// has the largest part there is.
+/// has the largest part there is. A split that still ends as one part is
+/// retried with twice the parts, up to [`MAX_K`]: with few seeds the strays
+/// take them all, and more seeds reach the real groups.
 fn best_split(
+    points: &[Vec<f32>],
+    members: &[usize],
+    k: usize,
+    params: &SeedParams,
+) -> Vec<(Vec<usize>, Vec<f32>)> {
+    let mut parts = Vec::new();
+    for k in k_ladder(k, members.len()) {
+        parts = split_once(points, members, k, params);
+        if parts.len() >= 2 {
+            break;
+        }
+    }
+    parts
+}
+
+fn split_once(
     points: &[Vec<f32>],
     members: &[usize],
     k: usize,
@@ -222,13 +256,23 @@ pub(crate) fn explain_split(points: &[Vec<f32>], k: usize, params: &SeedParams) 
             .collect::<Vec<_>>()
             .join("/")
     };
-    let one = |name: &str, typical_only: bool| {
+    let one = |name: &str, typical_only: bool, k: usize| {
         let raw = kmeans(points, &members, k, params.iterations, typical_only);
         let before = sizes(&raw);
         let folded = fold_small(points, raw, params.min_part);
         format!("{name} {before} -> {}", sizes(&folded))
     };
-    format!("k={k}: {}; {}", one("typical", true), one("all", false))
+    k_ladder(k, points.len())
+        .into_iter()
+        .map(|k| {
+            format!(
+                "k={k}: {}; {}",
+                one("typical", true, k),
+                one("all", false, k)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Merge each part under `min_part` members into the nearest part that is not
