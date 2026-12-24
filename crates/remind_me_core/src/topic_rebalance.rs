@@ -277,7 +277,10 @@ fn plan_leaf(
     let nodes = split_nodes(points, room);
     let tops = nodes.iter().filter(|n| n.depth == 1).count();
     if tops < 2 {
-        return Err("members are too alike to split".into());
+        return Err(format!(
+            "members are too alike to split ({})",
+            explain(points)
+        ));
     }
     let first = tree.children(&Parent::Topic(leaf.clone())).count();
     let mut names: Vec<Option<TopicName>> = vec![None; nodes.len()];
@@ -311,17 +314,29 @@ fn plan_leaf(
 /// Cluster `points` into parts of at most the seed's `leaf_max`, at most
 /// `room` levels deep. Node 0 is the whole set; the rest are the parts.
 fn split_nodes(points: &[Vec<f32>], room: usize) -> Vec<ClusterNode> {
+    let (top_k, params) = split_params(points.len(), room);
+    cluster_tree(points, &SeedParams { top_k, ..params })
+}
+
+/// Top-level cluster count and the parameters a split of `n` points uses.
+fn split_params(n: usize, room: usize) -> (usize, SeedParams) {
     let params = SeedParams::default();
-    let top_k = (points.len() / params.split_per.max(1)).clamp(2, 8);
-    cluster_tree(
-        points,
-        &SeedParams {
+    let top_k = (n / params.split_per.max(1)).clamp(2, 8);
+    (
+        top_k,
+        SeedParams {
             top_k,
             max_depth: room,
             min_part: MIN_PART,
             ..params
         },
     )
+}
+
+/// Part sizes of the first split, for the "too alike" message.
+fn explain(points: &[Vec<f32>]) -> String {
+    let (k, params) = split_params(points.len(), 1);
+    crate::topic_seed::explain_split(points, k.min(points.len() / 2).max(1), &params)
 }
 
 /// `<parent> / part N` for the first free N after `*n`, advancing `*n`.
@@ -968,5 +983,17 @@ mod tests {
         points.extend(copies(250, 0.0, 1.0));
         points.extend(copies(100, -1.0, 0.0));
         assert_eq!(one_level(&points), (vec![100, 250, 280], true));
+    }
+    #[test]
+    fn a_stalled_split_says_what_each_seeding_gave() {
+        // One dense group and a handful of strays: every split folds back to one.
+        let mut points = copies(300, 1.0, 0.0);
+        points.extend(copies(8, 0.0, 1.0));
+        let nodes = split_nodes(&points, 1);
+        assert_eq!(nodes.iter().filter(|n| n.depth == 1).count(), 1);
+        let why = explain(&points);
+        assert!(why.starts_with("k=2: typical "), "{why}");
+        assert!(why.contains("all "), "{why}");
+        assert!(why.contains(" -> 308"), "folded to one part of 308: {why}");
     }
 }

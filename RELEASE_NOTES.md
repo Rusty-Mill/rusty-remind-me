@@ -2,12 +2,17 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
-## 2026-12-24 — wiki compile leaves out hidden memories and their dialogs (D1245)
+## 2026-12-24 — wiki compile leaves out hidden memories and their dialogs (#570, D1245, D1246)
 
 ### Fixed
 - Wiki compile, by hand or with the model, no longer reads sensitive or quarantined memories, and the pending count matches. Pages already written are not changed.
 - Compile also skips raw dialogs written with the capture-only token, and dialogs whose capture has a sensitive or quarantined summary or fact, deleted and superseded ones included. A dialog with private text that nothing flags is still compiled.
 - A memory or dialog unflagged after the compile has passed it is not picked up later.
+
+## 2026-12-24 — topics rebalance says why a leaf is "too alike to split" (card #1951)
+
+### Changed
+- The "members are too alike to split" line of `topics rebalance` now adds the part sizes each seeding gave before and after folding parts under 25 members, such as `k=2: typical 380/30/16 -> 396; all 395/31 -> 426`. Three topics stayed over 300 after the live apply (#1816) with only that line to go on. Dry-run output only; nothing about how splits are chosen changes.
 
 ## 2026-12-22 — remove the engine store (card #1756 phase H, D1226, D1228)
 
@@ -36,7 +41,6 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Tests
 - `tests/candidates_test.rs` (API: order, counts, kept and dropped not listed, project filter, key required) and the scope checks in `auth_test` (no key configured) and `api_keys_test` (none, unknown, read, read-write, admin, flat key) and `dashboard_js/candidates.test.js` (grouping, commands, age); the nav, source-order and smoke lists include the screen.
-
 
 ## 2026-12-20 — strip dry run counts revisions that still hold dialog text (card #1655, D1046)
 
@@ -803,7 +807,6 @@ Builds on the trust-tier module from the entry below.
 ### Tests
 - A steady `during` row has the same age at every hour across 40 days, through a month and a quarter boundary.
 - A `+dates` run places its fixture and infers its queries on one clock: loaded a second before a month ends, "this month" finds its row on that clock and not two seconds later.
-
 
 ## 2026-11-30 — Artifact store: the DBS knowledge rung's own store and ingest (Mill Board #1190, ADR-0039, D190)
 
