@@ -651,3 +651,62 @@ fn a_queue_of_only_hidden_memories_is_empty_and_does_not_stall_later_ones() {
     assert_eq!(scribe.calls.borrow()[0].1, ["mem_later"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `(id, category, capture, client, kind)`, one per second from `13:00:00`.
+type Captured<'a> = (&'a str, &'a str, Option<&'a str>, &'a str, &'a str);
+
+fn remember_captured(store: &Store<'_>, rows: &[Captured<'_>]) {
+    for (n, (id, category, capture, client, kind)) in rows.iter().enumerate() {
+        let at = format!("2026-11-05T13:00:{n:02}+00:00");
+        let mut row = NewMemory::new(*id, format!("Rust text of {id}"), &at);
+        row.category = category.to_string();
+        row.client = client.to_string();
+        // A fact names its capture as a source, not as its own.
+        if *category == "atomic_fact" {
+            row.source_capture_id = capture.map(str::to_string);
+        } else {
+            row.capture_id = capture.map(str::to_string);
+        }
+        row.sensitive = *kind == "sensitive" || *kind == "deleted";
+        if *kind == "deleted" {
+            row.deleted_at = Some(at.clone());
+        }
+        if *kind == "quarantined" {
+            row.metadata = serde_json::json!({"quarantined": true});
+        }
+        Memories::new(store).insert(&row).unwrap();
+    }
+}
+
+#[test]
+fn a_dialog_that_is_untrusted_or_tied_to_a_hidden_memory_is_not_compiled() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, root) = wiki("dialogs");
+    remember_captured(
+        &store,
+        &[
+            ("d_secret", "dialog", Some("c1"), "cli", "open"),
+            ("s_secret", "general", Some("c1"), "cli", "sensitive"),
+            ("d_held", "dialog", Some("c2"), "cli", "open"),
+            ("f_held", "atomic_fact", Some("c2"), "cli", "quarantined"),
+            ("d_gone", "dialog", Some("c3"), "cli", "open"),
+            ("s_gone", "general", Some("c3"), "cli", "deleted"),
+            (
+                "d_token",
+                "dialog",
+                Some("c4"),
+                "remind-me-capture-token/hook",
+                "open",
+            ),
+            ("d_open", "dialog", Some("c5"), "cli", "open"),
+            ("d_import", "dialog", None, "cli", "open"),
+        ],
+    );
+
+    let batch = w.pending_batch(&store, 20).unwrap().unwrap();
+    let ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["d_open", "d_import"]);
+    assert_eq!(pending_compile_count(&store).unwrap(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}

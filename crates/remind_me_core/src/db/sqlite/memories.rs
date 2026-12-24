@@ -69,7 +69,7 @@ CREATE INDEX IF NOT EXISTS memory_entities_entity ON memory_entities (entity_id)
 /// The flag that turns the outbox on, as `db::derived`'s gate reads it.
 const SYNC_ENABLED: &str = "sync_enabled";
 
-/// Rows a wiki compile may read, quarantine aside: that is judged in Rust.
+/// Rows a wiki compile may read, `compile_held` aside: that is judged in Rust.
 const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sensitive = 0";
 
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
@@ -410,6 +410,74 @@ impl SqliteTables {
             }
         }
         Ok(held)
+    }
+
+    /// Live rows a wiki compile must not read although they are not
+    /// sensitive: quarantined rows, and raw dialogs that are untrusted
+    /// (capture-only token) or whose capture has a sensitive or quarantined
+    /// row. Deleted and superseded rows still flag their capture, so removing
+    /// a flagged memory never exposes its dialog.
+    fn compile_held(&self) -> Result<HashSet<String>> {
+        let mut held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let flagged = self.flagged_captures()?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, capture_id, client FROM memories \
+                 WHERE deleted_at IS NULL AND category = ?1",
+            )
+            .map_err(sqlite_error)?;
+        let dialogs = stmt
+            .query_map([DIALOG_CATEGORY], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sqlite_error)?;
+        for dialog in dialogs {
+            let (id, capture, client) = dialog.map_err(sqlite_error)?;
+            let tied = capture.is_some_and(|c| flagged.contains(&c));
+            if tied || crate::trust::is_capture_client(&client) {
+                held.insert(id);
+            }
+        }
+        Ok(held)
+    }
+
+    /// Captures with any sensitive or quarantined row, the dialog's summary
+    /// and decomposed facts included.
+    fn flagged_captures(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT coalesce(source_capture_id, capture_id), sensitive, metadata \
+                 FROM memories \
+                 WHERE coalesce(source_capture_id, capture_id) IS NOT NULL \
+                 AND (sensitive = 1 OR instr(metadata, 'quarantined') > 0 \
+                 OR instr(metadata, '\\u') > 0)",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sqlite_error)?;
+        let mut flagged = HashSet::new();
+        for row in rows {
+            let (capture, sensitive, metadata) = row.map_err(sqlite_error)?;
+            let quarantined = serde_json::from_str::<Value>(&metadata)
+                .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
+            if sensitive || quarantined {
+                flagged.insert(capture);
+            }
+        }
+        Ok(flagged)
     }
 
     /// The ids of one page of rows matching `clause`, newest first.
@@ -758,7 +826,7 @@ impl MemoryStore for SqliteTables {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
-        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let held = self.compile_held()?;
         let rows = self.rows(
             &format!("{SURFACEABLE} AND created_at >= ?1"),
             "created_at, id",
@@ -778,7 +846,7 @@ impl MemoryStore for SqliteTables {
     }
 
     fn count_live_created_after(&self, cutoff: &str, after_id: Option<&str>) -> Result<usize> {
-        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let held = self.compile_held()?;
         let after = after_id.map_or(Sql::Null, text);
         let ids = self.ids(
             &format!(

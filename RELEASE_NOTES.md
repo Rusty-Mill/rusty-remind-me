@@ -2,6 +2,13 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-24 — wiki compile leaves out hidden memories and their dialogs (D1245)
+
+### Fixed
+- Wiki compile, by hand or with the model, no longer reads sensitive or quarantined memories, and the pending count matches. Pages already written are not changed.
+- Compile also skips raw dialogs written with the capture-only token, and dialogs whose capture has a sensitive or quarantined summary or fact, deleted and superseded ones included. A dialog with private text that nothing flags is still compiled.
+- A memory or dialog unflagged after the compile has passed it is not picked up later.
+
 ## 2026-12-22 — remove the engine store (card #1756 phase H, D1226, D1228)
 
 ### Removed
