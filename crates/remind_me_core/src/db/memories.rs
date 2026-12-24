@@ -700,6 +700,10 @@ pub trait MemoryStore {
     /// superseded by a contradicting fact (D13).
     fn live_triples_except(&self, except_id: &str) -> Result<Vec<Triple>>;
 
+    /// Those of `ids` a wiki compile may no longer read, asked again before
+    /// a page drawn from them is saved.
+    fn compile_hidden(&self, ids: &[String]) -> Result<Vec<String>>;
+
     /// Live, unsuperseded memories after (`cutoff`, `after_id`) in
     /// (created_at, id) order, oldest first, at most `limit`. With no
     /// `after_id`, every memory created at `cutoff` is behind it.
@@ -1068,6 +1072,11 @@ impl<'c> Memories<'c> {
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
         MemoryStore::live_created_after(&*self.backend.lock()?, cutoff, after_id, limit)
+    }
+
+    /// See [`MemoryStore::compile_hidden`].
+    pub fn compile_hidden(&self, ids: &[String]) -> Result<Vec<String>> {
+        MemoryStore::compile_hidden(&*self.backend.lock()?, ids)
     }
 
     /// See [`MemoryStore::count_live_created_after`].

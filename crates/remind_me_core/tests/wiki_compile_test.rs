@@ -779,3 +779,86 @@ fn unmarking_or_deleting_an_open_memory_holds_nothing() {
     assert_eq!(compile_ids(&w, &store), ["d", "f"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A writer during whose call the source it was handed gets marked
+/// sensitive, as another caller could.
+struct MarksSensitive<'a>(&'a Database, Scribe);
+
+impl WikiWriter for MarksSensitive<'_> {
+    fn write_page(&self, request: &PageRequest<'_>) -> Result<PageDraft, String> {
+        let edit = MemoryEdit {
+            sensitive: Some(true),
+            ..MemoryEdit::at("2026-11-05T14:00:00+00:00")
+        };
+        Memories::new(&self.0.store())
+            .apply_edit(&request.sources[0].id, &edit)
+            .map_err(|e| e.to_string())?;
+        self.1.write_page(request)
+    }
+}
+
+#[test]
+fn a_source_flagged_while_its_page_is_written_is_not_saved() {
+    let db = Database::open_in_memory().unwrap();
+    let (w, root) = wiki("flagged-midway");
+    remember_kinds(&db.store(), &[("mem_a", "open")]);
+
+    let writer = MarksSensitive(&db, Scribe::new(Fault::None));
+    let report = run(&w, &db, &writer, None, &AutoOptions::default()).unwrap();
+
+    assert!(report.stopped.unwrap().contains("mem_a"));
+    assert_eq!(
+        (report.pages_written.len(), report.sources_integrated),
+        (0, 0)
+    );
+    assert!(w.list_pages(&db.store()).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_row_naming_two_captures_is_held_by_either_and_holds_both() {
+    for flagged in ["own", "drawn"] {
+        let db = Database::open_in_memory().unwrap();
+        let store = db.store();
+        let (w, root) = wiki(&format!("two-captures-{flagged}"));
+        remember_captured(
+            &store,
+            &[
+                ("d_own", "dialog", Some("own"), "cli", "open"),
+                ("d_drawn", "dialog", Some("drawn"), "cli", "open"),
+            ],
+        );
+        let mut both = NewMemory::new("both", "text", "2026-11-05T13:00:30+00:00");
+        both.capture_id = Some("own".to_string());
+        both.source_capture_id = Some("drawn".to_string());
+        Memories::new(&store).insert(&both).unwrap();
+        let mut secret = NewMemory::new("secret", "text", "2026-11-05T13:00:40+00:00");
+        secret.capture_id = Some(flagged.to_string());
+        secret.sensitive = true;
+        Memories::new(&store).insert(&secret).unwrap();
+
+        let other = if flagged == "own" { "d_drawn" } else { "d_own" };
+        assert_eq!(compile_ids(&w, &store), [other]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Removing a flagged row that names two captures holds both.
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, root) = wiki("two-captures-removed");
+    remember_captured(
+        &store,
+        &[
+            ("d_own", "dialog", Some("own"), "cli", "open"),
+            ("d_drawn", "dialog", Some("drawn"), "cli", "open"),
+        ],
+    );
+    let mut both = NewMemory::new("both", "text", "2026-11-05T13:00:30+00:00");
+    both.capture_id = Some("own".to_string());
+    both.source_capture_id = Some("drawn".to_string());
+    both.metadata = serde_json::json!({"quarantined": true});
+    Memories::new(&store).insert(&both).unwrap();
+    assert!(queries::delete_memory(&store, "both").unwrap());
+    assert!(compile_ids(&w, &store).is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

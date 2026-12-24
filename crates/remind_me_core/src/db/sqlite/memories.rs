@@ -80,22 +80,26 @@ const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sens
 /// rewritten (D13).
 const COMPILE_HOLD: &str = "compile_hold:";
 
+/// The captures a row names, of the two it can.
+fn named(captures: [Option<String>; 2]) -> Vec<String> {
+    captures.into_iter().flatten().collect()
+}
+
 /// Record [`COMPILE_HOLD`] before `row` is removed, if it was flagged.
 fn hold_capture(conn: &Connection, row: &MemoryRow) -> Result<()> {
-    let Some(capture) = row.source_capture_id.as_ref().or(row.capture_id.as_ref()) else {
-        return Ok(());
-    };
     let quarantined = serde_json::from_str::<Value>(&row.metadata)
         .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
     if !row.sensitive && !quarantined {
         return Ok(());
     }
-    conn.execute(
-        "INSERT OR IGNORE INTO flags (key, value) VALUES (?1 || ?2, '1')",
-        params![COMPILE_HOLD, capture],
-    )
-    .map(drop)
-    .map_err(sqlite_error)
+    for capture in named([row.capture_id.clone(), row.source_capture_id.clone()]) {
+        conn.execute(
+            "INSERT OR IGNORE INTO flags (key, value) VALUES (?1 || ?2, '1')",
+            params![COMPILE_HOLD, capture],
+        )
+        .map_err(sqlite_error)?;
+    }
+    Ok(())
 }
 
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
@@ -441,6 +445,19 @@ impl SqliteTables {
         Ok(held)
     }
 
+    /// Run the reads of `f` against one snapshot, so a write from another
+    /// process cannot land between them.
+    fn snapshot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn
+            .execute_batch("SAVEPOINT compile_read")
+            .map_err(sqlite_error)?;
+        let read = f();
+        self.conn
+            .execute_batch("RELEASE compile_read")
+            .map_err(sqlite_error)?;
+        read
+    }
+
     /// Live rows a wiki compile must not read although they are not
     /// sensitive: quarantined rows; every row linked to a capture that is
     /// flagged; and the raw rows (dialog and skeleton) of an untrusted
@@ -451,7 +468,7 @@ impl SqliteTables {
         held.extend(
             self.capture_rows_linked()?
                 .into_iter()
-                .filter(|(_, capture)| flagged.contains(capture))
+                .filter(|(_, captures)| captures.iter().any(|c| flagged.contains(c)))
                 .map(|(id, _)| id),
         );
         let raw = self.raw_rows()?;
@@ -468,18 +485,19 @@ impl SqliteTables {
         Ok(held)
     }
 
-    /// `(id, capture)` of every live row linked to a capture.
-    fn capture_rows_linked(&self) -> Result<Vec<(String, String)>> {
+    /// `(id, captures)` of every live row linked to a capture: its own, the
+    /// one it was drawn from, or both.
+    fn capture_rows_linked(&self) -> Result<Vec<(String, Vec<String>)>> {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT id, coalesce(source_capture_id, capture_id) FROM memories \
+                "SELECT id, capture_id, source_capture_id FROM memories \
                  WHERE deleted_at IS NULL \
-                 AND coalesce(source_capture_id, capture_id) IS NOT NULL",
+                 AND (capture_id IS NOT NULL OR source_capture_id IS NOT NULL)",
             )
             .map_err(sqlite_error)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([], |r| Ok((r.get(0)?, named([r.get(1)?, r.get(2)?]))))
             .map_err(sqlite_error)?;
         rows.collect::<std::result::Result<_, _>>()
             .map_err(sqlite_error)
@@ -509,9 +527,9 @@ impl SqliteTables {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT coalesce(source_capture_id, capture_id), sensitive, metadata \
+                "SELECT capture_id, source_capture_id, sensitive, metadata \
                  FROM memories \
-                 WHERE coalesce(source_capture_id, capture_id) IS NOT NULL \
+                 WHERE (capture_id IS NOT NULL OR source_capture_id IS NOT NULL) \
                  AND (sensitive = 1 OR instr(metadata, 'quarantined') > 0 \
                  OR instr(metadata, '\\u') > 0)",
             )
@@ -519,19 +537,19 @@ impl SqliteTables {
         let rows = stmt
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, bool>(1)?,
-                    r.get::<_, String>(2)?,
+                    named([r.get(0)?, r.get(1)?]),
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .map_err(sqlite_error)?;
         let mut flagged = self.removed_holds()?;
         for row in rows {
-            let (capture, sensitive, metadata) = row.map_err(sqlite_error)?;
+            let (captures, sensitive, metadata) = row.map_err(sqlite_error)?;
             let quarantined = serde_json::from_str::<Value>(&metadata)
                 .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
             if sensitive || quarantined {
-                flagged.insert(capture);
+                flagged.extend(captures);
             }
         }
         Ok(flagged)
@@ -899,12 +917,14 @@ impl MemoryStore for SqliteTables {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
-        let held = self.compile_held()?;
-        let rows = self.rows(
-            &format!("{SURFACEABLE} AND created_at >= ?1"),
-            "created_at, id",
-            &[text(cutoff)],
-        )?;
+        let (held, rows) = self.snapshot(|| {
+            let rows = self.rows(
+                &format!("{SURFACEABLE} AND created_at >= ?1"),
+                "created_at, id",
+                &[text(cutoff)],
+            )?;
+            Ok((self.compile_held()?, rows))
+        })?;
         Ok(rows
             .into_iter()
             .filter(|row| is_after(row, cutoff, after_id) && !held.contains(&row.id))
@@ -918,16 +938,30 @@ impl MemoryStore for SqliteTables {
             .collect())
     }
 
+    fn compile_hidden(&self, ids: &[String]) -> Result<Vec<String>> {
+        self.snapshot(|| {
+            let mut held = self.compile_held()?;
+            held.extend(self.ids("sensitive = 1", &[])?);
+            Ok(ids
+                .iter()
+                .filter(|id| held.contains(*id))
+                .cloned()
+                .collect())
+        })
+    }
+
     fn count_live_created_after(&self, cutoff: &str, after_id: Option<&str>) -> Result<usize> {
-        let held = self.compile_held()?;
         let after = after_id.map_or(Sql::Null, text);
-        let ids = self.ids(
-            &format!(
-                "{SURFACEABLE} AND (created_at > ?1 \
-                 OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))"
-            ),
-            &[text(cutoff), after],
-        )?;
+        let (held, ids) = self.snapshot(|| {
+            let ids = self.ids(
+                &format!(
+                    "{SURFACEABLE} AND (created_at > ?1 \
+                     OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))"
+                ),
+                &[text(cutoff), after],
+            )?;
+            Ok((self.compile_held()?, ids))
+        })?;
         Ok(ids.iter().filter(|id| !held.contains(*id)).count())
     }
 

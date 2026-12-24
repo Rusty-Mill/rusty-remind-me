@@ -13,6 +13,7 @@
 //! drive the loop with fakes.
 
 use crate::db::memories::CreatedMemory;
+use crate::db::memories::Memories;
 use crate::db::{Database, Store};
 use crate::embedder::{EmbedRole, Embedder};
 use crate::wiki::WikiPage;
@@ -195,6 +196,11 @@ fn write_batch(
                 Err(why) => return Ok(Err(why)),
             };
             let store = db.store();
+            if let Some(id) = hidden_source(&store, &chunk)? {
+                return Ok(Err(format!(
+                    "source `{id}` was flagged while its page was written"
+                )));
+            }
             if let Err(why) = save_draft(wiki, &store, page.as_ref(), &draft, chunk.len(), options)?
             {
                 return Ok(Err(why));
@@ -233,6 +239,16 @@ fn draft_page(
             Err(why) => return Err(why),
         }
     }
+}
+
+/// The first of `sources` flagged since the batch was read, so that nothing
+/// drawn from it is saved.
+fn hidden_source(store: &Store<'_>, sources: &[Source]) -> crate::db::Result<Option<String>> {
+    let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+    Ok(Memories::new(store)
+        .compile_hidden(&ids)?
+        .into_iter()
+        .next())
 }
 
 /// Mark `batch` integrated, unless a source changed while its pages were

@@ -7,6 +7,8 @@ Dated entries, newest first. One entry per merged pull request.
 ### Fixed
 - When any row of a capture is sensitive or quarantined, compile and its pending count now skip everything linked to that capture, summaries and facts included, not only its dialog and skeleton.
 - Deleting that flagged memory no longer makes the rest of the capture compilable again. A capture whose flagged memory was deleted before this change cannot be recognised.
+- A memory that names two captures is held by either, and holds both.
+- The model compile no longer saves a page from a memory flagged while that page was being written.
 
 ## 2026-12-24 — topics rebalance retries a stalled split with more parts (card #1951)
 
