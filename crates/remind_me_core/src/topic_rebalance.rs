@@ -996,4 +996,20 @@ mod tests {
         assert!(why.contains("all "), "{why}");
         assert!(why.contains(" -> 308"), "folded to one part of 308: {why}");
     }
+    #[test]
+    fn a_stalled_split_is_retried_with_more_parts() {
+        // Two parts seed on the big group and the small group of 10, which
+        // folds back; four parts reach the two groups of 30 as well.
+        let unit = |axis: usize| (0..4).map(|i| f32::from(i == axis)).collect::<Vec<_>>();
+        let mut points = Vec::new();
+        for (axis, n) in [(0, 200), (1, 10), (2, 30), (3, 30)] {
+            points.extend((0..n).map(|_| unit(axis)));
+        }
+        let (sizes, whole) = one_level(&points);
+        assert!(whole, "every member lands in one part");
+        assert!(sizes.len() >= 2, "retry splits it: {sizes:?}");
+        assert!(sizes.iter().all(|&n| n >= MIN_PART), "{sizes:?}");
+        let why = explain(&points);
+        assert!(why.contains(" | k=4: "), "{why}");
+    }
 }

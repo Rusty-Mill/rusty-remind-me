@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-24 — topics rebalance retries a stalled split with more parts (card #1951)
+
+### Fixed
+- `topics rebalance` used to try only two parts for a leaf of 300 to 449 members. When that came out as one part (a few strays took both seeds and folded back), the leaf was reported "too alike to split". It now retries with four, then eight parts before giving up. A split that already worked is unchanged. The dry-run line shows every part count tried.
+
 ## 2026-12-24 — wiki compile leaves out hidden memories and their dialogs (#570, D1245, D1246)
 
 ### Fixed
