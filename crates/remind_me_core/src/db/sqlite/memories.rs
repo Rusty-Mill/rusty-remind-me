@@ -74,6 +74,30 @@ const SYNC_ENABLED: &str = "sync_enabled";
 /// Rows a wiki compile may read, `compile_held` aside: that is judged in Rust.
 const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sensitive = 0";
 
+/// `flags` key prefix, followed by a capture id: a sensitive or quarantined
+/// row of that capture was removed, so compile must still hold the capture.
+/// A flag, not metadata: an edit or revert cannot strip it, and no dialog is
+/// rewritten (D13).
+const COMPILE_HOLD: &str = "compile_hold:";
+
+/// Record [`COMPILE_HOLD`] before `row` is removed, if it was flagged.
+fn hold_capture(conn: &Connection, row: &MemoryRow) -> Result<()> {
+    let Some(capture) = row.source_capture_id.as_ref().or(row.capture_id.as_ref()) else {
+        return Ok(());
+    };
+    let quarantined = serde_json::from_str::<Value>(&row.metadata)
+        .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
+    if !row.sensitive && !quarantined {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO flags (key, value) VALUES (?1 || ?2, '1')",
+        params![COMPILE_HOLD, capture],
+    )
+    .map(drop)
+    .map_err(sqlite_error)
+}
+
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
 fn columns() -> String {
     MEMORY_COLUMNS.join(", ")
@@ -276,6 +300,9 @@ impl SqliteTables {
             };
             if let Some(old) = &before {
                 unindex(c, old)?;
+                if after.is_none() {
+                    hold_capture(c, old)?;
+                }
             }
             match &after {
                 None => c
@@ -415,26 +442,47 @@ impl SqliteTables {
     }
 
     /// Live rows a wiki compile must not read although they are not
-    /// sensitive: quarantined rows, and a capture's raw rows (dialog and
-    /// skeleton) where the transcript is untrusted (capture-only token) or
-    /// the capture has a sensitive or quarantined row. Deleted and superseded
-    /// rows still flag their capture, so removing a flagged memory never
-    /// exposes its raw rows.
+    /// sensitive: quarantined rows; every row linked to a capture that is
+    /// flagged; and the raw rows (dialog and skeleton) of an untrusted
+    /// (capture-only token) transcript.
     fn compile_held(&self) -> Result<HashSet<String>> {
         let mut held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
-        let mut withheld = self.flagged_captures()?;
-        let raw = self.raw_rows()?;
-        let untrusted = |client: &str| crate::trust::is_capture_client(client);
-        withheld.extend(
-            raw.iter()
-                .filter(|(_, _, client)| untrusted(client))
-                .filter_map(|(_, capture, _)| capture.clone()),
+        let flagged = self.flagged_captures()?;
+        held.extend(
+            self.capture_rows_linked()?
+                .into_iter()
+                .filter(|(_, capture)| flagged.contains(capture))
+                .map(|(id, _)| id),
         );
+        let raw = self.raw_rows()?;
+        let token = |client: &str| crate::trust::is_capture_client(client);
+        let untrusted: HashSet<String> = raw
+            .iter()
+            .filter(|(_, _, client)| token(client))
+            .filter_map(|(_, capture, _)| capture.clone())
+            .collect();
         held.extend(raw.into_iter().filter_map(|(id, capture, client)| {
-            let tied = capture.is_some_and(|c| withheld.contains(&c));
-            (tied || untrusted(&client)).then_some(id)
+            let tied = capture.is_some_and(|c| untrusted.contains(&c));
+            (tied || token(&client)).then_some(id)
         }));
         Ok(held)
+    }
+
+    /// `(id, capture)` of every live row linked to a capture.
+    fn capture_rows_linked(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, coalesce(source_capture_id, capture_id) FROM memories \
+                 WHERE deleted_at IS NULL \
+                 AND coalesce(source_capture_id, capture_id) IS NOT NULL",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
     }
 
     /// `(id, capture_id, client)` of every dialog and skeleton row.
@@ -455,7 +503,8 @@ impl SqliteTables {
     }
 
     /// Captures with any sensitive or quarantined row, the dialog's summary
-    /// and decomposed facts included.
+    /// and decomposed facts included, tombstoned and superseded ones too,
+    /// plus those [`hold_capture`] recorded when such a row was removed.
     fn flagged_captures(&self) -> Result<HashSet<String>> {
         let mut stmt = self
             .conn
@@ -476,7 +525,7 @@ impl SqliteTables {
                 ))
             })
             .map_err(sqlite_error)?;
-        let mut flagged = HashSet::new();
+        let mut flagged = self.removed_holds()?;
         for row in rows {
             let (capture, sensitive, metadata) = row.map_err(sqlite_error)?;
             let quarantined = serde_json::from_str::<Value>(&metadata)
@@ -486,6 +535,22 @@ impl SqliteTables {
             }
         }
         Ok(flagged)
+    }
+
+    /// Captures whose sensitive or quarantined row has been removed.
+    fn removed_holds(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT substr(key, length(?1) + 1) FROM flags \
+                 WHERE substr(key, 1, length(?1)) = ?1",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([COMPILE_HOLD], |r| r.get(0))
+            .map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
     }
 
     /// The ids of one page of rows matching `clause`, newest first.

@@ -1,7 +1,8 @@
 //! The automatic wiki compile (card #747): grouping, marking only after every
 //! page is written, and the guards that stop a batch without losing anything.
 
-use remind_me_core::db::memories::{Memories, NewMemory};
+use remind_me_core::db::memories::{Memories, MemoryEdit, NewMemory};
+use remind_me_core::db::queries;
 use remind_me_core::db::Store;
 use remind_me_core::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
 use remind_me_core::wiki_compile::{run, AutoOptions, PageDraft, PageRequest, WikiWriter};
@@ -712,5 +713,69 @@ fn a_raw_row_that_is_untrusted_or_tied_to_a_hidden_memory_is_not_compiled() {
     let ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["d_open", "d_import", "k_open"]);
     assert_eq!(pending_compile_count(&store).unwrap(), 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn compile_ids(w: &Wiki, store: &Store<'_>) -> Vec<String> {
+    let ids: Vec<String> = w
+        .pending_batch(store, 20)
+        .unwrap()
+        .map(|b| b.sources.into_iter().map(|s| s.id).collect())
+        .unwrap_or_default();
+    assert_eq!(pending_compile_count(store).unwrap(), ids.len());
+    ids
+}
+
+#[test]
+fn deleting_a_hidden_memory_keeps_its_whole_capture_out() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, root) = wiki("deleted-hold");
+    remember_captured(
+        &store,
+        &[
+            ("d", "dialog", Some("c1"), "cli", "open"),
+            ("s", "general", Some("c1"), "cli", "sensitive"),
+            ("f", "atomic_fact", Some("c1"), "cli", "open"),
+            ("k", "skeleton", Some("c1"), "cli", "open"),
+            ("other", "general", Some("c2"), "cli", "open"),
+        ],
+    );
+    assert_eq!(compile_ids(&w, &store), ["other"]);
+
+    assert!(queries::delete_memory(&store, "s").unwrap());
+    assert_eq!(compile_ids(&w, &store), ["other"]);
+
+    // A fact drawn from the capture afterwards is held too.
+    remember_captured(
+        &store,
+        &[("late", "atomic_fact", Some("c1"), "cli", "open")],
+    );
+    assert_eq!(compile_ids(&w, &store), ["other"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unmarking_or_deleting_an_open_memory_holds_nothing() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, root) = wiki("released");
+    remember_captured(
+        &store,
+        &[
+            ("d", "dialog", Some("c1"), "cli", "open"),
+            ("s", "general", Some("c1"), "cli", "sensitive"),
+            ("f", "atomic_fact", Some("c1"), "cli", "open"),
+        ],
+    );
+    let edit = MemoryEdit {
+        sensitive: Some(false),
+        ..MemoryEdit::at("2026-11-05T14:00:00+00:00")
+    };
+    Memories::new(&store).apply_edit("s", &edit).unwrap();
+    assert_eq!(compile_ids(&w, &store), ["d", "s", "f"]);
+
+    assert!(queries::delete_memory(&store, "s").unwrap());
+    assert_eq!(compile_ids(&w, &store), ["d", "f"]);
     let _ = std::fs::remove_dir_all(&root);
 }
