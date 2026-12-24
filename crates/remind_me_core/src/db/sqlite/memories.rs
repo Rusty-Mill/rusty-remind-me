@@ -17,7 +17,9 @@ use crate::db::memory_row::MemoryRow;
 use crate::db::row_rules::now_iso;
 use crate::db::row_rules::{distinct, is_after, newest_in_window, queued_operation, Edit};
 use crate::db::{Result, StoreError};
-use crate::models::{Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY};
+use crate::models::{
+    Memory, UnannotatedMemory, UnclassifiedMemory, DIALOG_CATEGORY, SKELETON_CATEGORY,
+};
 use crate::testing::MEMORY_COLUMNS;
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
@@ -69,7 +71,7 @@ CREATE INDEX IF NOT EXISTS memory_entities_entity ON memory_entities (entity_id)
 /// The flag that turns the outbox on, as `db::derived`'s gate reads it.
 const SYNC_ENABLED: &str = "sync_enabled";
 
-/// Rows a wiki compile may read, quarantine aside: that is judged in Rust.
+/// Rows a wiki compile may read, `compile_held` aside: that is judged in Rust.
 const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sensitive = 0";
 
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
@@ -410,6 +412,80 @@ impl SqliteTables {
             }
         }
         Ok(held)
+    }
+
+    /// Live rows a wiki compile must not read although they are not
+    /// sensitive: quarantined rows, and a capture's raw rows (dialog and
+    /// skeleton) where the transcript is untrusted (capture-only token) or
+    /// the capture has a sensitive or quarantined row. Deleted and superseded
+    /// rows still flag their capture, so removing a flagged memory never
+    /// exposes its raw rows.
+    fn compile_held(&self) -> Result<HashSet<String>> {
+        let mut held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let mut withheld = self.flagged_captures()?;
+        let raw = self.raw_rows()?;
+        let untrusted = |client: &str| crate::trust::is_capture_client(client);
+        withheld.extend(
+            raw.iter()
+                .filter(|(_, _, client)| untrusted(client))
+                .filter_map(|(_, capture, _)| capture.clone()),
+        );
+        held.extend(raw.into_iter().filter_map(|(id, capture, client)| {
+            let tied = capture.is_some_and(|c| withheld.contains(&c));
+            (tied || untrusted(&client)).then_some(id)
+        }));
+        Ok(held)
+    }
+
+    /// `(id, capture_id, client)` of every dialog and skeleton row.
+    fn raw_rows(&self) -> Result<Vec<(String, Option<String>, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, capture_id, client FROM memories WHERE category IN (?1, ?2)",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([DIALOG_CATEGORY, SKELETON_CATEGORY], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
+    }
+
+    /// Captures with any sensitive or quarantined row, the dialog's summary
+    /// and decomposed facts included.
+    fn flagged_captures(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT coalesce(source_capture_id, capture_id), sensitive, metadata \
+                 FROM memories \
+                 WHERE coalesce(source_capture_id, capture_id) IS NOT NULL \
+                 AND (sensitive = 1 OR instr(metadata, 'quarantined') > 0 \
+                 OR instr(metadata, '\\u') > 0)",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sqlite_error)?;
+        let mut flagged = HashSet::new();
+        for row in rows {
+            let (capture, sensitive, metadata) = row.map_err(sqlite_error)?;
+            let quarantined = serde_json::from_str::<Value>(&metadata)
+                .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
+            if sensitive || quarantined {
+                flagged.insert(capture);
+            }
+        }
+        Ok(flagged)
     }
 
     /// The ids of one page of rows matching `clause`, newest first.
@@ -758,7 +834,7 @@ impl MemoryStore for SqliteTables {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
-        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let held = self.compile_held()?;
         let rows = self.rows(
             &format!("{SURFACEABLE} AND created_at >= ?1"),
             "created_at, id",
@@ -778,7 +854,7 @@ impl MemoryStore for SqliteTables {
     }
 
     fn count_live_created_after(&self, cutoff: &str, after_id: Option<&str>) -> Result<usize> {
-        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let held = self.compile_held()?;
         let after = after_id.map_or(Sql::Null, text);
         let ids = self.ids(
             &format!(

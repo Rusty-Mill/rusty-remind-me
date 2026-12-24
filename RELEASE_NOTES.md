@@ -2,6 +2,13 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-24 — wiki compile leaves out hidden memories and their dialogs (#570, D1245, D1246)
+
+### Fixed
+- Wiki compile, by hand or with the model, no longer reads sensitive or quarantined memories, and the pending count matches. Pages already written are not changed.
+- Compile also skips a capture's dialog and skeleton when the dialog was written with the capture-only token or the capture has a sensitive or quarantined summary or fact, deleted and superseded ones included. A dialog with private text that nothing flags is still compiled.
+- A memory or dialog unflagged after the compile has passed it is not picked up later.
+
 ## 2026-12-24 — topics rebalance says why a leaf is "too alike to split" (card #1951)
 
 ### Changed
