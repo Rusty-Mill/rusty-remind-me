@@ -2,6 +2,14 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-24 — wiki compile holds a flagged capture whole, and after deletion (D1262, D1263)
+
+### Fixed
+- When any row of a capture is sensitive or quarantined, compile and its pending count now skip everything linked to that capture, summaries and facts included, not only its dialog and skeleton.
+- Deleting that flagged memory no longer makes the rest of the capture compilable again. A capture whose flagged memory was deleted before this change cannot be recognised.
+- A memory that names two captures is held by either, and holds both.
+- The model compile no longer saves a page from a memory flagged while that page was being written.
+
 ## 2026-12-24 — topics rebalance retries a stalled split with more parts (card #1951)
 
 ### Fixed
@@ -11,7 +19,7 @@ Dated entries, newest first. One entry per merged pull request.
 
 ### Fixed
 - Wiki compile, by hand or with the model, no longer reads sensitive or quarantined memories, and the pending count matches. Pages already written are not changed.
-- Compile also skips a capture's dialog and skeleton when the dialog was written with the capture-only token or the capture has a sensitive or quarantined summary or fact, deleted and superseded ones included. A dialog with private text that nothing flags is still compiled.
+- Compile also skips a capture's dialog and skeleton when the dialog was written with the capture-only token or the capture has a sensitive or quarantined summary or fact, superseded and tombstoned ones included. A dialog with private text that nothing flags is still compiled.
 - A memory or dialog unflagged after the compile has passed it is not picked up later.
 
 ## 2026-12-24 — topics rebalance says why a leaf is "too alike to split" (card #1951)

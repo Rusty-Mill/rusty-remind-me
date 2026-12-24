@@ -74,6 +74,34 @@ const SYNC_ENABLED: &str = "sync_enabled";
 /// Rows a wiki compile may read, `compile_held` aside: that is judged in Rust.
 const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sensitive = 0";
 
+/// `flags` key prefix, followed by a capture id: a sensitive or quarantined
+/// row of that capture was removed, so compile must still hold the capture.
+/// A flag, not metadata: an edit or revert cannot strip it, and no dialog is
+/// rewritten (D13).
+const COMPILE_HOLD: &str = "compile_hold:";
+
+/// The captures a row names, of the two it can.
+fn named(captures: [Option<String>; 2]) -> Vec<String> {
+    captures.into_iter().flatten().collect()
+}
+
+/// Record [`COMPILE_HOLD`] before `row` is removed, if it was flagged.
+fn hold_capture(conn: &Connection, row: &MemoryRow) -> Result<()> {
+    let quarantined = serde_json::from_str::<Value>(&row.metadata)
+        .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
+    if !row.sensitive && !quarantined {
+        return Ok(());
+    }
+    for capture in named([row.capture_id.clone(), row.source_capture_id.clone()]) {
+        conn.execute(
+            "INSERT OR IGNORE INTO flags (key, value) VALUES (?1 || ?2, '1')",
+            params![COMPILE_HOLD, capture],
+        )
+        .map_err(sqlite_error)?;
+    }
+    Ok(())
+}
+
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
 fn columns() -> String {
     MEMORY_COLUMNS.join(", ")
@@ -276,6 +304,9 @@ impl SqliteTables {
             };
             if let Some(old) = &before {
                 unindex(c, old)?;
+                if after.is_none() {
+                    hold_capture(c, old)?;
+                }
             }
             match &after {
                 None => c
@@ -414,27 +445,62 @@ impl SqliteTables {
         Ok(held)
     }
 
+    /// Run the reads of `f` against one snapshot, so a write from another
+    /// process cannot land between them.
+    fn snapshot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn
+            .execute_batch("SAVEPOINT compile_read")
+            .map_err(sqlite_error)?;
+        let read = f();
+        self.conn
+            .execute_batch("RELEASE compile_read")
+            .map_err(sqlite_error)?;
+        read
+    }
+
     /// Live rows a wiki compile must not read although they are not
-    /// sensitive: quarantined rows, and a capture's raw rows (dialog and
-    /// skeleton) where the transcript is untrusted (capture-only token) or
-    /// the capture has a sensitive or quarantined row. Deleted and superseded
-    /// rows still flag their capture, so removing a flagged memory never
-    /// exposes its raw rows.
+    /// sensitive: quarantined rows; every row linked to a capture that is
+    /// flagged; and the raw rows (dialog and skeleton) of an untrusted
+    /// (capture-only token) transcript.
     fn compile_held(&self) -> Result<HashSet<String>> {
         let mut held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
-        let mut withheld = self.flagged_captures()?;
-        let raw = self.raw_rows()?;
-        let untrusted = |client: &str| crate::trust::is_capture_client(client);
-        withheld.extend(
-            raw.iter()
-                .filter(|(_, _, client)| untrusted(client))
-                .filter_map(|(_, capture, _)| capture.clone()),
+        let flagged = self.flagged_captures()?;
+        held.extend(
+            self.capture_rows_linked()?
+                .into_iter()
+                .filter(|(_, captures)| captures.iter().any(|c| flagged.contains(c)))
+                .map(|(id, _)| id),
         );
+        let raw = self.raw_rows()?;
+        let token = |client: &str| crate::trust::is_capture_client(client);
+        let untrusted: HashSet<String> = raw
+            .iter()
+            .filter(|(_, _, client)| token(client))
+            .filter_map(|(_, capture, _)| capture.clone())
+            .collect();
         held.extend(raw.into_iter().filter_map(|(id, capture, client)| {
-            let tied = capture.is_some_and(|c| withheld.contains(&c));
-            (tied || untrusted(&client)).then_some(id)
+            let tied = capture.is_some_and(|c| untrusted.contains(&c));
+            (tied || token(&client)).then_some(id)
         }));
         Ok(held)
+    }
+
+    /// `(id, captures)` of every live row linked to a capture: its own, the
+    /// one it was drawn from, or both.
+    fn capture_rows_linked(&self) -> Result<Vec<(String, Vec<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, capture_id, source_capture_id FROM memories \
+                 WHERE deleted_at IS NULL \
+                 AND (capture_id IS NOT NULL OR source_capture_id IS NOT NULL)",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, named([r.get(1)?, r.get(2)?]))))
+            .map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
     }
 
     /// `(id, capture_id, client)` of every dialog and skeleton row.
@@ -455,14 +521,15 @@ impl SqliteTables {
     }
 
     /// Captures with any sensitive or quarantined row, the dialog's summary
-    /// and decomposed facts included.
+    /// and decomposed facts included, tombstoned and superseded ones too,
+    /// plus those [`hold_capture`] recorded when such a row was removed.
     fn flagged_captures(&self) -> Result<HashSet<String>> {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT coalesce(source_capture_id, capture_id), sensitive, metadata \
+                "SELECT capture_id, source_capture_id, sensitive, metadata \
                  FROM memories \
-                 WHERE coalesce(source_capture_id, capture_id) IS NOT NULL \
+                 WHERE (capture_id IS NOT NULL OR source_capture_id IS NOT NULL) \
                  AND (sensitive = 1 OR instr(metadata, 'quarantined') > 0 \
                  OR instr(metadata, '\\u') > 0)",
             )
@@ -470,22 +537,38 @@ impl SqliteTables {
         let rows = stmt
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, bool>(1)?,
-                    r.get::<_, String>(2)?,
+                    named([r.get(0)?, r.get(1)?]),
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .map_err(sqlite_error)?;
-        let mut flagged = HashSet::new();
+        let mut flagged = self.removed_holds()?;
         for row in rows {
-            let (capture, sensitive, metadata) = row.map_err(sqlite_error)?;
+            let (captures, sensitive, metadata) = row.map_err(sqlite_error)?;
             let quarantined = serde_json::from_str::<Value>(&metadata)
                 .is_ok_and(|m| crate::quarantine::is_quarantined(&m));
             if sensitive || quarantined {
-                flagged.insert(capture);
+                flagged.extend(captures);
             }
         }
         Ok(flagged)
+    }
+
+    /// Captures whose sensitive or quarantined row has been removed.
+    fn removed_holds(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT substr(key, length(?1) + 1) FROM flags \
+                 WHERE substr(key, 1, length(?1)) = ?1",
+            )
+            .map_err(sqlite_error)?;
+        let rows = stmt
+            .query_map([COMPILE_HOLD], |r| r.get(0))
+            .map_err(sqlite_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(sqlite_error)
     }
 
     /// The ids of one page of rows matching `clause`, newest first.
@@ -834,12 +917,14 @@ impl MemoryStore for SqliteTables {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
-        let held = self.compile_held()?;
-        let rows = self.rows(
-            &format!("{SURFACEABLE} AND created_at >= ?1"),
-            "created_at, id",
-            &[text(cutoff)],
-        )?;
+        let (held, rows) = self.snapshot(|| {
+            let rows = self.rows(
+                &format!("{SURFACEABLE} AND created_at >= ?1"),
+                "created_at, id",
+                &[text(cutoff)],
+            )?;
+            Ok((self.compile_held()?, rows))
+        })?;
         Ok(rows
             .into_iter()
             .filter(|row| is_after(row, cutoff, after_id) && !held.contains(&row.id))
@@ -853,16 +938,30 @@ impl MemoryStore for SqliteTables {
             .collect())
     }
 
+    fn compile_hidden(&self, ids: &[String]) -> Result<Vec<String>> {
+        self.snapshot(|| {
+            let mut held = self.compile_held()?;
+            held.extend(self.ids("sensitive = 1", &[])?);
+            Ok(ids
+                .iter()
+                .filter(|id| held.contains(*id))
+                .cloned()
+                .collect())
+        })
+    }
+
     fn count_live_created_after(&self, cutoff: &str, after_id: Option<&str>) -> Result<usize> {
-        let held = self.compile_held()?;
         let after = after_id.map_or(Sql::Null, text);
-        let ids = self.ids(
-            &format!(
-                "{SURFACEABLE} AND (created_at > ?1 \
-                 OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))"
-            ),
-            &[text(cutoff), after],
-        )?;
+        let (held, ids) = self.snapshot(|| {
+            let ids = self.ids(
+                &format!(
+                    "{SURFACEABLE} AND (created_at > ?1 \
+                     OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))"
+                ),
+                &[text(cutoff), after],
+            )?;
+            Ok((self.compile_held()?, ids))
+        })?;
         Ok(ids.iter().filter(|id| !held.contains(*id)).count())
     }
 
