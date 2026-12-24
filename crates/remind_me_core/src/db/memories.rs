@@ -703,6 +703,8 @@ pub trait MemoryStore {
     /// Live, unsuperseded memories after (`cutoff`, `after_id`) in
     /// (created_at, id) order, oldest first, at most `limit`. With no
     /// `after_id`, every memory created at `cutoff` is behind it.
+    /// Sensitive and quarantined memories are left out: these are wiki
+    /// compile sources (D201 (5)).
     fn live_created_after(
         &self,
         cutoff: &str,
@@ -2652,8 +2654,12 @@ mod tests {
             "a's triple went with its synced overwrite"
         );
         let created: Vec<&str> = seen.created.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(created, ["b", "c", "ctx"], "a kept its first created_at");
-        assert_eq!(seen.created_count, 3);
+        assert_eq!(
+            created,
+            ["b", "ctx"],
+            "a kept its first created_at; c is sensitive"
+        );
+        assert_eq!(seen.created_count, 2);
         assert_eq!(
             seen.sensitivity,
             [Some(false), Some(false), Some(true), None, None, None]

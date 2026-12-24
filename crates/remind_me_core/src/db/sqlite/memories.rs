@@ -69,6 +69,9 @@ CREATE INDEX IF NOT EXISTS memory_entities_entity ON memory_entities (entity_id)
 /// The flag that turns the outbox on, as `db::derived`'s gate reads it.
 const SYNC_ENABLED: &str = "sync_enabled";
 
+/// Rows a wiki compile may read, quarantine aside: that is judged in Rust.
+const SURFACEABLE: &str = "deleted_at IS NULL AND superseded_by IS NULL AND sensitive = 0";
+
 /// Every column, comma-separated, for `SELECT` and `INSERT`.
 fn columns() -> String {
     MEMORY_COLUMNS.join(", ")
@@ -755,14 +758,15 @@ impl MemoryStore for SqliteTables {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CreatedMemory>> {
+        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
         let rows = self.rows(
-            "deleted_at IS NULL AND superseded_by IS NULL AND created_at >= ?1",
+            &format!("{SURFACEABLE} AND created_at >= ?1"),
             "created_at, id",
             &[text(cutoff)],
         )?;
         Ok(rows
             .into_iter()
-            .filter(|row| is_after(row, cutoff, after_id))
+            .filter(|row| is_after(row, cutoff, after_id) && !held.contains(&row.id))
             .take(limit)
             .map(|row| CreatedMemory {
                 id: row.id,
@@ -774,15 +778,16 @@ impl MemoryStore for SqliteTables {
     }
 
     fn count_live_created_after(&self, cutoff: &str, after_id: Option<&str>) -> Result<usize> {
-        self.conn
-            .query_row(
-                "SELECT count(*) FROM memories WHERE deleted_at IS NULL AND superseded_by IS NULL \
-                 AND (created_at > ?1 OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))",
-                params![cutoff, after_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| usize::try_from(n).unwrap_or(0))
-            .map_err(sqlite_error)
+        let held: HashSet<String> = self.quarantined_live_ids()?.into_iter().collect();
+        let after = after_id.map_or(Sql::Null, text);
+        let ids = self.ids(
+            &format!(
+                "{SURFACEABLE} AND (created_at > ?1 \
+                 OR (created_at = ?1 AND ?2 IS NOT NULL AND id > ?2))"
+            ),
+            &[text(cutoff), after],
+        )?;
+        Ok(ids.iter().filter(|id| !held.contains(*id)).count())
     }
 
     fn get_many(&self, ids: &[String]) -> Result<Vec<Memory>> {
