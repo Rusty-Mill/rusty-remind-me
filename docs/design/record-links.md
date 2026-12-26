@@ -51,8 +51,23 @@ tools read. A later PR can retire the duplicates once nothing reads them.
 - `question_ref` is unchanged: it issues numbers. Answering is `answers`.
 - Captures stamp `from_dialog` on every memory they distil, so provenance is automatic
   for new rows.
-- The sensitivity and quarantine flags of the *target* gate what a link shows (D175,
-  D202): a link to a hidden record is not listed.
+- **One canonical link transaction.** Add, replace, remove and supersede are one
+  function in one store transaction that also updates the mirrors (`superseded_by`,
+  `metadata.answers`) and checks both endpoints exist and are visible to the writer. A
+  mirror and its `links` row commit together or not at all; a parity check in `store
+  check` reports any drift. `remind_me_update` with `links` replaces only the `rel`s it
+  names; `supersedes` follows the existing supersession rules.
+
+## Privacy and visibility
+
+A link is shown only when **both** endpoints are visible to the caller, in every path:
+`get` (`links` and `linked_from`), search and its `linked_to` / `linked_from` filters,
+exports, and counts. Visibility means the same gates as the record itself: sensitive,
+quarantine and project grants (D175, D202). A link to a hidden endpoint is omitted, not
+masked: no id, number, title, `note`, existence flag or count reveals it, and a filter
+on a hidden endpoint returns the same as one on an unknown id. `note` and the one-line
+title are built only from endpoints the caller may read. Tests cover each direction,
+the filters and counts, each gate and a project grant.
 
 ## Read and export
 
@@ -69,9 +84,11 @@ Dry run first, read-only, per rel: from `metadata.answers` (resolved by number),
 `superseded_by`, `source_capture_id`, and `capture_id` on summaries. Report counts, rows
 that would be ambiguous or dangling, and a digest. Apply takes a backup, is one
 transaction per batch, idempotent by the unique key, and refuses the lot on a dangling
-target. Dialogs are only ever the target of a link, never changed (D13, D80). A link
-cannot be deleted by the backfill's way back except through `links` itself:
-`links backfill --undo <digest>` removes exactly the rows that digest added.
+target. Dialogs are only ever the target of a link, never changed (D13, D80). Each backfill
+run has a receipt (operation id and the list of link ids it inserted, stored with the
+run). `links backfill --undo <op>` removes only rows on that receipt that are still
+unchanged (same `rel`, ends and `note`, and never edited or re-added by a writer since);
+preexisting links and later edits stay, and anything it skips is reported.
 Runs on hive only on Nano's typed go.
 
 ## Interaction with #1753

@@ -49,24 +49,47 @@ falls back to option a (leave it).
   conformance test (D3, public port surface). The port has no other way to change a
   revision; `restore` writes the tracked columns of a live row, not history.
 - **Dry run** (`dialogs strip-revisions`, read-only): counts per class above, bytes
-  freed, refusals by revision id, and a `revision_digest` over the sorted
-  (revision id, sha256 of its text) of the revisions to blank, like S2's `strip_digest`.
-- **Apply** (`--apply --digest <hex>`): refuses outside primary, on any refusal, and on a
-  digest other than the approved one, before any write. Takes an engine backup
-  (`pre-revstrip-<time>`), blanks in batches of one transaction each, rereading and
-  rechecking each revision inside its transaction. A failure rolls its batch back and
-  stops; a rerun skips blanked ones. Afterwards no planned revision holds text and every
-  blob still hashes to its `body_hash`.
-- **Way back:** `restore-revisions` rewrites each blanked revision from its blob (for a
-  `prefix` revision, the first N bytes, N recorded in the stamp), checked against the
-  recorded text hash. Needs the stamp to carry `text_hash` and `text_bytes`.
+  freed, refusals by revision id, and an **approved inventory**: one line per revision
+  to blank with revision id, memory id, sha256 and byte length of its text, the covering
+  blob's `body_hash`, and the class (`equal` / `prefix`). `inventory_digest` is the
+  sha256 of that inventory, sorted by revision id. Nothing is derived from the rows that
+  happen to be non-blank later.
+- **Apply** (`--apply --inventory-digest <hex>`): refuses outside primary, on any refusal,
+  on a missing free-space or backup preflight, and on an inventory digest other than the
+  approved one, before any write.
+  - *Preflight:* free space at least the database size plus the backup, checked against
+    the volume (hive was 99% full on 2026-12-25), and a backup taken and verified (opens,
+    row counts match, hashes of the inventory's revisions match) as `pre-revstrip-<op>`.
+    A failed preflight refuses; nothing is written.
+  - *Durable state:* the approved inventory is written once, immutable, beside the store
+    with an operation id (`revstrip-<op>.inventory`), and a `revstrip-<op>.state` file
+    records each committed batch (last revision id and count). Blanking is batches of one
+    transaction each; inside it every revision is reread and rechecked against the
+    inventory (hash, length, covering blob hash) before it is blanked. Each blanked
+    revision is stamped with the operation id, `text_hash` and `text_bytes`.
+  - *Restart:* a rerun reads the stored inventory, not a fresh dry run, and reconciles it
+    with the rows: each is either still original (hash matches the inventory), or
+    blanked with a stamp for this operation (stamp matches the inventory), or neither.
+    Neither (replaced, edited, or a stamp from another operation) refuses the run and
+    reports the ids. A new digest never reauthorises an old run: a changed source needs a
+    new dry run, a new report and a new typed go.
+  - *Done:* no inventory revision holds text, every stamp matches, every covering blob
+    still hashes to its `body_hash`. On an uncertain end (crash, timeout, unreadable
+    state) the backup is kept and the run is reported incomplete, never cleaned up.
+- **Way back:** `restore-revisions --op <id>` rewrites each blanked revision of that
+  operation from its covering blob (for a `prefix` revision, the first `text_bytes`
+  bytes), accepted only when the result hashes to the stamped `text_hash`. It uses the
+  stored inventory, so it needs no backup. Revisions stamped by another operation are
+  not touched.
 - **Reclaim space:** SQLite does not shrink on `UPDATE`. A `VACUUM` is a separate step in
   the runbook (needs free disk of about the database size; hive disk was 99% on
   2026-12-25).
 
 ## Tests
 
-Happy path; revision not covered (`other`) refuses the whole run; missing or corrupt
+Happy path; restart after a committed batch reconciles from the stored inventory and
+refuses a replaced or foreign-stamped revision; low free space refuses before any
+write; unverifiable backup refuses; revision not covered (`other`) refuses the whole run; missing or corrupt
 blob refuses; digest mismatch refuses before backup; rerun after partial failure; restore
 returns identical text; the port conformance test on SQLite; a non-dialog revision is
 never touched.
