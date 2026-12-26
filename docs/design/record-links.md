@@ -85,8 +85,10 @@ Dry run first, read-only, per rel: from `metadata.answers` (resolved by number),
 that would be ambiguous or dangling, and a digest. Apply takes a backup, is one
 transaction per batch, idempotent by the unique key, and refuses the lot on a dangling
 target. Dialogs are only ever the target of a link, never changed (D13, D80). Each backfill
-run has a receipt (operation id and the list of link ids it inserted, stored with the
-run). `links backfill --undo <op>` removes only rows on that receipt that are still
+run keeps an insertion ledger: a `link_backfill_ledger(op, link_id)` row is written in
+the same transaction as each batch, and only for edges that batch actually inserted. An
+edge that already existed (the unique key makes the insert a no-op) is never in the
+ledger, so a partial run or a rerun cannot make undo claim a preexisting link. `links backfill --undo <op>` removes only rows on that receipt that are still
 unchanged (same `rel`, ends and `note`, and never edited or re-added by a writer since);
 preexisting links and later edits stay, and anything it skips is reported.
 Runs on hive only on Nano's typed go.

@@ -45,9 +45,14 @@ falls back to option a (leave it).
 
 ## Build
 
-- **Port:** `HistoryStore::blank_revision_text(memory_id, revision_id, stamp)` with a
-  conformance test (D3, public port surface). The port has no other way to change a
-  revision; `restore` writes the tracked columns of a live row, not history.
+- **Port:** two narrow operations on `HistoryStore` (D3, public port surface):
+  `blank_revision_text(memory_id, revision_id, stamp)` and its inverse
+  `restore_revision_text(memory_id, revision_id, text, expected_hash)`, which writes
+  text into an existing revision row only if that row is blank and carries this
+  operation's stamp, and the text hashes to `expected_hash`. Both have a round-trip
+  conformance test (blank, restore, identical row; refuse on foreign stamp or wrong
+  hash). The existing `restore` updates the live memory and refuses dialog rows, so it
+  cannot do this and is not used.
 - **Dry run** (`dialogs strip-revisions`, read-only): counts per class above, bytes
   freed, refusals by revision id, and an **approved inventory**: one line per revision
   to blank with revision id, memory id, sha256 and byte length of its text, the covering
