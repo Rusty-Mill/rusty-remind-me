@@ -1593,14 +1593,9 @@ pub fn api_wiki_compile_since(
     let Some(since) = body.get("since").and_then(Value::as_str) else {
         return err(400, "'since' must be YYYY-MM-DD or none");
     };
-    let dry_run = match body.get("dry_run") {
-        None | Some(Value::Null) => false,
-        Some(value) => match value.as_bool() {
-            Some(b) => b,
-            None => return err(400, "'dry_run' must be a boolean"),
-        },
-    };
-    match remind_me_core::wiki_lane::set_since(store, since, dry_run) {
+    let result = remind_me_core::wiki_lane::dry_run_of(body.get("dry_run"))
+        .and_then(|dry_run| remind_me_core::wiki_lane::set_since(store, since, dry_run));
+    match result {
         Ok(queue) => ok(json!(queue)),
         Err(e @ StoreError::Invalid(_)) => err(400, e.to_string()),
         Err(e) => internal_err(e),

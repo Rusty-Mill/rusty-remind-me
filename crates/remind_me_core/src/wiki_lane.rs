@@ -215,6 +215,18 @@ fn start(floor: &str) -> String {
     .encode()
 }
 
+/// The `dry_run` of a request to [`set_since`]: omitted is `false`, and
+/// anything but a boolean, `null` included, is refused, so that a garbled
+/// preview never writes.
+pub fn dry_run_of(value: Option<&serde_json::Value>) -> crate::db::Result<bool> {
+    match value {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| StoreError::Invalid("`dry_run` must be a boolean".to_string())),
+    }
+}
+
 /// Start the recent lane at `since` (`YYYY-MM-DD`), or drop it with `none`,
 /// and return the queue that results. With `dry_run` nothing is written.
 ///

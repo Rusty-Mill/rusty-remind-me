@@ -58,13 +58,15 @@ fn upserted_entity_payload(store: &remind_me_core::db::Store<'_>, ent: &entity::
 
 /// `remind_me_wiki_compile` with `since`: move or count the recent lane.
 fn wiki_since(store: &remind_me_core::db::Store<'_>, args: &Value) -> Value {
-    let dry_run = args.get("dry_run").and_then(Value::as_bool) == Some(true);
+    use remind_me_core::wiki_lane::{dry_run_of, set_since};
     let queue = args
         .get("since")
         .and_then(Value::as_str)
         .ok_or_else(|| "`since` must be YYYY-MM-DD or none".to_string())
         .and_then(|since| {
-            remind_me_core::wiki_lane::set_since(store, since, dry_run).map_err(|e| e.to_string())
+            dry_run_of(args.get("dry_run"))
+                .and_then(|dry_run| set_since(store, since, dry_run))
+                .map_err(|e| e.to_string())
         });
     match queue {
         Ok(queue) => json!({ "content": [{ "type": "text", "text": json!(queue).to_string() }] }),

@@ -187,3 +187,33 @@ fn a_recent_lane_is_counted_started_and_shown_in_the_status() {
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_non_boolean_dry_run_is_refused_and_the_lane_keeps_its_identity() {
+    let (server, root) = authed_server("wiki-since-dry-run");
+    let since = "/api/wiki/compile/since";
+    let added = authed_json(
+        &server,
+        "POST",
+        "/api/memories",
+        r#"{"content":"a lane note"}"#,
+    );
+    assert!(added.status < 300, "{}", added.status);
+    authed_json(&server, "POST", since, r#"{"since":"2026-01-01"}"#);
+    let brief = authed_json(&server, "POST", "/api/wiki/compile", "{}").json();
+
+    for bad in ["null", "1", "\"true\""] {
+        let body = format!(r#"{{"since":"none","dry_run":{bad}}}"#);
+        assert_eq!(
+            authed_json(&server, "POST", since, &body).status,
+            400,
+            "{bad}"
+        );
+    }
+
+    let mark = serde_json::json!({"mark_integrated": true, "through": brief["through"]});
+    let marked = authed_json(&server, "POST", "/api/wiki/compile", &mark.to_string());
+    assert_eq!(marked.status, 200);
+    assert_eq!(marked.json()["sources_marked"], 1);
+    std::fs::remove_dir_all(&root).unwrap();
+}
