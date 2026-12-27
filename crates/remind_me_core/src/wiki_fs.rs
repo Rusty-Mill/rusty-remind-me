@@ -589,7 +589,7 @@ impl Wiki {
             });
         };
         track.issue(store, &last)?;
-        let through = last.encode();
+        let through = track.receipt(&last);
 
         let pages = crate::wiki::list_wiki_pages(store)?;
         let index = if pages.is_empty() {
@@ -671,7 +671,7 @@ impl Wiki {
             return Ok(None);
         };
         track.issue(store, &last)?;
-        let through = last.encode();
+        let through = track.receipt(&last);
         Ok(Some(SourceBatch {
             sources,
             deferred,
@@ -683,12 +683,7 @@ impl Wiki {
     /// counting the sources between. A boundary already passed is a no-op;
     /// one that is malformed or past every issued brief is refused.
     fn mark_through(&self, store: &Store<'_>, through: &str) -> Result<WikiCompile> {
-        let Some(boundary) = Cursor::boundary(through) else {
-            return Err(invalid(format!(
-                "`through` must be the `through` a brief returned; got {through:?}"
-            )));
-        };
-        let track = Track::of(store, &boundary)?;
+        let (track, boundary) = Track::of_receipt(store, through)?;
         let watermark = track.watermark().to_string();
         let from = Cursor::watermark(&watermark);
         if !boundary.is_after(&from) {

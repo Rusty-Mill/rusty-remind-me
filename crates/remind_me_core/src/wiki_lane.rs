@@ -6,6 +6,10 @@
 //! The lane is one `wiki_meta` value, so there is no half-configured state,
 //! and it has its own issued boundary: a recent brief never authorises a
 //! backlog mark.
+//!
+//! A brief's `through` is its receipt. A backlog one is `[created_at, id]`;
+//! a recent one adds the lane's id, so that it marks nothing once that lane
+//! is dropped, even if another is started at the same date.
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -23,6 +27,8 @@ const NONE: &str = "none";
 /// The recent lane: everything created on or after `floor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Lane {
+    /// New for every lane, and carried by its receipts.
+    id: String,
     /// `YYYY-MM-DD`.
     floor: String,
     /// Watermark of the last source marked.
@@ -65,11 +71,43 @@ impl Track {
         }
     }
 
-    /// The track `boundary` was issued from.
-    pub(crate) fn of(store: &Store<'_>, boundary: &Cursor) -> crate::db::Result<Self> {
+    /// The track that issued the receipt `through`, and the boundary it
+    /// covers. A receipt from a lane that is gone is refused.
+    pub(crate) fn of_receipt(
+        store: &Store<'_>,
+        through: &str,
+    ) -> crate::db::Result<(Self, Cursor)> {
+        let refuse = |why: String| Err(StoreError::Invalid(why));
+        let mut parts: Vec<String> = serde_json::from_str(through).unwrap_or_default();
+        let lane_id = (parts.len() == 3).then(|| parts.pop()).flatten();
+        let Ok([created_at, id]) = <[String; 2]>::try_from(parts) else {
+            return refuse(format!(
+                "`through` must be the `through` a brief returned; got {through:?}"
+            ));
+        };
+        let boundary = Cursor {
+            created_at,
+            id: Some(id),
+        };
+        let Some(lane_id) = lane_id else {
+            return Ok((Self::backlog(store)?, boundary));
+        };
         match load(store)? {
-            Some(lane) if boundary.created_at >= lane.floor => Ok(Self::Recent(lane)),
-            _ => Self::backlog(store),
+            Some(lane) if lane.id == lane_id => Ok((Self::Recent(lane), boundary)),
+            _ => refuse(
+                "`through` is from a recent lane that has since been dropped; ask for a new brief"
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// The `through` a brief of this track ending at `last` returns.
+    pub(crate) fn receipt(&self, last: &Cursor) -> String {
+        match self {
+            Self::Backlog { .. } => last.encode(),
+            Self::Recent(lane) => {
+                serde_json::json!([last.created_at, last.id, lane.id]).to_string()
+            }
         }
     }
 
@@ -232,6 +270,7 @@ fn lane_from(
         }
     }
     Ok(Some(Lane {
+        id: uuid::Uuid::new_v4().simple().to_string(),
         floor: since.to_string(),
         position: start(since),
         issued: String::new(),

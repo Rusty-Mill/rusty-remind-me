@@ -990,3 +990,75 @@ fn dropping_the_lane_returns_its_sources_to_the_backlog() {
     assert_eq!((queue.since, queue.recent, queue.backlog), (None, 0, 4));
     assert_eq!(compile_ids(&w, &store), ["old1", "old2", "new1", "new2"]);
 }
+
+#[test]
+fn a_brief_from_a_replaced_lane_marks_nothing() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_replaced");
+    remember_on(
+        &store,
+        &[
+            ("o", "2026-10-05"),
+            ("n1", "2026-11-02"),
+            ("n2", "2026-11-03"),
+        ],
+    );
+    set_since(&store, "2026-11-01", false).unwrap();
+    let stale = through_of(&w, &store);
+
+    set_since(&store, "none", false).unwrap();
+    set_since(&store, "2026-10-01", false).unwrap();
+    let fresh = through_of(&w, &store);
+
+    assert!(w.compile(&store, 10, true, Some(&stale)).is_err());
+    assert_eq!(queue_of(&store).unwrap().recent, 3, "nothing was marked");
+    assert!(matches!(
+        mark(&w, &store, &fresh),
+        WikiCompile::Integrated {
+            sources_marked: 3,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_brief_from_a_dropped_lane_is_refused_even_at_the_same_date() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_same_date");
+    remember_on(&store, OLD_AND_NEW);
+    set_since(&store, "2026-11-01", false).unwrap();
+    let stale = through_of(&w, &store);
+
+    set_since(&store, "none", false).unwrap();
+    assert!(w.compile(&store, 10, true, Some(&stale)).is_err());
+    set_since(&store, "2026-11-01", false).unwrap();
+    through_of(&w, &store);
+    assert!(w.compile(&store, 10, true, Some(&stale)).is_err());
+    let queue = queue_of(&store).unwrap();
+    assert_eq!((queue.recent, queue.backlog), (2, 2));
+    assert!(w
+        .compile(&store, 10, true, Some(r#"["a","b","c","d"]"#))
+        .is_err());
+}
+
+#[test]
+fn a_backlog_brief_issued_before_a_lane_still_marks_the_backlog() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_legacy");
+    remember_on(&store, &[("old1", "2026-02-01")]);
+    let backlog = through_of(&w, &store);
+    remember_on(&store, &[("new1", "2026-11-02")]);
+    set_since(&store, "2026-11-01", false).unwrap();
+    assert!(matches!(
+        mark(&w, &store, &backlog),
+        WikiCompile::Integrated {
+            sources_marked: 1,
+            ..
+        }
+    ));
+    let queue = queue_of(&store).unwrap();
+    assert_eq!((queue.recent, queue.backlog), (1, 0));
+}

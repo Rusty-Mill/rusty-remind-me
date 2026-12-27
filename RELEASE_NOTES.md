@@ -9,7 +9,7 @@ Dated entries, newest first. One entry per merged pull request.
 - A lane date may not be in the future, or one the compile has already reached or briefed.
 
 ### Changed
-- While a lane exists, `mark_integrated` needs the brief's `through`.
+- While a lane exists, `mark_integrated` needs the brief's `through`. A `through` from a lane since dropped is refused.
 - Memories imported later but dated inside a range the lane has passed are not compiled.
 - `/api/wiki/status` adds `since`, `recent` and `backlog`.
 
