@@ -71,7 +71,11 @@ falls back to option a (leave it).
     records each committed batch (last revision id and count). Blanking is batches of one
     transaction each; inside it every revision is reread and rechecked against the
     inventory (hash, length, covering blob hash) before it is blanked. Each blanked
-    revision is stamped with the operation id, `text_hash` and `text_bytes`.
+    revision is stamped with the operation id, `text_hash` and `text_bytes`. The stamp
+    goes in the revision's `metadata`. If that metadata is not a JSON object, or already
+    holds any stamp key (`revstrip_op`, `text_hash`, `text_bytes`), the dry run refuses it
+    and the strip never modifies it; the original metadata is otherwise preserved
+    key for key.
   - *Restart:* a rerun reads the stored inventory, not a fresh dry run, and reconciles it
     with the rows: each is either still original (hash matches the inventory), or
     blanked with a stamp for this operation (stamp matches the inventory), or neither.
@@ -86,13 +90,20 @@ falls back to option a (leave it).
   bytes), accepted only when the result hashes to the stamped `text_hash`. It uses the
   stored inventory, so it needs no backup. Revisions stamped by another operation are
   not touched.
-- **Reclaim space:** SQLite does not shrink on `UPDATE`. A `VACUUM` is a separate step in
-  the runbook (needs free disk of about the database size; hive disk was 99% on
-  2026-12-25).
+- **Reclaim space:** SQLite does not shrink on `UPDATE`. `VACUUM` is a separate step and
+  a separate owner go. It builds a temporary copy and journals the change, so it can need
+  up to twice the original database file size in free space
+  ([SQLite: how VACUUM works](https://www.sqlite.org/lang_vacuum.html#how_vacuum_works)).
+  It has its own preflight, distinct from the backup and strip preflights: measure the
+  free space of the actual volume holding the database and its temp directory, require
+  2x the database size plus headroom (default 10%), and refuse otherwise. Hive was 99%
+  full on 2026-12-25, so the preflight may refuse until space is freed.
 
 ## Tests
 
-Happy path; restart after a committed batch reconciles from the stored inventory and
+Happy path; the restore fixture includes revisions whose metadata already holds a stamp
+key or is not an object (refused before any change) and checks the restored row is
+identical in content *and* metadata; restart after a committed batch reconciles from the stored inventory and
 refuses a replaced or foreign-stamped revision; low free space refuses before any
 write; unverifiable backup refuses; revision not covered (`other`) refuses the whole run; missing or corrupt
 blob refuses; digest mismatch refuses before backup; rerun after partial failure; restore
