@@ -69,6 +69,17 @@ on a hidden endpoint returns the same as one on an unknown id. `note` and the on
 title are built only from endpoints the caller may read. Tests cover each direction,
 the filters and counts, each gate and a project grant.
 
+## Startup and old snapshots
+
+`links` is created by the usual `CREATE TABLE IF NOT EXISTS` on any writable open, so an
+existing store gains an empty table and keeps every row. A read-only node (an immutable
+snapshot, `verify_schema`) refuses a store that lacks the table and cannot create it:
+a complete snapshot taken before this change therefore fails to open read-only until it
+has been opened writable once. That refusal is the intended fail-closed fence; it is not
+weakened. It changes no byte and leaves no `-wal`, `-shm` or `-journal`. A test
+(`a_pre_links_snapshot_is_refused_read_only_then_upgraded_by_a_writable_open`) covers
+refusal, the writable upgrade keeping rows, and the read-only reopen afterwards.
+
 ## Read and export
 
 - `remind_me_get` returns `links` and `linked_from` with each target's kind, number and a
