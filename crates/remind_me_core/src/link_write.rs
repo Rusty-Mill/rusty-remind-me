@@ -13,8 +13,10 @@
 use crate::db::links::{Links, NewLink};
 use crate::db::memories::Memories;
 use crate::db::{Store, StoreError};
+use crate::decision_ref::Log;
 use crate::links::{validate, Invalid, Rel};
 use crate::models::Memory;
+use crate::questions_log::{self, TextRefs};
 use serde_json::{json, Value};
 
 const ANSWERS: &str = "answers";
@@ -80,22 +82,52 @@ fn live(store: &Store<'_>, id: &str) -> Result<Memory, LinkError> {
         .ok_or_else(|| LinkError::MissingEnd(id.to_string()))
 }
 
-/// The question number a decision's `answers` entry holds for `question`.
-fn question_ref(question: &Memory) -> Result<String, LinkError> {
+/// The `answers` entry that names `question`, as the readers resolve it
+/// (`questions_log::answers`): a global number (Q1001 and up) stands alone;
+/// a legacy number is qualified with the question's own project, so it never
+/// reads as the same number in the decision's project. A question without a
+/// number, or a legacy one without a project, has no exact entry: refused.
+fn mirror_entry(question: &Memory) -> Result<String, LinkError> {
+    let refuse = |why: &str| LinkError::NotAnAnswer(format!("{}: {why}", question.id));
     if question.memory_type.as_deref() != Some(QUESTION) {
-        return Err(LinkError::NotAnAnswer(format!(
-            "{} is not a question",
-            question.id
-        )));
+        return Err(refuse("not a question"));
     }
-    question
+    let stored = question
         .metadata
         .get(QUESTION_REF)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|r| !r.is_empty())
-        .map(String::from)
-        .ok_or_else(|| LinkError::NotAnAnswer(format!("question {} has no number", question.id)))
+        .ok_or_else(|| refuse("no question number"))?;
+    let (number, _) = Log::Question
+        .parse(stored)
+        .ok_or_else(|| refuse("its ref is not Q<number>, so no exact entry exists"))?;
+    if number >= Log::Question.start() {
+        return Ok(stored.to_string());
+    }
+    match question.project.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() => Ok(format!("{p} {stored}")),
+        _ => Err(refuse("a legacy number needs the question's project")),
+    }
+}
+
+/// Whether the readers count `decision` as answering `question`.
+fn answered_by(decision: &Memory, question: &Memory) -> bool {
+    questions_log::answers(decision, question, &TextRefs::default())
+}
+
+/// `decision`'s `answers` entries minus those that name `question`.
+fn answers_without(decision: &Memory, question: &Memory) -> Vec<String> {
+    answers_of(decision)
+        .into_iter()
+        .filter(|entry| {
+            let probe = Memory {
+                metadata: json!({ ANSWERS: [entry] }),
+                ..decision.clone()
+            };
+            !answered_by(&probe, question)
+        })
+        .collect()
 }
 
 fn answers_of(decision: &Memory) -> Vec<String> {
@@ -126,7 +158,7 @@ fn check_answer_ends(decision: &Memory, question: &Memory) -> Result<String, Lin
             decision.id
         )));
     }
-    question_ref(question)
+    mirror_entry(question)
 }
 
 /// Add the link and write its mirror in one transaction. The new link's row
@@ -158,10 +190,10 @@ pub fn add(store: &Store<'_>, req: &Request<'_>) -> Result<Option<i64>, LinkErro
         let memories = Memories::new(s);
         match (rel, mirror) {
             (Rel::Supersedes, _) => memories.set_superseded_by(req.to, req.from, Some(req.at))?,
-            (Rel::Answers, Some(number)) => {
-                let mut held = answers_of(&from);
-                if !held.contains(&number) {
-                    held.push(number);
+            (Rel::Answers, Some(entry)) => {
+                if !answered_by(&from, &to) {
+                    let mut held = answers_of(&from);
+                    held.push(entry);
                     memories.set_metadata_local(req.from, &with_answers(&from, held), req.at)?;
                 }
             }
@@ -199,16 +231,39 @@ pub fn remove(
             if let (Some(decision), Some(question)) =
                 (memories.get_live(from)?, memories.get_live(to)?)
             {
-                let number = question_ref(&question)?;
-                let kept: Vec<String> = answers_of(&decision)
-                    .into_iter()
-                    .filter(|a| *a != number)
-                    .collect();
+                let kept = answers_without(&decision, &question);
                 memories.set_metadata_local(from, &with_answers(&decision, kept), at)?;
             }
         }
         Ok(true)
     })
+}
+
+/// Take a question's `answers` mirror out of every decision that links to it,
+/// before the question is deleted. Call inside the deleting transaction.
+///
+/// # Errors
+///
+/// The store's error if a read or write fails.
+pub(crate) fn detach_question(
+    store: &Store<'_>,
+    question_id: &str,
+    at: &str,
+) -> Result<(), StoreError> {
+    let memories = Memories::new(store);
+    let Some(question) = memories.get_live(question_id)? else {
+        return Ok(());
+    };
+    for l in Links::new(store).to(question_id, Some(Rel::Answers.as_str()))? {
+        let Some(decision) = memories.get_live(&l.from_id)? else {
+            continue;
+        };
+        let kept = answers_without(&decision, &question);
+        if kept.len() != answers_of(&decision).len() {
+            memories.set_metadata_local(&l.from_id, &with_answers(&decision, kept), at)?;
+        }
+    }
+    Ok(())
 }
 
 /// A link whose mirror is missing.
@@ -242,12 +297,9 @@ pub fn drift(store: &Store<'_>, from_ids: &[String]) -> Result<Vec<Drift>, Store
                 Some(Rel::Answers) => {
                     let (d, q) = (memories.get_live(&l.from_id)?, memories.get_live(&l.to_id)?);
                     match (d, q) {
-                        (Some(d), Some(q)) => match question_ref(&q) {
-                            Ok(n) if !answers_of(&d).contains(&n) => {
-                                Some("metadata.answers lacks the question number")
-                            }
-                            _ => None,
-                        },
+                        (Some(d), Some(q)) if !answered_by(&d, &q) => {
+                            Some("metadata.answers does not name the question")
+                        }
                         _ => None,
                     }
                 }
@@ -397,6 +449,97 @@ mod tests {
         assert!(Links::new(&s).to("d2", None).unwrap().is_empty());
     }
 
+    fn add_in(store: &Store<'_>, id: &str, kind: &str, project: &str, metadata: Value) {
+        let row = NewMemory {
+            memory_type: kind.to_string(),
+            metadata,
+            project: Some(project.to_string()),
+            ..NewMemory::new(id, format!("{id} text"), T)
+        };
+        Memories::new(store).insert(&row).unwrap();
+    }
+
+    #[test]
+    fn a_legacy_number_is_qualified_so_projects_never_share_a_mirror() {
+        let db = Database::open_in_memory().unwrap();
+        let s = db.store();
+        add_in(&s, "da", "decision", "A", json!({ "answers": ["Q49"] }));
+        add_in(&s, "qa", "question", "A", json!({ "question_ref": "Q49" }));
+        add_in(&s, "qb", "question", "B", json!({ "question_ref": "Q49" }));
+        let get = |id: &str| Memories::new(&s).get_live(id).unwrap().unwrap();
+        // A's own bare Q49 already answers A/Q49, not B/Q49.
+        assert!(answered_by(&get("da"), &get("qa")));
+        assert!(!answered_by(&get("da"), &get("qb")));
+
+        add(&s, &req("da", "answers", "qa")).unwrap();
+        assert_eq!(
+            answers_of(&get("da")),
+            ["Q49"],
+            "already answered: no duplicate"
+        );
+        add(&s, &req("da", "answers", "qb")).unwrap();
+        assert_eq!(answers_of(&get("da")), ["Q49", "B Q49"]);
+        assert!(drift(&s, &["da".into()]).unwrap().is_empty());
+
+        // Removing B's edge keeps A's.
+        assert!(remove(&s, "da", "answers", "qb", T2).unwrap());
+        assert_eq!(answers_of(&get("da")), ["Q49"]);
+        assert!(answered_by(&get("da"), &get("qa")));
+        assert!(!answered_by(&get("da"), &get("qb")));
+    }
+
+    #[test]
+    fn a_question_with_no_exact_entry_is_refused() {
+        let db = Database::open_in_memory().unwrap();
+        let s = db.store();
+        add_in(&s, "d", "decision", "A", json!({}));
+        add_in(
+            &s,
+            "txt",
+            "question",
+            "A",
+            json!({ "question_ref": "Q-MB1" }),
+        );
+        add_memory(&s, "noproj", "question", json!({ "question_ref": "Q49" }));
+        for q in ["txt", "noproj"] {
+            assert!(matches!(
+                add(&s, &req("d", "answers", q)),
+                Err(LinkError::NotAnAnswer(_))
+            ));
+        }
+        assert!(Links::new(&s).from("d", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_the_question_takes_its_mirror_out_and_keeps_the_rest() {
+        let db = Database::open_in_memory().unwrap();
+        let s = db.store();
+        add_in(&s, "d", "decision", "A", json!({ "answers": ["Q1050"] }));
+        add_in(
+            &s,
+            "q1",
+            "question",
+            "A",
+            json!({ "question_ref": "Q1048" }),
+        );
+        add_in(
+            &s,
+            "q2",
+            "question",
+            "A",
+            json!({ "question_ref": "Q1050" }),
+        );
+        add(&s, &req("d", "answers", "q1")).unwrap();
+        let get = |id: &str| Memories::new(&s).get_live(id).unwrap().unwrap();
+        assert_eq!(answers_of(&get("d")), ["Q1050", "Q1048"]);
+
+        assert!(crate::db::queries::delete_memory(&s, "q1").unwrap());
+        assert_eq!(answers_of(&get("d")), ["Q1050"], "unrelated answer kept");
+        assert!(Links::new(&s).from("d", None).unwrap().is_empty());
+        assert!(Links::new(&s).to("q1", None).unwrap().is_empty());
+        assert!(drift(&s, &["d".into()]).unwrap().is_empty());
+    }
+
     #[test]
     fn drift_reports_a_link_written_around_this_function() {
         let db = db();
@@ -413,6 +556,6 @@ mod tests {
             .unwrap();
         let found = drift(&s, &["d1".into()]).unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].why, "metadata.answers lacks the question number");
+        assert_eq!(found[0].why, "metadata.answers does not name the question");
     }
 }

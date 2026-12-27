@@ -725,6 +725,8 @@ pub fn delete_memory(store: &Store<'_>, memory_id: &str) -> Result<bool> {
         // being searchable, same as an incoming sync tombstone's are, so
         // they go on either path.
         crate::vectors::delete_chunks_for_memory(store, memory_id)?;
+        // Decisions that answered it must not keep naming a gone question.
+        crate::link_write::detach_question(store, memory_id, &Utc::now().to_rfc3339())?;
         crate::contested::release(store, memory_id)?;
 
         let tombstone_at = crate::sync::store_syncs(store)?.then(|| Utc::now().to_rfc3339());
