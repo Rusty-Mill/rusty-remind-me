@@ -736,6 +736,8 @@ pub fn delete_memory(store: &Store<'_>, memory_id: &str) -> Result<bool> {
         crate::db::entities::Entities::new(store).unlink_memory(memory_id)?;
         crate::db::feedback::Feedback::new(store).delete_for(memory_id)?;
         crate::db::related::Related::new(store).unlink_memory(memory_id)?;
+        // A link to or from it would name a record that is gone (#1910).
+        crate::db::links::Links::new(store).unlink_record(memory_id)?;
         // Its history would keep the text the delete removes (ADR-0024).
         crate::db::history::Revisions::new(store).delete_for(memory_id)?;
         Ok(true)
