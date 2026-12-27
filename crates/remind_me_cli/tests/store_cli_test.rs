@@ -97,7 +97,10 @@ fn check_restore_and_verify_follow_the_files() {
     let mut bytes = std::fs::read(&file).expect("read");
     // Everything after page 1 (the schema): a fixed mid-file range can fall on
     // an empty page whenever a table is added, and then damages nothing.
-    assert!(bytes.len() > 4096, "the backup holds more than the schema page");
+    assert!(
+        bytes.len() > 4096,
+        "the backup holds more than the schema page"
+    );
     bytes[4096..].fill(0xA5);
     std::fs::write(&file, bytes).expect("damage");
     let damaged = store(&db, &["check", "--backup", backup_arg]);
