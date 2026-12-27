@@ -343,12 +343,16 @@ fn parse_mute_args(args: &[String]) -> Result<MuteArgs, String> {
 }
 
 const WIKI_COMPILE_USAGE: &str =
-    "Usage: rusty-remind-me wiki-compile --auto [--max-batches N] [--allow-shrink]";
+    "Usage: rusty-remind-me wiki-compile --auto [--max-batches N] [--allow-shrink]\n       \
+rusty-remind-me wiki-compile --since YYYY-MM-DD|none [--count]";
 
-/// Parsed form of `rusty-remind-me wiki-compile --auto [--max-batches N] [--allow-shrink]`.
-/// `--auto` is required: the brief-and-mark mode is for a model driving the
+/// Parsed form of `rusty-remind-me wiki-compile ...`: an automatic compile,
+/// or `--since`, which only moves the recent lane. A compile needs `--auto`: the brief-and-mark mode is for a model driving the
 /// MCP tool, not a person at a shell.
 fn parse_wiki_compile_args(args: &[String]) -> Result<Op, String> {
+    if args.iter().any(|a| a == "--since") {
+        return parse_wiki_since_args(args);
+    }
     let mut auto = false;
     let mut max_batches = remind_me_core::wiki_compile::AutoOptions::default().max_batches;
     let mut allow_shrink = false;
@@ -386,6 +390,28 @@ fn parse_wiki_compile_args(args: &[String]) -> Result<Op, String> {
         max_batches,
         allow_shrink,
     })
+}
+
+/// Parsed form of `wiki-compile --since DATE|none [--count]`.
+fn parse_wiki_since_args(args: &[String]) -> Result<Op, String> {
+    let (since, rest) = match args {
+        [flag, since, rest @ ..] if flag == "--since" => (since.clone(), rest),
+        _ => {
+            return Err(format!(
+                "Error: --since needs a date or none, first.\n{WIKI_COMPILE_USAGE}"
+            ))
+        }
+    };
+    let dry_run = match rest {
+        [] => false,
+        [flag] if flag == "--count" => true,
+        _ => {
+            return Err(format!(
+                "Error: --since takes only --count.\n{WIKI_COMPILE_USAGE}"
+            ))
+        }
+    };
+    Ok(Op::WikiCompileSince { since, dry_run })
 }
 
 const TOPICS_USAGE: &str = "Usage: rusty-remind-me topics seed\n       \
@@ -2042,6 +2068,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::process::exit(1);
                     }
                 };
+                if matches!(op, Op::WikiCompileSince { .. }) {
+                    let queue: serde_json::Value = Store::open(&db_path)?.call(op)?;
+                    println!("{}", serde_json::to_string_pretty(&queue)?);
+                    return Ok(());
+                }
                 let report: AutoReport = Store::open(&db_path)?.call(op)?;
                 for title in &report.pages_written {
                     println!("wrote [[{title}]]");
@@ -3313,6 +3344,19 @@ mod tests {
         ] {
             assert!(parse_topics_args(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn wiki_compile_since_moves_the_recent_lane_without_compiling() {
+        let parse = |args: &[&str]| {
+            parse_wiki_compile_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        };
+        assert!(matches!(
+            parse(&["--since", "2026-11-01", "--count"]),
+            Ok(Op::WikiCompileSince { since, dry_run: true }) if since == "2026-11-01"
+        ));
+        assert!(parse(&["--since"]).is_err());
+        assert!(parse(&["--since", "none", "--auto"]).is_err());
     }
 
     #[test]

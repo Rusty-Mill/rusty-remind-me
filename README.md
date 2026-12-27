@@ -697,6 +697,12 @@ the model; one unflagged after the compile has passed it is not picked up later.
 Nor is anything from a capture that has a sensitive or quarantined summary or
 fact, even after that memory is deleted, nor the dialog and skeleton of one
 written with the capture-only token.
+To compile recent memories first, set a start date: on the dashboard Wiki
+screen, or `rusty-remind-me wiki-compile --since 2026-11-01` (add `--count` to
+only see how many wait, `--since none` to drop it). The older backlog is paused
+while the date is set, and memories imported later but dated before what that
+lane has compiled are not picked up.
+
 Off until both settings name an OpenAI-compatible server (llama.cpp, vLLM,
 Ollama) and a model; the configured embedder, if any, decides which page each
 memory belongs to:
@@ -838,6 +844,7 @@ surfaces):
 | `POST` | `/api/wiki` | Create or replace a page — `{"title": ..., "content": ..., "log_note": ..., "if_version": ...}` (`remind_me_wiki_write`) |
 | `DELETE` | `/api/wiki/{slug}` | Delete a page and its index rows (`remind_me_wiki_delete`) |
 | `POST` | `/api/wiki/compile` | Compile brief; `{"mark_integrated": true, "through": <brief's through>}` advances the watermark (`remind_me_wiki_compile`) |
+| `POST` | `/api/wiki/compile/since` | Start, drop or count the recent lane — `{"since": "YYYY-MM-DD"\|"none", "dry_run": bool}` |
 | `GET` | `/api/wiki/schema` | The maintainer schema the compile brief embeds |
 | `GET` | `/api/reminders?when=upcoming\|overdue\|all&limit=...` | Memories with a reminder set, soonest first (`remind_me_list_reminders`) |
 | `POST` | `/api/reminders` | Set or clear a reminder — `{"memory_id": ..., "remind_at": ISO-8601 or null}` (`remind_me_set_reminder`) |

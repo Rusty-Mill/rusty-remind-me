@@ -156,6 +156,7 @@ pub mod wiki;
 pub mod wiki_compile;
 pub mod wiki_fs;
 pub mod wiki_import;
+pub mod wiki_lane;
 pub mod wiki_llm;
 pub mod worklog;
 

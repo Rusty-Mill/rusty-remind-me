@@ -390,3 +390,37 @@ fn a_non_string_through_is_an_error_not_a_silent_recompute() {
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("through"), "got: {text}");
 }
+
+#[test]
+fn a_non_boolean_dry_run_leaves_the_recent_lane_as_it_was() {
+    let s = server();
+    call(
+        &s,
+        "remind_me_add",
+        json!({"content": "a note for the lane"}),
+    );
+    call(&s, "remind_me_wiki_compile", json!({"since": "2026-01-01"}));
+    let brief = call(
+        &s,
+        "remind_me_wiki_compile",
+        json!({"response_format": "json"}),
+    );
+    let brief: serde_json::Value = serde_json::from_str(&brief).unwrap();
+
+    for bad in [json!("true"), json!(1), json!(null)] {
+        let text = call(
+            &s,
+            "remind_me_wiki_compile",
+            json!({"since": "none", "dry_run": bad}),
+        );
+        assert!(text.contains("dry_run"), "{bad}: {text}");
+    }
+
+    // The same lane still accepts the brief it issued.
+    let marked = call(
+        &s,
+        "remind_me_wiki_compile",
+        json!({"mark_integrated": true, "through": brief["through"], "response_format": "json"}),
+    );
+    assert!(marked.contains("\"sources_marked\": 1"), "got: {marked}");
+}

@@ -20,7 +20,7 @@ const S = {
   keyAsk: null,  // the API-key form, above any modal while a request waits
   mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: false, ...newPanelState() },
   browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
-  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null },
+  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null, lane: { since: "", preview: null, error: null } },
   admin: { status: null, error: null, loading: false, exporting: "", exportError: null,
     // POST /api/admin/{verb} (#1696): the running action, each action's last
     // outcome by label, keys and clients, a just-issued key (shown once).
@@ -157,6 +157,19 @@ async function loadWiki() {
   await readWikiStatus();
   S.wiki.loading = false; render();
   loadCompileRun();
+}
+
+/** Count (`dryRun`), start or drop the compile's recent lane. */
+async function setSince(since, dryRun) {
+  const lane = S.wiki.lane;
+  lane.error = null;
+  try {
+    const reply = await api("/wiki/compile/since", { method: "POST", body: { since, dry_run: dryRun } });
+    if (reply.error) lane.error = reply.error;
+    else lane.preview = dryRun ? reply : null;
+  } catch (e) { lane.error = "Request failed: " + e.message; }
+  if (!dryRun) await readWikiStatus();
+  render();
 }
 
 // The local-model compile (#1693): one run on the server's own thread, read

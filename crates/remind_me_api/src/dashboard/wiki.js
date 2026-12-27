@@ -24,13 +24,32 @@ function wikiSide() {
 function compileStrip() {
   const w = S.wiki, pending = w.status.pending_compile || 0;
   const line = compileLine(pending, w.run);
+  // With a recent lane, a run takes only the lane's memories.
+  const ready = w.status.since ? w.status.recent : pending;
   return h("section", { class: "compile", "aria-label": "Compile" },
     h("div", { class: "row between" },
       h("b", null, line.pending),
-      h("button", { class: line.busy || !pending ? null : "primary", type: "button", disabled: line.busy || !pending || !w.run, onclick: startCompile },
+      h("button", { class: line.busy || !ready ? null : "primary", type: "button", disabled: line.busy || !ready || !w.run, onclick: startCompile },
         line.busy ? spinner() : icon("play"), line.busy ? "Compiling…" : "Compile now (local model)")),
+    recentLane(),
     w.runError && note("err", w.runError),
     line.last && note(line.last.tone, line.last.text));
+}
+
+/** The date field that starts the recent lane, or what the lane holds. */
+function recentLane() {
+  const w = S.wiki, st = w.status, l = w.lane;
+  if (st.since) return h("div", { class: "row between" },
+    h("span", { class: "meta" }, laneLine(st)),
+    h("button", { type: "button", onclick: () => setSince("none", false) }, "Drop recent lane"));
+  return h("div", { class: "row", style: "gap:8px" },
+    h("label", { class: "lbl", for: "wiki-since" }, "Compile recent first, since"),
+    h("input", { type: "date", id: "wiki-since", k: "wiki-since", value: l.since, style: "width:auto",
+      oninput: e => { l.since = e.target.value; l.preview = null; render(); } }),
+    h("button", { type: "button", disabled: !l.since, onclick: () => setSince(l.since, true) }, "Count"),
+    l.preview && h("span", { class: "meta" }, laneLine(l.preview)),
+    l.preview && h("button", { type: "button", onclick: () => setSince(l.since, false) }, "Start"),
+    l.error && note("err", l.error));
 }
 
 /** Inline spans as nodes: text nodes and elements only, so a page's content

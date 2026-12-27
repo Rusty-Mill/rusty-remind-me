@@ -2,6 +2,17 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-27 — compile recent memories first (D1289, D1290)
+
+### Added
+- A **recent lane**: give the compile a start date and it takes memories from that day on first, while the older backlog waits. Set it on the dashboard Wiki screen, with `remind_me_wiki_compile`'s `since`, `POST /api/wiki/compile/since`, or `wiki-compile --since YYYY-MM-DD`. `dry_run` (CLI `--count`) shows the counts first; `none` drops the lane, after which its sources are compiled again in backlog order.
+- A lane date may not be in the future, or one the compile has already reached or briefed.
+
+### Changed
+- While a lane exists, `mark_integrated` needs the brief's `through`. A `through` from a lane since dropped is refused.
+- Memories imported later but dated inside a range the lane has passed are not compiled.
+- `/api/wiki/status` adds `since`, `recent` and `backlog`.
+
 ## 2026-12-24 — wiki compile holds a flagged capture whole, and after deletion (D1262, D1263)
 
 ### Fixed
