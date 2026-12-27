@@ -18,6 +18,7 @@ mod entities;
 mod feedback;
 mod history;
 mod imports;
+mod links;
 mod memories;
 mod outbox;
 mod promotions;
@@ -56,6 +57,7 @@ const SCHEMAS: &[&str] = &[
     feedback::SCHEMA,
     history::SCHEMA,
     imports::SCHEMA,
+    links::SCHEMA,
     outbox::SCHEMA,
     promotions::SCHEMA,
     references::SCHEMA,
@@ -675,6 +677,71 @@ mod tests {
         crate::db::derived::rebuild_indexes(&store).unwrap();
         drop(store);
         db.compact_store().unwrap();
+    }
+
+    /// A snapshot written before the `links` table (#575) is complete but
+    /// lacks it. A read-only node refuses it without touching it, a writable
+    /// open adds the table and keeps every row, and the snapshot then opens
+    /// read-only. The refusal is the fail-closed fence of `verify_schema`.
+    #[test]
+    fn a_pre_links_snapshot_is_refused_read_only_then_upgraded_by_a_writable_open() {
+        use crate::db::links::{LinkStore, NewLink};
+        let dir = scratch("pre_links");
+        let file = dir.join(FILE);
+        let sidecars = || {
+            ["-wal", "-shm", "-journal"]
+                .iter()
+                .any(|s| std::path::Path::new(&format!("{}{s}", file.display())).exists())
+        };
+
+        let mut t = SqliteTables::open(&dir).unwrap();
+        MemoryStore::insert(&mut t, &NewMemory::new("m1", "quokka", NOW)).unwrap();
+        drop(t);
+        {
+            // Make it a pre-#575 snapshot: the same file without the table.
+            let conn = Connection::open(&file).unwrap();
+            conn.execute_batch("DROP TABLE links; PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+        assert!(!sidecars(), "a closed snapshot has no sidecars");
+        let before = std::fs::read(&file).unwrap();
+
+        let refused = SqliteTables::open_existing_read_only(&dir)
+            .err()
+            .expect("a read-only node refuses a store without links")
+            .to_string();
+        assert!(refused.contains("links"), "{refused}");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "refusal changed no byte"
+        );
+        assert!(!sidecars(), "refusal left no sidecar");
+
+        let mut t = SqliteTables::open_existing(&dir).unwrap();
+        assert!(
+            MemoryStore::exists(&t, "m1").unwrap(),
+            "rows survive the upgrade"
+        );
+        let new = NewLink {
+            from_id: "d1",
+            rel: "answers",
+            to_id: "q1",
+            created_at: NOW,
+            written_by: "test",
+            note: None,
+        };
+        assert!(
+            t.insert_link(&new).unwrap().is_some(),
+            "the table is there now"
+        );
+        drop(t);
+
+        let t = SqliteTables::open_existing_read_only(&dir).unwrap();
+        assert!(MemoryStore::exists(&t, "m1").unwrap());
+        assert_eq!(t.links_from("d1", None).unwrap().len(), 1);
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -19,6 +19,7 @@ use super::entities::EntityStore;
 use super::feedback::FeedbackStore;
 use super::history::HistoryStore;
 use super::imports::ImportStore;
+use super::links::LinkStore;
 use super::memories::MemoryStore;
 use super::outbox::OutboxStore;
 use super::promotions::PromotionStore;
@@ -51,6 +52,7 @@ pub trait Backend:
     + FeedbackStore
     + HistoryStore
     + ImportStore
+    + LinkStore
     + MemoryStore
     + OutboxStore
     + PromotionStore

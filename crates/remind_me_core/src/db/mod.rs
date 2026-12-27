@@ -19,6 +19,7 @@ pub mod feedback;
 pub mod history;
 pub mod imports;
 pub mod legacy_sqlite;
+pub mod links;
 pub mod memories;
 pub mod memory_row;
 pub mod node_mode;
