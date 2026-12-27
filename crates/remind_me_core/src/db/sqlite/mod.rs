@@ -18,6 +18,7 @@ mod entities;
 mod feedback;
 mod history;
 mod imports;
+mod links;
 mod memories;
 mod outbox;
 mod promotions;
@@ -56,6 +57,7 @@ const SCHEMAS: &[&str] = &[
     feedback::SCHEMA,
     history::SCHEMA,
     imports::SCHEMA,
+    links::SCHEMA,
     outbox::SCHEMA,
     promotions::SCHEMA,
     references::SCHEMA,
