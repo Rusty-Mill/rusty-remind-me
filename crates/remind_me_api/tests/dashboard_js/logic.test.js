@@ -301,3 +301,8 @@ test("Admin pages: Server first, every page reachable by route and palette", () 
   assert.equal(L.paletteItems("backup")[0].arg, "server");
   assert.equal(L.paletteItems("watermark")[0].arg, "wiki");
 });
+
+test("laneLine: what the recent lane holds and what waits", () => {
+  assert.equal(L.laneLine({ since: "2026-11-01", recent: 3, backlog: 9 }),
+    "3 pending since 2026-11-01, compiled first; 9 older, paused");
+});

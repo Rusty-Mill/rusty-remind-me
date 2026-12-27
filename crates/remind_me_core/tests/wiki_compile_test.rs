@@ -7,6 +7,7 @@ use remind_me_core::db::Store;
 use remind_me_core::embedder::{EmbedError, EmbedRole, Embedder, EmbeddingIdentity};
 use remind_me_core::wiki_compile::{run, AutoOptions, PageDraft, PageRequest, WikiWriter};
 use remind_me_core::wiki_fs::{pending_compile_count, Wiki, WikiCompile};
+use remind_me_core::wiki_lane::{queue as queue_of, set_since};
 use remind_me_core::Database;
 use std::cell::RefCell;
 
@@ -861,4 +862,131 @@ fn a_row_naming_two_captures_is_held_by_either_and_holds_both() {
     assert!(queries::delete_memory(&store, "both").unwrap());
     assert!(compile_ids(&w, &store).is_empty());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One memory per `(id, day)`, created at noon.
+fn remember_on(store: &Store<'_>, memories: &[(&str, &str)]) {
+    for (id, day) in memories {
+        let at = format!("{day}T12:00:00+00:00");
+        Memories::new(store)
+            .insert(&NewMemory::new(*id, format!("note {id}"), &at))
+            .unwrap();
+    }
+}
+
+fn mark(w: &Wiki, store: &Store<'_>, through: &str) -> WikiCompile {
+    w.compile(store, 10, true, Some(through)).unwrap()
+}
+
+fn through_of(w: &Wiki, store: &Store<'_>) -> String {
+    match w.compile(store, 10, false, None).unwrap() {
+        WikiCompile::Brief { through, .. } => through,
+        other => panic!("expected a brief, got {other:?}"),
+    }
+}
+
+const OLD_AND_NEW: &[(&str, &str)] = &[
+    ("old1", "2026-02-01"),
+    ("old2", "2026-03-01"),
+    ("new1", "2026-11-02"),
+    ("new2", "2026-11-03"),
+];
+
+#[test]
+fn a_recent_lane_compiles_first_and_leaves_the_backlog_waiting() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_first");
+    remember_on(&store, OLD_AND_NEW);
+
+    let queue = set_since(&store, "2026-11-01", false).unwrap();
+    assert_eq!((queue.recent, queue.backlog), (2, 2));
+    let batch = w.pending_batch(&store, 20).unwrap().unwrap();
+    let ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["new1", "new2"]);
+    let through = through_of(&w, &store);
+    assert!(matches!(
+        mark(&w, &store, &through),
+        WikiCompile::Integrated {
+            sources_marked: 2,
+            ..
+        }
+    ));
+    let queue = queue_of(&store).unwrap();
+    assert_eq!((queue.recent, queue.backlog), (0, 2));
+    assert_eq!(pending_compile_count(&store).unwrap(), 2);
+    assert!(matches!(
+        mark(&w, &store, &through),
+        WikiCompile::Noop { .. }
+    ));
+}
+
+#[test]
+fn dry_run_counts_without_starting_a_lane() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    remember_on(&store, OLD_AND_NEW);
+
+    let queue = set_since(&store, "2026-11-01", true).unwrap();
+    assert_eq!((queue.recent, queue.backlog), (2, 2));
+    assert_eq!(queue_of(&store).unwrap().since, None);
+}
+
+#[test]
+fn a_bad_future_reached_or_second_date_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_refused");
+    remember_on(&store, OLD_AND_NEW);
+    for bad in ["soon", "2026-1-5", "2999-01-01"] {
+        assert!(set_since(&store, bad, false).is_err(), "{bad}");
+    }
+    let through = through_of(&w, &store);
+    // A brief not yet marked already reaches November.
+    assert!(set_since(&store, "2026-03-01", false).is_err());
+    mark(&w, &store, &through);
+    assert!(set_since(&store, "2026-03-01", false).is_err());
+
+    remember_on(&store, &[("new3", "2026-12-01")]);
+    set_since(&store, "2026-12-01", false).unwrap();
+    assert!(set_since(&store, "2026-12-01", false).is_ok());
+    assert!(set_since(&store, "2026-12-02", false).is_err());
+}
+
+#[test]
+fn marking_without_through_is_refused_while_a_lane_exists() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_through");
+    remember_on(&store, OLD_AND_NEW);
+    set_since(&store, "2026-11-01", false).unwrap();
+    assert!(w.compile(&store, 10, true, None).is_err());
+}
+
+#[test]
+fn a_recent_brief_does_not_authorise_a_backlog_mark() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_issued");
+    remember_on(&store, OLD_AND_NEW);
+    set_since(&store, "2026-11-01", false).unwrap();
+    through_of(&w, &store);
+    let unseen = r#"["2026-03-01T12:00:00+00:00","old2"]"#;
+    assert!(w.compile(&store, 10, true, Some(unseen)).is_err());
+    assert_eq!(queue_of(&store).unwrap().backlog, 2);
+}
+
+#[test]
+fn dropping_the_lane_returns_its_sources_to_the_backlog() {
+    let db = Database::open_in_memory().unwrap();
+    let store = db.store();
+    let (w, _root) = wiki("lane_drop");
+    remember_on(&store, OLD_AND_NEW);
+    set_since(&store, "2026-11-01", false).unwrap();
+    let through = through_of(&w, &store);
+    mark(&w, &store, &through);
+
+    let queue = set_since(&store, "none", false).unwrap();
+    assert_eq!((queue.since, queue.recent, queue.backlog), (None, 0, 4));
+    assert_eq!(compile_ids(&w, &store), ["old1", "old2", "new1", "new2"]);
 }

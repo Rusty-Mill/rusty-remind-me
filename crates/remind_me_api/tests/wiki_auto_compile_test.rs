@@ -151,3 +151,39 @@ fn starting_a_run_needs_the_api_key_and_other_methods_are_refused() {
     assert!(asked.lock().unwrap().is_empty());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_recent_lane_is_counted_started_and_shown_in_the_status() {
+    let (server, root) = authed_server("wiki-since");
+    let since = "/api/wiki/compile/since";
+
+    let counted = authed_json(
+        &server,
+        "POST",
+        since,
+        r#"{"since":"2026-01-01","dry_run":true}"#,
+    );
+    assert_eq!(counted.status, 200);
+    assert_eq!(counted.json()["since"], "2026-01-01");
+    assert!(authed_get(&server, "/api/wiki/status").json()["since"].is_null());
+
+    let started = authed_json(&server, "POST", since, r#"{"since":"2026-01-01"}"#);
+    assert_eq!(started.status, 200);
+    assert_eq!(
+        authed_get(&server, "/api/wiki/status").json()["since"],
+        "2026-01-01"
+    );
+
+    for bad in [
+        r#"{"since":"soon"}"#,
+        r#"{}"#,
+        r#"{"since":"none","dry_run":1}"#,
+    ] {
+        assert_eq!(
+            authed_json(&server, "POST", since, bad).status,
+            400,
+            "{bad}"
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

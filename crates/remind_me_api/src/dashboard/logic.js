@@ -52,6 +52,11 @@ function snippetParts(snippet) {
     .map(s => (s.startsWith("[") && s.endsWith("]") ? { text: s.slice(1, -1), bold: true } : { text: s, bold: false }));
 }
 
+/** What a recent lane holds, from `{since, recent, backlog}`. */
+function laneLine(q) {
+  return q.recent + " pending since " + q.since + ", compiled first; " + q.backlog + " older, paused";
+}
+
 /** The time a compile watermark holds: `["<created_at>","<id>"]`, or a bare
  * timestamp as stored before ids were recorded. */
 function watermarkTime(watermark) {
@@ -409,6 +414,6 @@ if (typeof module !== "undefined") {
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
-    compileLine, ADMIN_ACTIONS, ADMIN_KEY_ARGS, byteSize, adminSummary, shellQuote, adminCommand, exportFileName,
+    compileLine, laneLine, ADMIN_ACTIONS, ADMIN_KEY_ARGS, byteSize, adminSummary, shellQuote, adminCommand, exportFileName,
   };
 }

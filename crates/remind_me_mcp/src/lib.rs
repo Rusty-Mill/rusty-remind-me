@@ -56,6 +56,24 @@ fn upserted_entity_payload(store: &remind_me_core::db::Store<'_>, ent: &entity::
     payload
 }
 
+/// `remind_me_wiki_compile` with `since`: move or count the recent lane.
+fn wiki_since(store: &remind_me_core::db::Store<'_>, args: &Value) -> Value {
+    let dry_run = args.get("dry_run").and_then(Value::as_bool) == Some(true);
+    let queue = args
+        .get("since")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "`since` must be YYYY-MM-DD or none".to_string())
+        .and_then(|since| {
+            remind_me_core::wiki_lane::set_since(store, since, dry_run).map_err(|e| e.to_string())
+        });
+    match queue {
+        Ok(queue) => json!({ "content": [{ "type": "text", "text": json!(queue).to_string() }] }),
+        Err(why) => {
+            json!({ "isError": true, "content": [{ "type": "text", "text": format!("Wiki compile error: {why}") }] })
+        }
+    }
+}
+
 /// `remind_me_entity_upsert`: create or update an entity, or preview, apply
 /// or revert a person-confirmed merge (card #567). An error is the text the
 /// caller sees.
@@ -876,6 +894,7 @@ impl McpServer {
                     remind_me_core::tool_profiles::replacement(tool_name).unwrap_or(tool_name);
                 if canonical == "remind_me_wiki_compile"
                     && args.get("auto").and_then(Value::as_bool) == Some(true)
+                    && args.get("since").is_none_or(Value::is_null)
                 {
                     return Some(json!({
                         "jsonrpc": "2.0",
@@ -2705,6 +2724,9 @@ impl McpServer {
                             }
                         }
                     }
+                    "remind_me_wiki_compile" if args.get("since").is_some_and(|v| !v.is_null()) => {
+                        wiki_since(&store, &args)
+                    }
                     "remind_me_wiki_compile" => {
                         let limit = args
                             .get("limit")
@@ -3951,6 +3973,8 @@ fn handler_table(req_id: Value) -> Value {
                             "response_format": { "type": "string", "enum": ["markdown", "json"], "default": "json", "description": "json (default) returns the structured record; markdown returns a human-readable summary." },
                             "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 },
                             "mark_integrated": { "type": "boolean", "default": false },
+                            "since": { "type": "string", "description": "Start a recent lane at this day (YYYY-MM-DD): later briefs and auto runs take it first and the older backlog waits. `none` drops the lane. Returns the pending counts and compiles nothing." },
+                            "dry_run": { "type": "boolean", "default": false, "description": "With since: return the counts without changing anything." },
                             "through": { "type": "string", "description": "With mark_integrated=true: the `through` a brief returned. Marks exactly that brief's sources. Without it the batch is recomputed, which an edit in between can change." },
                             "auto": { "type": "boolean", "default": false, "description": "Have the configured local model write the pages. Ignores limit, mark_integrated and through." },
                             "max_batches": { "type": "integer", "default": 1, "minimum": 1, "maximum": 20, "description": "With auto=true: batches to compile before returning." },

@@ -207,7 +207,12 @@ fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
     // A Windows checkout embeds the sources with CRLF line ends.
     let page = get(&server, "/").body.replace("\r\n", "\n");
 
-    for literal in ["\"/wiki\"", "\"/wiki/compile\"", "\"/wiki/\""] {
+    for literal in [
+        "\"/wiki\"",
+        "\"/wiki/compile\"",
+        "\"/wiki/compile/since\"",
+        "\"/wiki/\"",
+    ] {
         assert!(
             page.contains(literal),
             "the dashboard no longer references {}",

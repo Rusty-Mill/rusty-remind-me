@@ -18,7 +18,7 @@ use remind_me_core::import_paths::{self, ImportPathError};
 use remind_me_core::kinds::StructuredFields;
 use remind_me_core::status::SubsystemStatus;
 use remind_me_core::webhook::constant_time_eq;
-use remind_me_core::wiki_fs::{pending_compile_count, Wiki};
+use remind_me_core::wiki_fs::Wiki;
 use remind_me_core::{
     self as core, context_brief, digest, export, importer, saved_searches, stats, vitality,
     BulkImportDirInput, BulkTagInput, ChatImportInput, EntityTraverseInput, ExportFormat,
@@ -1578,6 +1578,35 @@ pub fn api_wiki_pages(
     }
 }
 
+/// Start, drop or count the compile's recent lane:
+/// `{"since": "YYYY-MM-DD"|"none", "dry_run": bool}`.
+pub fn api_wiki_compile_since(
+    store: &Store<'_>,
+    _wiki: &Wiki,
+    req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    let body = match json_body(req) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let Some(since) = body.get("since").and_then(Value::as_str) else {
+        return err(400, "'since' must be YYYY-MM-DD or none");
+    };
+    let dry_run = match body.get("dry_run") {
+        None | Some(Value::Null) => false,
+        Some(value) => match value.as_bool() {
+            Some(b) => b,
+            None => return err(400, "'dry_run' must be a boolean"),
+        },
+    };
+    match remind_me_core::wiki_lane::set_since(store, since, dry_run) {
+        Ok(queue) => ok(json!(queue)),
+        Err(e @ StoreError::Invalid(_)) => err(400, e.to_string()),
+        Err(e) => internal_err(e),
+    }
+}
+
 pub fn api_wiki_status(
     store: &Store<'_>,
     wiki: &Wiki,
@@ -1588,8 +1617,14 @@ pub fn api_wiki_status(
         Ok(pages) => pages.len(),
         Err(e) => return internal_err(e),
     };
-    match pending_compile_count(store) {
-        Ok(pending) => ok(json!({ "pages": pages, "pending_compile": pending })),
+    match remind_me_core::wiki_lane::queue(store) {
+        Ok(queue) => ok(json!({
+            "pages": pages,
+            "pending_compile": queue.total(),
+            "since": queue.since,
+            "recent": queue.recent,
+            "backlog": queue.backlog,
+        })),
         Err(e) => internal_err(e),
     }
 }
@@ -2444,6 +2479,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/wiki/compile",
         handler: api_wiki_compile,
+    },
+    Route {
+        methods: &["POST"],
+        pattern: "/api/wiki/compile/since",
+        handler: api_wiki_compile_since,
     },
     Route {
         methods: &["GET"],

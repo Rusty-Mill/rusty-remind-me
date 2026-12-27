@@ -131,6 +131,12 @@ pub enum Op {
         max_batches: usize,
         allow_shrink: bool,
     },
+    /// Start, drop or (with `dry_run`) count the compile's recent lane; see
+    /// [`crate::wiki_lane::set_since`].
+    WikiCompileSince {
+        since: String,
+        dry_run: bool,
+    },
     /// Distil pending clipped pages into `research` memories with the
     /// configured local model; see [`crate::research_distill`]. Takes the
     /// database, like [`Op::WikiAutoCompile`].
@@ -365,6 +371,7 @@ fn writes_beyond_the_store(op: &Op) -> bool {
         Op::WikiWrite { .. }
             | Op::WikiImport { .. }
             | Op::WikiAutoCompile { .. }
+            | Op::WikiCompileSince { dry_run: false, .. }
             | Op::ResearchDistill { dry_run: false, .. }
             | Op::TopicsName { .. }
             | Op::DialogsReindex { .. }
@@ -531,6 +538,9 @@ fn run(store: &Store<'_>, op: &Op) -> Result<Value, String> {
             content,
         } => to_value(wiki::write_wiki_page(store, slug, title, content, "")),
         Op::WikiRead { slug } => to_value(wiki::get_wiki_page(store, slug)),
+        Op::WikiCompileSince { since, dry_run } => {
+            to_value(crate::wiki_lane::set_since(store, since, *dry_run))
+        }
         Op::WikiImport { dir } => {
             let report =
                 wiki_import::import_wiki_dir(store, dir, true).map_err(|e| e.to_string())?;

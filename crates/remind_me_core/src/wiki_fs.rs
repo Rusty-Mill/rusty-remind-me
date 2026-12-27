@@ -27,6 +27,7 @@ use crate::db::Store;
 use crate::version::{self, Expect};
 use crate::wiki::{WikiDeleteOutcome, WikiPage, WikiSearchHit, RESERVED_SLUGS};
 use crate::wiki_import::slugify;
+use crate::wiki_lane::Track;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -551,12 +552,20 @@ impl Wiki {
         through: Option<&str>,
     ) -> Result<WikiCompile> {
         self.reconcile(store)?;
-        let watermark = get_meta(store, COMPILE_WATERMARK_KEY)?.unwrap_or_default();
         if mark_integrated {
             if let Some(through) = through {
-                return self.mark_through(store, watermark, through);
+                return self.mark_through(store, through);
             }
         }
+        let mut track = Track::serving(store)?;
+        if mark_integrated && matches!(track, Track::Recent(_)) {
+            // A recomputed batch could be another lane's than the brief's.
+            return Err(invalid(
+                "`mark_integrated` needs the brief's `through` while a recent lane exists"
+                    .to_string(),
+            ));
+        }
+        let watermark = track.watermark().to_string();
         let (pending, deferred) = pending_sources(store, &watermark, limit)?;
 
         if mark_integrated {
@@ -566,16 +575,21 @@ impl Wiki {
                     watermark,
                 });
             };
-            return self.advance(store, pending.len(), &Cursor::of(last));
+            return self.advance(store, track, pending.len(), &Cursor::of(last));
         }
 
         let Some(last) = pending.last().map(Cursor::of) else {
+            let reason = match track {
+                Track::Backlog { .. } => "nothing pending; every raw memory is already integrated",
+                Track::Recent(_) => "nothing new in the recent lane; the older backlog is paused",
+            };
             return Ok(WikiCompile::Noop {
-                reason: "nothing pending; every raw memory is already integrated".to_string(),
+                reason: reason.to_string(),
                 watermark,
             });
         };
-        let through = issue(store, &last)?;
+        track.issue(store, &last)?;
+        let through = last.encode();
 
         let pages = crate::wiki::list_wiki_pages(store)?;
         let index = if pages.is_empty() {
@@ -651,12 +665,13 @@ impl Wiki {
     /// watermark.
     pub fn pending_batch(&self, store: &Store<'_>, limit: usize) -> Result<Option<SourceBatch>> {
         self.reconcile(store)?;
-        let watermark = get_meta(store, COMPILE_WATERMARK_KEY)?.unwrap_or_default();
-        let (sources, deferred) = pending_sources(store, &watermark, limit)?;
+        let mut track = Track::serving(store)?;
+        let (sources, deferred) = pending_sources(store, track.watermark(), limit)?;
         let Some(last) = sources.last().map(Cursor::of) else {
             return Ok(None);
         };
-        let through = issue(store, &last)?;
+        track.issue(store, &last)?;
+        let through = last.encode();
         Ok(Some(SourceBatch {
             sources,
             deferred,
@@ -667,17 +682,14 @@ impl Wiki {
     /// Advance the watermark to `through`, a boundary a brief issued,
     /// counting the sources between. A boundary already passed is a no-op;
     /// one that is malformed or past every issued brief is refused.
-    fn mark_through(
-        &self,
-        store: &Store<'_>,
-        watermark: String,
-        through: &str,
-    ) -> Result<WikiCompile> {
+    fn mark_through(&self, store: &Store<'_>, through: &str) -> Result<WikiCompile> {
         let Some(boundary) = Cursor::boundary(through) else {
             return Err(invalid(format!(
                 "`through` must be the `through` a brief returned; got {through:?}"
             )));
         };
+        let track = Track::of(store, &boundary)?;
+        let watermark = track.watermark().to_string();
         let from = Cursor::watermark(&watermark);
         if !boundary.is_after(&from) {
             return Ok(WikiCompile::Noop {
@@ -685,8 +697,10 @@ impl Wiki {
                 watermark,
             });
         }
-        let issued = get_meta(store, COMPILE_ISSUED_KEY)?.map(|raw| Cursor::watermark(&raw));
-        if issued.is_none_or(|issued| boundary.is_after(&issued)) {
+        if track
+            .issued(store)?
+            .is_none_or(|issued| boundary.is_after(&issued))
+        {
             return Err(invalid(format!(
                 "`through` {through:?} is past every brief issued so far"
             )));
@@ -695,15 +709,25 @@ impl Wiki {
         let pending = memories.count_live_created_after(&from.created_at, from.id.as_deref())?;
         let beyond =
             memories.count_live_created_after(&boundary.created_at, boundary.id.as_deref())?;
-        self.advance(store, pending.saturating_sub(beyond), &boundary)
+        self.advance(store, track, pending.saturating_sub(beyond), &boundary)
     }
 
-    /// Store `marked` as the watermark and log it.
-    fn advance(&self, store: &Store<'_>, sources: usize, marked: &Cursor) -> Result<WikiCompile> {
+    /// Store `marked` as `track`'s position and log it.
+    fn advance(
+        &self,
+        store: &Store<'_>,
+        mut track: Track,
+        sources: usize,
+        marked: &Cursor,
+    ) -> Result<WikiCompile> {
         let marked = marked.encode();
-        set_meta(store, COMPILE_WATERMARK_KEY, &marked)?;
+        track.advance(store, &marked)?;
+        let lane = match track {
+            Track::Backlog { .. } => "",
+            Track::Recent(_) => "recent lane ",
+        };
         self.append_log(&format!(
-            "compiled {sources} source(s) — watermark -> {marked}"
+            "compiled {sources} source(s) — {lane}watermark -> {marked}"
         ))?;
         Ok(WikiCompile::Integrated {
             sources_marked: sources,
@@ -716,21 +740,12 @@ fn invalid(why: String) -> crate::db::StoreError {
     crate::db::StoreError::Invalid(why)
 }
 
-/// Raise the issued high-water mark to `last` if it is further on.
-fn record_issued(store: &Store<'_>, last: &Cursor) -> Result<()> {
-    let issued = get_meta(store, COMPILE_ISSUED_KEY)?.map(|raw| Cursor::watermark(&raw));
-    if issued.is_none_or(|issued| last.is_after(&issued)) {
-        set_meta(store, COMPILE_ISSUED_KEY, &last.encode())?;
-    }
-    Ok(())
-}
-
 /// A place in compile order: a source's `created_at` and id. With no id it
 /// is a watermark from before ids were recorded, covering all of its instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Cursor {
-    created_at: String,
-    id: Option<String>,
+pub(crate) struct Cursor {
+    pub(crate) created_at: String,
+    pub(crate) id: Option<String>,
 }
 
 impl Cursor {
@@ -744,7 +759,7 @@ impl Cursor {
 
     /// A stored watermark: a `[created_at, id]` array, a bare timestamp
     /// (which may contain spaces), or nothing, which starts at the epoch.
-    fn watermark(raw: &str) -> Self {
+    pub(crate) fn watermark(raw: &str) -> Self {
         if raw.is_empty() {
             return Self {
                 created_at: EPOCH.to_string(),
@@ -766,7 +781,7 @@ impl Cursor {
         })
     }
 
-    fn encode(&self) -> String {
+    pub(crate) fn encode(&self) -> String {
         match &self.id {
             Some(id) => serde_json::json!([self.created_at, id]).to_string(),
             None => self.created_at.clone(),
@@ -774,7 +789,7 @@ impl Cursor {
     }
 
     /// Whether this comes after `other` in (created_at, id) order.
-    fn is_after(&self, other: &Cursor) -> bool {
+    pub(crate) fn is_after(&self, other: &Cursor) -> bool {
         match self.created_at.cmp(&other.created_at) {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
@@ -811,12 +826,6 @@ fn pending_sources(
     Ok((pending, deferred))
 }
 
-/// Record `last` as issued and return it encoded, as a brief's `through`.
-fn issue(store: &Store<'_>, last: &Cursor) -> Result<String> {
-    record_issued(store, last)?;
-    Ok(last.encode())
-}
-
 /// How many of `pending`, from the front, one brief carries whole: sources
 /// are taken while their text stays within `budget` characters, and the
 /// first is always taken. Brief and mark both cut here, so the watermark
@@ -843,17 +852,13 @@ fn deferred_note(deferred: usize) -> String {
     )
 }
 
-/// Count raw memories awaiting wiki synthesis.
+/// Count raw memories awaiting wiki synthesis, in both lanes.
 ///
-/// Non-superseded, non-deleted `memories` rows created after the compile
-/// watermark — exactly the set [`Wiki::compile`] would surface, except
-/// uncapped: `compile`'s own `pending` count is truncated by its `limit`
-/// argument, which is right for a synthesis brief and wrong for a status
-/// badge. Zero means the wiki is current with the memory store.
+/// Exactly the set [`Wiki::compile`] would surface, except uncapped, which
+/// is what a status badge wants. Zero means the wiki is current with the
+/// memory store. [`crate::wiki_lane::queue`] splits it by lane.
 pub fn pending_compile_count(store: &Store<'_>) -> Result<usize> {
-    let watermark = get_meta(store, COMPILE_WATERMARK_KEY)?.unwrap_or_default();
-    let from = Cursor::watermark(&watermark);
-    Memories::new(store).count_live_created_after(&from.created_at, from.id.as_deref())
+    Ok(crate::wiki_lane::queue(store)?.total())
 }
 
 /// Read a `wiki_meta` value.
