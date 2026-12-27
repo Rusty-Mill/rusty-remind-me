@@ -190,12 +190,10 @@ pub fn add(store: &Store<'_>, req: &Request<'_>) -> Result<Option<i64>, LinkErro
         let memories = Memories::new(s);
         match (rel, mirror) {
             (Rel::Supersedes, _) => memories.set_superseded_by(req.to, req.from, Some(req.at))?,
-            (Rel::Answers, Some(entry)) => {
-                if !answered_by(&from, &to) {
-                    let mut held = answers_of(&from);
-                    held.push(entry);
-                    memories.set_metadata_local(req.from, &with_answers(&from, held), req.at)?;
-                }
+            (Rel::Answers, Some(entry)) if !answered_by(&from, &to) => {
+                let mut held = answers_of(&from);
+                held.push(entry);
+                memories.set_metadata_local(req.from, &with_answers(&from, held), req.at)?;
             }
             _ => {}
         }
