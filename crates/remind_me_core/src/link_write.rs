@@ -240,6 +240,38 @@ pub fn remove(
     })
 }
 
+/// Make `decision_id`'s `metadata.answers` exactly the entries for `questions`,
+/// dropping any other, including entries no link backs yet (a store before
+/// backfill). For replacing the `answers` relation. Call inside the editing
+/// transaction.
+///
+/// # Errors
+///
+/// [`LinkError`] if a question has no exact entry, or the store fails.
+pub(crate) fn set_answers(
+    store: &Store<'_>,
+    decision_id: &str,
+    questions: &[String],
+    at: &str,
+) -> Result<(), LinkError> {
+    let memories = Memories::new(store);
+    let Some(decision) = memories.get_live(decision_id)? else {
+        return Ok(());
+    };
+    let mut entries = Vec::new();
+    for id in questions {
+        let question = live(store, id)?;
+        let entry = mirror_entry(&question)?;
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    if entries != answers_of(&decision) {
+        memories.set_metadata_local(decision_id, &with_answers(&decision, entries), at)?;
+    }
+    Ok(())
+}
+
 /// Put back any `answers` mirror entry `decision_id`'s links call for: an edit
 /// that replaced the decision's metadata wholesale drops them, and the links
 /// stay the truth. Call inside the editing transaction.

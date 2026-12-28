@@ -247,7 +247,18 @@ impl Plan {
                 }
             }
         }
-        self.add(store, from)
+        self.add(store, from)?;
+        if self.named.contains(&Rel::Answers) {
+            // The relation is replaced whole: entries no link backs yet go too.
+            let keep: Vec<String> = self
+                .edges
+                .iter()
+                .filter(|(r, _)| *r == Rel::Answers)
+                .map(|(_, to)| to.clone())
+                .collect();
+            link_write::set_answers(store, &from.id, &keep, &at).map_err(written)?;
+        }
+        Ok(())
     }
 }
 
@@ -575,6 +586,39 @@ mod tests {
             .is_empty());
         let m = Memories::new(&s).get_live("d1").unwrap().unwrap();
         assert_eq!(m.metadata["answers"], json!([]));
+    }
+
+    #[test]
+    fn replacing_answers_also_replaces_entries_no_link_backs_yet() {
+        use crate::db::queries::update_memory_linked;
+        use crate::kinds::StructuredFields;
+        use crate::models::MemoryUpdateInput;
+        let db = fixture();
+        let s = db.store();
+        // Before backfill: the metadata answers Q1048, with no link row.
+        let d = put(
+            &s,
+            "d1",
+            "decision",
+            "general",
+            json!({ "rationale": "r", "answers": ["Q1048"] }),
+        );
+        assert!(Links::new(&s).from("d1", None).unwrap().is_empty());
+        let update = |plan: Plan| {
+            let input: MemoryUpdateInput =
+                serde_json::from_value(json!({ "memory_id": "d1" })).unwrap();
+            update_memory_linked(&s, &input, &StructuredFields::default(), &plan).unwrap();
+            Memories::new(&s).get_live("d1").unwrap().unwrap().metadata["answers"].clone()
+        };
+        let _ = d;
+        assert_eq!(
+            update(args(json!({ "answers": ["Q1049"] })).resolve(&s).unwrap()),
+            json!(["Q1049"])
+        );
+        assert_eq!(
+            update(args(json!({ "answers": [] })).resolve(&s).unwrap()),
+            json!([])
+        );
     }
 
     #[test]
