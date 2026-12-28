@@ -7957,10 +7957,112 @@ mod structure_tests {
         let stale = call(
             &server,
             "remind_me_update",
-            json!({ "memory_id": note, "if_version": version, "links": [] }),
+            json!({ "memory_id": note, "if_version": version, "links": [{ "rel": "relates_to", "to": a }] }),
         );
         assert!(is_error(&stale), "{}", text(&stale));
         let (links, _) = linked(&server, &note);
         assert_eq!(links.as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn two_replacements_from_one_version_conflict_and_keep_the_first() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date b" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date note" }),
+        ));
+        let (_, read) = linked(&server, &note);
+        let set = |to: &str| {
+            call(
+                &server,
+                "remind_me_update",
+                json!({ "memory_id": note, "if_version": read, "links": [{ "rel": "relates_to", "to": to }] }),
+            )
+        };
+        let first = set(&a);
+        assert!(!is_error(&first), "{}", text(&first));
+        let second = set(&b);
+        assert!(is_error(&second), "{}", text(&second));
+        assert!(
+            text(&second).contains("current_version"),
+            "{}",
+            text(&second)
+        );
+        let (links, _) = linked(&server, &note);
+        assert_eq!(links.as_array().unwrap().len(), 1);
+        assert_eq!(links[0]["id"], a.as_str());
+    }
+
+    #[test]
+    fn an_explicit_from_dialog_must_name_a_dialog() {
+        let server = server();
+        let fact = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "pear fact" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "pear note" }),
+        ));
+        for args in [
+            json!({ "content": "x", "links": [{ "rel": "from_dialog", "to": fact }] }),
+            json!({ "memory_id": note, "links": [{ "rel": "from_dialog", "to": fact }] }),
+        ] {
+            let tool = if args.get("memory_id").is_some() {
+                "remind_me_update"
+            } else {
+                "remind_me_add"
+            };
+            let r = call(&server, tool, args.clone());
+            assert!(is_error(&r), "{args}: {}", text(&r));
+        }
+        assert_eq!(linked(&server, &note).0, json!([]));
+    }
+    #[test]
+    fn the_link_filter_applies_before_the_limit() {
+        let server = server();
+        let anchor = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "quince anchor" }),
+        ));
+        for n in 0..5 {
+            call(
+                &server,
+                "remind_me_add",
+                json!({ "content": format!("quince filler {n}") }),
+            );
+        }
+        let linked_one = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "quince linked", "links": [{ "rel": "relates_to", "to": anchor }] }),
+        ));
+        let res: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "quince", "limit": 1, "linked_to": linked_one, "response_format": "json" }),
+        )))
+        .unwrap();
+        assert_eq!(res["memories"][0]["id"], anchor.as_str(), "{res}");
+        let res: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "quince", "limit": 1, "linked_from": anchor, "response_format": "json" }),
+        )))
+        .unwrap();
+        assert_eq!(res["memories"][0]["id"], linked_one.as_str(), "{res}");
     }
 }

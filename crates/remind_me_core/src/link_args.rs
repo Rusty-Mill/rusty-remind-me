@@ -202,6 +202,10 @@ impl Plan {
                 .get_live(to)?
                 .filter(|m| gate.admits(m))
                 .ok_or_else(|| unreachable(to))?;
+            // Provenance names a dialog, however the edge was spelled.
+            if *rel == Rel::FromDialog && far.category != DIALOG_CATEGORY {
+                return Err(invalid(format!("{to:?} is not a live dialog")));
+            }
             let held = Links::new(store).from(&from.id, Some(rel.as_str()))?;
             let new = !held.iter().any(|l| l.to_id == far.id);
             if *rel == Rel::Supersedes && new {
