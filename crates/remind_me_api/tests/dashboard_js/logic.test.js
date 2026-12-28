@@ -306,3 +306,7 @@ test("laneLine: what the recent lane holds and what waits", () => {
   assert.equal(L.laneLine({ since: "2026-11-01", recent: 3, backlog: 9 }),
     "3 pending since 2026-11-01, compiled first; 9 older, paused");
 });
+
+test("logLine: month, day and minute before the text", () => {
+  assert.equal(L.logLine("2026-12-28T04:06:04.7+00:00 wrote [[A B]]"), "12-28 04:06  wrote [[A B]]");
+});

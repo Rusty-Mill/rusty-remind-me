@@ -211,6 +211,7 @@ fn every_wiki_write_endpoint_the_dashboard_calls_is_a_real_route() {
         "\"/wiki\"",
         "\"/wiki/compile\"",
         "\"/wiki/compile/since\"",
+        "\"/wiki/compile/log\"",
         "\"/wiki/\"",
     ] {
         assert!(

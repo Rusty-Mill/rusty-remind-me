@@ -33,7 +33,15 @@ function compileStrip() {
         line.busy ? spinner() : icon("play"), line.busy ? "Compiling…" : "Compile now (local model)")),
     recentLane(),
     w.runError && note("err", w.runError),
-    line.last && note(line.last.tone, line.last.text));
+    line.last && note(line.last.tone, line.last.text),
+    compileLog());
+}
+
+/** The latest runs' steps, newest last. Times are the server's, in UTC. */
+function compileLog() {
+  if (!S.wiki.log.length) return null;
+  return h("div", { class: "meta", "aria-label": "Compile log" },
+    S.wiki.log.map(entry => h("div", null, logLine(entry))));
 }
 
 /** The date field that starts the recent lane, or what the lane holds. */

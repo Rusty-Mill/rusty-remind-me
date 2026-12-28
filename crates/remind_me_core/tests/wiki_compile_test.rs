@@ -1062,3 +1062,26 @@ fn a_backlog_brief_issued_before_a_lane_still_marks_the_backlog() {
     let queue = queue_of(&store).unwrap();
     assert_eq!((queue.recent, queue.backlog), (1, 0));
 }
+
+#[test]
+fn a_run_logs_its_steps_and_why_it_stopped() {
+    let db = Database::open_in_memory().unwrap();
+    remember(&db.store(), &[("m1", "rust note")]);
+    let (w, _root) = wiki("run_log");
+    assert!(w.compile_log(10).unwrap().is_empty());
+
+    let options = AutoOptions::default();
+    run(&w, &db, &Scribe::new(Fault::Fails), None, &options).unwrap();
+    let log = w.compile_log(10).unwrap();
+    assert!(log[0].contains("run started, up to 5 batch(es)"), "{log:?}");
+    assert!(log[1].contains("batch 1 of 5: 1 source(s)"), "{log:?}");
+    assert!(log.last().unwrap().contains("run stopped: "), "{log:?}");
+
+    run(&w, &db, &Scribe::new(Fault::None), None, &options).unwrap();
+    let log = w.compile_log(2).unwrap();
+    assert!(log[0].contains("wrote [["), "{log:?}");
+    assert!(
+        log[1].contains("run finished: 1 batch(es), 1 source(s) marked"),
+        "{log:?}"
+    );
+}

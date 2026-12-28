@@ -52,6 +52,9 @@ pub const COMPILE_ISSUED_KEY: &str = "last_compile_issued";
 /// Earliest timestamp, used when no compile has run.
 const EPOCH: &str = "1970-01-01T00:00:00+00:00";
 
+/// What starts the text of a log entry written by an automatic compile.
+pub(crate) const COMPILE_LOG_TAG: &str = "compile: ";
+
 /// Characters of raw source text one compile brief carries. A source is
 /// never cut to fit: the batch ends before the first one that would pass
 /// this, and that source heads the next brief. A source longer than the
@@ -443,6 +446,28 @@ impl Wiki {
             .open(&path)
             .map_err(io_error)?;
         writeln!(file, "- {} {}", Utc::now().to_rfc3339(), note).map_err(io_error)
+    }
+
+    /// The last `limit` entries automatic compiles logged, oldest first.
+    pub fn compile_log(&self, limit: usize) -> Result<Vec<String>> {
+        let log = match std::fs::read_to_string(self.root.join(LOG_FILE)) {
+            Ok(log) => log,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error(e)),
+        };
+        // An entry is `- <time> <note>`.
+        let mut entries: Vec<String> = log
+            .lines()
+            .rev()
+            .filter_map(|line| {
+                let (at, note) = line.strip_prefix("- ")?.split_once(' ')?;
+                let text = note.strip_prefix(COMPILE_LOG_TAG)?;
+                Some(format!("{at} {text}"))
+            })
+            .take(limit)
+            .collect();
+        entries.reverse();
+        Ok(entries)
     }
 
     /// The maintainer schema, written on first use so it can be edited.

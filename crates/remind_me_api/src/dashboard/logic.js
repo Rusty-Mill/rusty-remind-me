@@ -52,6 +52,12 @@ function snippetParts(snippet) {
     .map(s => (s.startsWith("[") && s.endsWith("]") ? { text: s.slice(1, -1), bold: true } : { text: s, bold: false }));
 }
 
+/** A compile log entry, `<RFC 3339> <text>`, with its time cut to the minute. */
+function logLine(entry) {
+  const at = entry.indexOf(" ");
+  return entry.slice(0, at).replace("T", " ").slice(5, 16) + "  " + entry.slice(at + 1);
+}
+
 /** What a recent lane holds, from `{since, recent, backlog}`. */
 function laneLine(q) {
   return q.recent + " pending since " + q.since + ", compiled first; " + q.backlog + " older, paused";
@@ -414,6 +420,6 @@ if (typeof module !== "undefined") {
     truncate, importSummary, compileSummary, distillSummary, trendPoints,
     memoryKind, captureOf, firstLine, memoryLadder, ladderStart,
     NAV, ADMIN_PAGES, DEFAULT_VIEW, parseRoute, routeHash, activeProjects, paletteItems,
-    compileLine, laneLine, ADMIN_ACTIONS, ADMIN_KEY_ARGS, byteSize, adminSummary, shellQuote, adminCommand, exportFileName,
+    compileLine, laneLine, logLine, ADMIN_ACTIONS, ADMIN_KEY_ARGS, byteSize, adminSummary, shellQuote, adminCommand, exportFileName,
   };
 }

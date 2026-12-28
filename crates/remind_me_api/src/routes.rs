@@ -1619,6 +1619,22 @@ pub fn api_wiki_compile_since(
     }
 }
 
+/// Compile log entries `GET /api/wiki/compile/log` returns.
+const COMPILE_LOG_LINES: usize = 8;
+
+/// What the latest automatic compiles did, running or not.
+pub fn api_wiki_compile_log(
+    _store: &Store<'_>,
+    wiki: &Wiki,
+    _req: &Request,
+    _params: &Params,
+) -> (u16, Body) {
+    match wiki.compile_log(COMPILE_LOG_LINES) {
+        Ok(entries) => ok(json!({ "entries": entries })),
+        Err(e) => internal_err(e),
+    }
+}
+
 pub fn api_wiki_status(
     store: &Store<'_>,
     wiki: &Wiki,
@@ -2496,6 +2512,11 @@ pub const ROUTES: &[Route] = &[
         methods: &["POST"],
         pattern: "/api/wiki/compile/since",
         handler: api_wiki_compile_since,
+    },
+    Route {
+        methods: &["GET"],
+        pattern: "/api/wiki/compile/log",
+        handler: api_wiki_compile_log,
     },
     Route {
         methods: &["GET"],

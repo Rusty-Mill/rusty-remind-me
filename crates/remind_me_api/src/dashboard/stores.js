@@ -20,7 +20,7 @@ const S = {
   keyAsk: null,  // the API-key form, above any modal while a request waits
   mem: { stats: { total: 0, categories: {}, sources: {}, tags: {} }, vitality: {}, trend: { snapshots: [] }, loading: false, ...newPanelState() },
   browse: { q: "", category: "", tags: [], entity: "", since: "", until: "", writer: "", type: "", offset: 0, expanded: new Set() }, // the Search screen's query and chips (search.js)
-  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null, lane: { since: "", preview: null, error: null } },
+  wiki: { pages: [], status: { pages: 0, pending_compile: 0 }, current: null, loading: true, q: "", results: null, run: null, runError: null, lane: { since: "", preview: null, error: null }, log: [] },
   admin: { status: null, error: null, loading: false, exporting: "", exportError: null,
     // POST /api/admin/{verb} (#1696): the running action, each action's last
     // outcome by label, keys and clients, a just-issued key (shown once).
@@ -159,6 +159,12 @@ async function loadWiki() {
   loadCompileRun();
 }
 
+/** What the latest runs did; kept by the server across restarts. */
+async function readCompileLog() {
+  try { S.wiki.log = (await api("/wiki/compile/log")).entries || []; }
+  catch (e) { console.error("compile log:", e); }
+}
+
 /** Count (`dryRun`), start or drop the compile's recent lane. */
 async function setSince(since, dryRun) {
   const lane = S.wiki.lane;
@@ -206,6 +212,7 @@ async function loadCompileRun() {
   let reply;
   try { reply = await api("/wiki/compile/auto"); }
   catch (e) { reply = { error: "Could not read the compile run: " + e.message }; }
+  await readCompileLog();
   if (epoch !== compileEpoch) return; // a start came after this read began
   compileRunRead(reply);
   render();

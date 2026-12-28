@@ -11,6 +11,9 @@
 //! loop. The model is behind [`WikiWriter`] (`wiki_llm` has the
 //! OpenAI-compatible adapter) and the vectors behind [`Embedder`], so tests
 //! drive the loop with fakes.
+//!
+//! Each step of a run is written to the wiki's log and to stderr as it
+//! happens, so a run can be followed, and why it stopped outlives the process.
 
 use crate::db::memories::CreatedMemory;
 use crate::db::memories::Memories;
@@ -131,14 +134,52 @@ pub fn run(
     let _running = match RunGuard::take(wiki.root()) {
         Ok(guard) => guard,
         Err(refused) => {
+            note(wiki, &format!("not started: {refused}"));
             report.stopped = Some(refused);
             report.pending = crate::wiki_fs::pending_compile_count(&db.store())?;
             return Ok(report);
         }
     };
-    run_batches(wiki, db, writer, embedder, options, &mut report)?;
-    report.pending = crate::wiki_fs::pending_compile_count(&db.store())?;
+    note(
+        wiki,
+        &format!("run started, up to {} batch(es)", options.max_batches),
+    );
+    let ran = run_batches(wiki, db, writer, embedder, options, &mut report)
+        .and_then(|()| crate::wiki_fs::pending_compile_count(&db.store()));
+    match ran {
+        Ok(pending) => report.pending = pending,
+        Err(e) => {
+            note(wiki, &format!("run stopped by a store error: {e}"));
+            return Err(e);
+        }
+    }
+    note(wiki, &outcome(&report));
     Ok(report)
+}
+
+/// The log line a finished run ends on.
+fn outcome(report: &AutoReport) -> String {
+    let done = format!(
+        "{} batch(es), {} source(s) marked, {} page write(s), {} pending",
+        report.batches,
+        report.sources_integrated,
+        report.pages_written.len(),
+        report.pending
+    );
+    match &report.stopped {
+        Some(why) => format!("run stopped: {why} ({done})"),
+        None => format!("run finished: {done}"),
+    }
+}
+
+/// Record one step of a run. A log that cannot be written never stops it.
+fn note(wiki: &Wiki, text: &str) {
+    // One line per entry: a model server's error can span several.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    eprintln!("wiki compile: {text}");
+    if let Err(e) = wiki.append_log(&format!("{}{text}", crate::wiki_fs::COMPILE_LOG_TAG)) {
+        eprintln!("wiki compile: could not write the wiki log: {e}");
+    }
 }
 
 fn run_batches(
@@ -149,10 +190,18 @@ fn run_batches(
     options: &AutoOptions,
     report: &mut AutoReport,
 ) -> crate::db::Result<()> {
-    for _ in 0..options.max_batches {
+    for number in 1..=options.max_batches {
         let Some(batch) = wiki.pending_batch(&db.store(), BATCH_LIMIT)? else {
             return Ok(());
         };
+        note(
+            wiki,
+            &format!(
+                "batch {number} of {}: {} source(s)",
+                options.max_batches,
+                batch.sources.len()
+            ),
+        );
         let titles = match write_batch(wiki, db, writer, embedder, options, &batch.sources)? {
             Err(why) => {
                 report.stopped = Some(why);
@@ -205,6 +254,7 @@ fn write_batch(
             {
                 return Ok(Err(why));
             }
+            note(wiki, &format!("wrote [[{}]]", draft.title));
             titles.push(draft.title.clone());
             page = wiki.read_page(&store, &draft.title)?;
         }
