@@ -972,15 +972,8 @@ impl McpServer {
                                 json!({ "isError": true, "content": [{ "type": "text", "text": store_error_text("Invalid input", &e) }] })
                             }
                             (Ok((add_input, fields)), Ok(plan)) => {
-                                match queries::add_memory_with(&store, add_input, &fields).and_then(
-                                    |mem| match plan.add(&store, &mem) {
-                                        Ok(()) => Ok(mem),
-                                        Err(e) => Err(StoreError::Invalid(format!(
-                                            "saved as {} but its links failed: {e}",
-                                            mem.id
-                                        ))),
-                                    },
-                                ) {
+                                match queries::add_memory_linked(&store, add_input, &fields, &plan)
+                                {
                                     Ok(mem) => {
                                         let check = contradictions::check_on_save(&store, &mem.id);
                                         let duplicates = duplicates::check_on_save(&store, &mem.id);
@@ -1099,35 +1092,12 @@ impl McpServer {
                                 json!({ "isError": true, "content": [{ "type": "text", "text": store_error_text("Update error", &e) }] })
                             }
                             (Ok((update_input, fields)), Ok(plan)) => {
-                                let outcome =
-                                    queries::update_memory_with(&store, &update_input, &fields);
-                                // Links alone are an update too: the edit has no
-                                // fields of its own to write.
-                                let outcome = match outcome {
-                                    Ok(UpdateOutcome::NoFields) if !plan.is_empty() => Ok(
-                                        queries::get_memory_by_id(&store, &update_input.memory_id)
-                                            .map(|m| {
-                                                m.map_or(UpdateOutcome::NotFound, |m| {
-                                                    UpdateOutcome::Updated(Box::new(m))
-                                                })
-                                            })
-                                            .unwrap_or(UpdateOutcome::NotFound),
-                                    ),
-                                    other => other,
-                                };
-                                let outcome = outcome.and_then(|o| match o {
-                                    UpdateOutcome::Updated(mem) => {
-                                        let now = queries::get_memory_by_id(&store, &mem.id)?
-                                            .unwrap_or(*mem);
-                                        plan.replace(&store, &now).map_err(|e| {
-                                            StoreError::Invalid(format!(
-                                                "memory updated but its links failed: {e}"
-                                            ))
-                                        })?;
-                                        Ok(UpdateOutcome::Updated(Box::new(now)))
-                                    }
-                                    other => Ok(other),
-                                });
+                                let outcome = queries::update_memory_linked(
+                                    &store,
+                                    &update_input,
+                                    &fields,
+                                    &plan,
+                                );
                                 match outcome {
                                     Ok(UpdateOutcome::Updated(mem)) => {
                                         let check = contradictions::check_on_update(
@@ -3345,8 +3315,8 @@ fn handler_table(req_id: Value) -> Value {
                             "include_neighbors": { "type": "boolean", "default": false, "description": "Also surface adjacent chunks of the same source document" },
                             "expand_co_retrieval": { "type": "boolean", "default": false, "description": "Also surface memories frequently retrieved alongside these" },
                             "include_sensitive": { "type": "boolean", "default": false, "description": "Include memories marked sensitive. Off by default, so sensitive content never surfaces in an ordinary request." },
-                            "linked_to": { "type": "string", "description": "Only memories this record links to (an id or a global D/Q number). A hidden or unknown record matches nothing." },
-                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing." },
+                            "linked_to": { "type": "string", "description": "Only memories this record links to (an id or a global D/Q number). A hidden or unknown record matches nothing. Filters the 100 best matches, then applies limit." },
+                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing. Filters the 100 best matches, then applies limit." },
                             "link_rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"], "description": "With linked_to or linked_from: only links of this relation." },
                             "include_quarantined": { "type": "boolean", "default": false, "description": "Include quarantined memories (metadata.quarantined), held back as untrusted until a person releases them. Off by default." },
                             "bootstrap": { "type": "boolean", "default": false, "description": "Prepend the durable persona (L3) as context, whether or not it matches the query. Spends up to a quarter of token_budget; the rest still goes to the ranked results." },
@@ -7856,5 +7826,145 @@ mod structure_tests {
             json!({ "query": "", "since": "1d", "response_format": "json" }),
         );
         assert!(text(&all).contains("\"returned\": 0"), "{}", text(&all));
+    }
+    /// What a caller sees of `id`'s links, and its version.
+    fn linked(server: &McpServer, id: &str) -> (Value, String) {
+        let got: Value = serde_json::from_str(&text(&call(
+            server,
+            "remind_me_get",
+            json!({ "memory_id": id }),
+        )))
+        .unwrap();
+        (
+            got["links"].clone(),
+            got["version"].as_str().unwrap().to_string(),
+        )
+    }
+
+    #[test]
+    fn a_link_that_fails_late_leaves_no_memory_edge_or_mirror() {
+        let server = server();
+        let fact = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi base" }),
+        ));
+
+        // Add: a valid first link, then a raw id that names nothing.
+        let r = call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi new", "links": [
+                { "rel": "relates_to", "to": fact }, { "rel": "relates_to", "to": "ghost" }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "kiwi", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+        assert_eq!(linked(&server, &fact).0, json!([]));
+        let base: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": fact }),
+        )))
+        .unwrap();
+        assert_eq!(base["linked_from"], json!([]));
+
+        // A link the relation refuses (answers needs a question), after a valid one.
+        let r = call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi decision", "memory_type": "decision",
+                    "metadata": { "rationale": "r" },
+                    "links": [{ "rel": "relates_to", "to": fact }, { "rel": "answers", "to": fact }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        assert_eq!(linked(&server, &fact).0, json!([]));
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "kiwi", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+    }
+
+    #[test]
+    fn a_failed_update_keeps_every_old_edge_and_the_memory() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum b" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum note", "links": [{ "rel": "relates_to", "to": a }] }),
+        ));
+        let before = linked(&server, &note);
+        for bad in [
+            // a valid new target, then a ghost: the old edge must survive
+            json!({ "links": [{ "rel": "relates_to", "to": b }, { "rel": "relates_to", "to": "ghost" }] }),
+            // a self link
+            json!({ "links": [{ "rel": "relates_to", "to": note }] }),
+            // content changes with a bad link: the content must not land
+            json!({ "content": "plum CHANGED", "links": [{ "rel": "relates_to", "to": "ghost" }] }),
+        ] {
+            let mut args = json!({ "memory_id": note });
+            args.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            let r = call(&server, "remind_me_update", args);
+            assert!(is_error(&r), "{}", text(&r));
+            assert_eq!(linked(&server, &note), before);
+        }
+        let got = text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": note }),
+        ));
+        assert!(
+            got.contains("plum note") && !got.contains("CHANGED"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn a_stale_version_refuses_a_links_only_update() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "fig a" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "fig note" }),
+        ));
+        let (_, version) = linked(&server, &note);
+        let ok = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": note, "if_version": version, "links": [{ "rel": "relates_to", "to": a }] }),
+        );
+        assert!(!is_error(&ok), "{}", text(&ok));
+        // The same, now stale, version.
+        let stale = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": note, "if_version": version, "links": [] }),
+        );
+        assert!(is_error(&stale), "{}", text(&stale));
+        let (links, _) = linked(&server, &note);
+        assert_eq!(links.as_array().unwrap().len(), 1);
     }
 }

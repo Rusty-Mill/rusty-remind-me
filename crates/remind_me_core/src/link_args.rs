@@ -4,7 +4,9 @@
 //! [`LinkArgs::resolve`] runs before the memory is written, so a number that
 //! names no live record, or two, refuses the call with nothing stored.
 //! [`Plan::add`] and [`Plan::replace`] then write each edge through
-//! [`crate::link_write`]. Additive: no existing record is rewritten except the
+//! [`crate::link_write`], inside the memory's own transaction
+//! ([`crate::db::queries::add_memory_linked`], `update_memory_linked`), so a
+//! refused edge leaves no memory, edge or mirror behind. Additive: no existing record is rewritten except the
 //! mirrors `link_write` owns.
 
 use crate::db::links::Links;
@@ -150,7 +152,8 @@ impl Plan {
     /// # Errors
     ///
     /// [`StoreError::Invalid`] naming the first edge `link_write` refuses.
-    /// Edges before it stay written.
+    /// Call it inside the memory's transaction (`add_memory_linked`) and the
+    /// error rolls back that memory with every edge before it.
     pub fn add(&self, store: &Store<'_>, from: &Memory) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
         for (rel, to) in &self.edges {
@@ -413,6 +416,47 @@ mod tests {
         assert!(ids(json!({ "linked_to": "Q9999" })).unwrap().0.is_empty());
         assert!(
             SearchFilter::take(&s, &mut json!({ "linked_to": "d1", "link_rel": "x" })).is_err()
+        );
+    }
+
+    #[test]
+    fn a_late_failure_rolls_back_the_edit_the_edges_and_the_mirror() {
+        use crate::db::queries::update_memory_linked;
+        use crate::kinds::StructuredFields;
+        use crate::models::{MemoryUpdateInput, UpdateOutcome};
+        let db = fixture();
+        let s = db.store();
+        let d = put(&s, "d1", "decision", "general", json!({ "rationale": "r" }));
+        args(json!({ "answers": ["Q1048"] }))
+            .resolve(&s)
+            .unwrap()
+            .add(&s, &d)
+            .unwrap();
+        let edges = |s: &Store<'_>| Links::new(s).from("d1", None).unwrap().len();
+        let before = Memories::new(&s).get_live("d1").unwrap().unwrap();
+        // Q1049 is valid and would replace Q1048; the ghost then fails.
+        let plan = args(
+            json!({ "answers": ["Q1049"], "links": [{ "rel": "relates_to", "to": "ghost" }] }),
+        )
+        .resolve(&s)
+        .unwrap();
+        let input: MemoryUpdateInput =
+            serde_json::from_value(json!({ "memory_id": "d1", "content": "changed" })).unwrap();
+        let out = update_memory_linked(&s, &input, &StructuredFields::default(), &plan);
+        assert!(
+            out.is_err(),
+            "{:?}",
+            matches!(out, Ok(UpdateOutcome::Updated(_)))
+        );
+        let after = Memories::new(&s).get_live("d1").unwrap().unwrap();
+        assert_eq!(
+            (after.content, after.metadata),
+            (before.content, before.metadata)
+        );
+        assert_eq!(edges(&s), 1);
+        assert_eq!(
+            Links::new(&s).from("d1", Some("answers")).unwrap()[0].to_id,
+            "q1"
         );
     }
 

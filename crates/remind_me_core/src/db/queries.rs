@@ -5,6 +5,7 @@ use crate::db::memories::{
 };
 use crate::expansion::{self, MemorySearchResponse};
 use crate::kinds::StructuredFields;
+use crate::link_args::Plan;
 use crate::models::{
     AnnotateInput, AnnotateResult, AnnotationApplied, AnnotationError, BulkDeleteResult,
     BulkTagInput, BulkTagResult, ExtractBatchInput, ExtractBatchResult, Memory, MemoryAddInput,
@@ -56,6 +57,29 @@ pub(crate) fn add_memory_reviewing(
     fields: &StructuredFields,
     review: Review,
 ) -> Result<Memory> {
+    add_memory_planned(store, input, fields, review, &Plan::default())
+}
+
+/// [`add_memory_with`] and the links of `plan`, in one transaction: the
+/// memory, its index, every retirement and every link with its mirror land
+/// together or none does (card #1910). A link `plan` cannot write refuses the
+/// whole add.
+pub fn add_memory_linked(
+    store: &Store<'_>,
+    input: MemoryAddInput,
+    fields: &StructuredFields,
+    plan: &Plan,
+) -> Result<Memory> {
+    add_memory_planned(store, input, fields, Review::Schedule, plan)
+}
+
+fn add_memory_planned(
+    store: &Store<'_>,
+    input: MemoryAddInput,
+    fields: &StructuredFields,
+    review: Review,
+    plan: &Plan,
+) -> Result<Memory> {
     let supersedes = input.supersedes.clone();
     check_dead_end_source(store, fields.memory_type.as_deref(), &input.metadata)?;
     crate::mute::check_write(
@@ -76,12 +100,14 @@ pub(crate) fn add_memory_reviewing(
     // together or not at all, and each target is checked inside it, so no
     // other writer can change it between check and write (D193). Without,
     // the add stays the plain write it always was.
-    if supersedes.is_empty() && !numbering.needs_store() {
+    if supersedes.is_empty() && !numbering.needs_store() && plan.is_empty() {
         add.write(store, &[])?;
     } else {
         store.transaction(|tx| {
             crate::decision_ref::settle_in(tx, &numbering, &mut add.row)?;
-            add.write(tx, &supersedes)
+            add.write(tx, &supersedes)?;
+            let written = get_memory_by_id(tx, add.id())?.ok_or(StoreError::NotFound)?;
+            plan.add(tx, &written)
         })?;
     }
     add.finish(store)
@@ -490,6 +516,29 @@ pub fn update_memory_pausing(
     fields: &StructuredFields,
     after_read: &dyn Fn(),
 ) -> Result<UpdateOutcome> {
+    update_memory_planned(store, input, fields, after_read, &Plan::default())
+}
+
+/// [`update_memory_with`] and the links of `plan`, in one transaction: the
+/// version check, the edit, and every link replaced with its mirror land
+/// together or none does (card #1910). `plan` alone is a valid update. The
+/// memory returned is the one committed, links and mirrors included.
+pub fn update_memory_linked(
+    store: &Store<'_>,
+    input: &MemoryUpdateInput,
+    fields: &StructuredFields,
+    plan: &Plan,
+) -> Result<UpdateOutcome> {
+    update_memory_planned(store, input, fields, &|| {}, plan)
+}
+
+fn update_memory_planned(
+    store: &Store<'_>,
+    input: &MemoryUpdateInput,
+    fields: &StructuredFields,
+    after_read: &dyn Fn(),
+    plan: &Plan,
+) -> Result<UpdateOutcome> {
     let expect = crate::version::Expect::parse(input.if_version.as_deref(), false)?;
     // Read, check and write in one transaction (pack D122), so a writer
     // holding the same version cannot land between the check and the edit.
@@ -499,7 +548,15 @@ pub fn update_memory_pausing(
         };
         after_read();
         crate::version::check(expect.as_ref(), Some(&crate::version::of_memory(&stored)))?;
-        write_update(store, input, fields, &stored)
+        let outcome = write_update(store, input, fields, &stored)?;
+        if plan.is_empty()
+            || !matches!(outcome, UpdateOutcome::Updated(_) | UpdateOutcome::NoFields)
+        {
+            return Ok(outcome);
+        }
+        let current = get_memory_by_id(store, &input.memory_id)?.ok_or(StoreError::NotFound)?;
+        plan.replace(store, &current)?;
+        Ok(UpdateOutcome::Updated(Box::new(stored)))
     })?;
     if !matches!(written, UpdateOutcome::Updated(_)) {
         return Ok(written);

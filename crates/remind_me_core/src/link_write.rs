@@ -7,6 +7,9 @@
 //! [`drift`] reports a link whose mirror is missing, so a parity check can
 //! catch a writer that bypassed this function.
 //!
+//! Joins the caller's transaction when one is open, so a memory write and its
+//! links can land together or not at all.
+//!
 //! Core only: no tool arguments, no backfill, no read-side filtering of
 //! hidden endpoints (that is [`crate::links::visible_links`]).
 
@@ -169,7 +172,7 @@ fn check_answer_ends(decision: &Memory, question: &Memory) -> Result<String, Lin
 /// [`LinkError`] naming why; nothing is written.
 pub fn add(store: &Store<'_>, req: &Request<'_>) -> Result<Option<i64>, LinkError> {
     let rel = validate(req.from, req.rel, req.to)?;
-    store.transaction(|s| {
+    store.atomically(|s| {
         let from = live(s, req.from)?;
         let to = live(s, req.to)?;
         let mirror = match rel {
@@ -220,7 +223,7 @@ pub fn remove(
     if rel == Rel::Supersedes {
         return Err(LinkError::SupersessionStays);
     }
-    store.transaction(|s| {
+    store.atomically(|s| {
         if !Links::new(s).remove(from, rel.as_str(), to)? {
             return Ok(false);
         }
