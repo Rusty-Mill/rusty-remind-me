@@ -3311,8 +3311,8 @@ fn handler_table(req_id: Value) -> Value {
                             "include_neighbors": { "type": "boolean", "default": false, "description": "Also surface adjacent chunks of the same source document" },
                             "expand_co_retrieval": { "type": "boolean", "default": false, "description": "Also surface memories frequently retrieved alongside these" },
                             "include_sensitive": { "type": "boolean", "default": false, "description": "Include memories marked sensitive. Off by default, so sensitive content never surfaces in an ordinary request." },
-                            "linked_to": { "type": "string", "description": "Only memories this record links to (an id or a global D/Q number). A hidden or unknown record matches nothing." },
-                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing." },
+                            "linked_to": { "type": "string", "description": "X (an id or a global D/Q number). A hidden or unknown record matches nothing. Reads the current links: refused with as_of or valid_at." },
+                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing. Reads the current links: refused with as_of or valid_at." },
                             "link_rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"], "description": "With linked_to or linked_from: only links of this relation." },
                             "include_quarantined": { "type": "boolean", "default": false, "description": "Include quarantined memories (metadata.quarantined), held back as untrusted until a person releases them. Off by default." },
                             "bootstrap": { "type": "boolean", "default": false, "description": "Prepend the durable persona (L3) as context, whether or not it matches the query. Spends up to a quarter of token_budget; the rest still goes to the ranked results." },
@@ -8158,5 +8158,40 @@ mod structure_tests {
         );
         assert!(is_error(&r), "{}", text(&r));
         assert_eq!(linked(&server, &a).0, json!([]));
+    }
+    #[test]
+    fn a_link_filter_is_refused_with_a_historical_search() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "mango a" }),
+        ));
+        stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "mango b", "links": [{ "rel": "relates_to", "to": a }] }),
+        ));
+        for filter in [json!({ "linked_from": a }), json!({ "linked_to": a })] {
+            for when in [
+                json!({ "as_of": "1h" }),
+                json!({ "valid_at": "2026-01-01T00:00:00Z" }),
+            ] {
+                let mut args = json!({ "query": "mango" });
+                let o = args.as_object_mut().unwrap();
+                o.extend(filter.as_object().unwrap().clone());
+                o.extend(when.as_object().unwrap().clone());
+                let r = call(&server, "remind_me_search", args);
+                assert!(is_error(&r), "{}", text(&r));
+                assert!(text(&r).contains("current links"), "{}", text(&r));
+            }
+        }
+        // Without a time argument the same filter works.
+        let ok = call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "mango", "linked_from": a }),
+        );
+        assert!(!is_error(&ok), "{}", text(&ok));
     }
 }

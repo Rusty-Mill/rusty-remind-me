@@ -1898,6 +1898,14 @@ pub fn search_with_expansions(
     store: &Store<'_>,
     input: &MemorySearchInput,
 ) -> Result<MemorySearchResponse> {
+    // Links are not kept as history: a link filter reads the graph as it is
+    // now, so it cannot be asked about an earlier instant (card #1910).
+    if input.filters.links.is_some() && (input.as_of.is_some() || input.valid_at.is_some()) {
+        return Err(StoreError::Invalid(
+            "linked_to / linked_from read the current links and cannot be combined with as_of or valid_at"
+                .into(),
+        ));
+    }
     // A date phrase in the query becomes the window here, at the tool's
     // boundary, and nowhere deeper: saved searches, the brief and export call
     // the ranker directly and keep searching their text as written.
