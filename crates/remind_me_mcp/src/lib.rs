@@ -8125,17 +8125,17 @@ mod structure_tests {
             json!({ "query": "probe", "response_format": "json" }),
         ));
         assert!(found.contains("\"returned\": 1"), "{found}");
+        // Only the result set is compared: the response also carries timings.
         let search = |to: &str| {
-            text(&call(
+            let res: Value = serde_json::from_str(&text(&call(
                 &server,
                 "remind_me_search",
                 json!({ "query": "seeded", "linked_from": to, "include_sensitive": false, "response_format": "json" }),
-            ))
+            )))
+            .unwrap();
+            (res["memories"].clone(), res["total_candidates"].clone())
         };
-        assert_eq!(
-            search("Q1048").replace("Q1048", "X"),
-            search("Q1999").replace("Q1999", "X")
-        );
+        assert_eq!(search("Q1048"), search("Q1999"));
     }
 
     #[test]
