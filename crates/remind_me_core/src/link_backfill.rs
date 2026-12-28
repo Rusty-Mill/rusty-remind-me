@@ -402,8 +402,8 @@ mod tests {
     #[test]
     fn ids_that_look_alike_give_different_digests() {
         let digest = |from: &str, to: &str| {
-            let edges = vec![(from.to_string(), "answers", to.to_string())];
-            sha256::digest(serde_json::to_string(&edges.iter().collect::<Vec<_>>()).unwrap())
+            let edge = (from.to_string(), "answers", to.to_string());
+            sha256::digest(serde_json::to_string(&[&edge]).unwrap())
         };
         assert_ne!(digest("a answers b", "c"), digest("a", "b answers c"));
     }
