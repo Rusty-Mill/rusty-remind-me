@@ -52,6 +52,25 @@ pub const COMPILE_ISSUED_KEY: &str = "last_compile_issued";
 /// Earliest timestamp, used when no compile has run.
 const EPOCH: &str = "1970-01-01T00:00:00+00:00";
 
+/// How much of the change log's end [`Wiki::compile_log`] reads.
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+
+/// The last `limit` bytes of `path` at most, starting at a whole line.
+fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(limit);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let whole = match text.split_once('\n') {
+        Some((_, rest)) if start > 0 => rest,
+        _ => &text,
+    };
+    Ok(whole.to_string())
+}
+
 /// What starts the text of a log entry written by an automatic compile.
 pub(crate) const COMPILE_LOG_TAG: &str = "compile: ";
 
@@ -433,7 +452,8 @@ impl Wiki {
         Ok(content)
     }
 
-    /// Append a timestamped line to the append-only change log.
+    /// Append a timestamped entry to the append-only change log. An entry is
+    /// one line, so no title or note can pose as a further entry.
     pub fn append_log(&self, note: &str) -> Result<()> {
         use std::io::Write;
         self.ensure_root()?;
@@ -445,12 +465,14 @@ impl Wiki {
             .append(true)
             .open(&path)
             .map_err(io_error)?;
+        let note = note.replace(['\r', '\n'], " ");
         writeln!(file, "- {} {}", Utc::now().to_rfc3339(), note).map_err(io_error)
     }
 
-    /// The last `limit` entries automatic compiles logged, oldest first.
+    /// The last `limit` entries automatic compiles logged, oldest first. Only
+    /// the log's end is read, so polling costs the same however long it grows.
     pub fn compile_log(&self, limit: usize) -> Result<Vec<String>> {
-        let log = match std::fs::read_to_string(self.root.join(LOG_FILE)) {
+        let log = match read_tail(&self.root.join(LOG_FILE), LOG_TAIL_BYTES) {
             Ok(log) => log,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_error(e)),

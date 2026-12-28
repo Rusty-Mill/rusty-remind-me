@@ -14,6 +14,8 @@
 //!
 //! Each step of a run is written to the wiki's log and to stderr as it
 //! happens, so a run can be followed, and why it stopped outlives the process.
+//! Those lines hold fixed text, ids, counts and (in the wiki's log only) page
+//! titles: never a model server's reply or a page's text. See [`Refusal`].
 
 use crate::db::memories::CreatedMemory;
 use crate::db::memories::Memories;
@@ -65,6 +67,58 @@ pub struct PageRequest<'a> {
 pub struct PageDraft {
     pub title: String,
     pub content: String,
+}
+
+/// Why a batch failed. `why` goes back to the caller and may quote a model
+/// server or a page; `code` is what gets logged and may not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub why: String,
+    pub code: String,
+}
+
+impl Refusal {
+    fn new(code: impl Into<String>, why: String) -> Self {
+        Self {
+            why,
+            code: code.into(),
+        }
+    }
+
+    /// A reason that quotes nothing but ids and fixed text.
+    fn plain(why: String) -> Self {
+        Self::new(why.clone(), why)
+    }
+}
+
+/// What kind of failure a writer's error is, without repeating any of it.
+fn writer_code(error: &str) -> String {
+    let status = error
+        .split_once(" returned ")
+        .and_then(|(_, rest)| rest.get(..3))
+        .filter(|code| code.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(status) = status {
+        return format!("the model server returned HTTP {status}");
+    }
+    const KINDS: [(&str, &str); 9] = [
+        ("timed out", "the model call timed out"),
+        ("cannot reach", "the model server could not be reached"),
+        ("cannot resolve", "the model server's name did not resolve"),
+        ("reading from", "reading the model's reply failed"),
+        ("writing to", "sending to the model server failed"),
+        ("ran out of tokens", "the model ran out of tokens"),
+        (
+            "without a JSON page",
+            "the model answered without a JSON page",
+        ),
+        ("JSON", "the model's reply was not the expected JSON"),
+        ("no message content", "the model's reply had no content"),
+    ];
+    KINDS
+        .iter()
+        .find(|(sign, _)| error.contains(sign))
+        .map_or("the writer failed", |(_, kind)| kind)
+        .to_string()
 }
 
 /// Writes one page from its sources. The port the model sits behind.
@@ -134,7 +188,8 @@ pub fn run(
     let _running = match RunGuard::take(wiki.root()) {
         Ok(guard) => guard,
         Err(refused) => {
-            note(wiki, &format!("not started: {refused}"));
+            // `refused` can name the wiki's path and an I/O error.
+            note(wiki, "not started: the wiki is claimed or unreadable");
             report.stopped = Some(refused);
             report.pending = crate::wiki_fs::pending_compile_count(&db.store())?;
             return Ok(report);
@@ -144,21 +199,26 @@ pub fn run(
         wiki,
         &format!("run started, up to {} batch(es)", options.max_batches),
     );
-    let ran = run_batches(wiki, db, writer, embedder, options, &mut report)
-        .and_then(|()| crate::wiki_fs::pending_compile_count(&db.store()));
-    match ran {
-        Ok(pending) => report.pending = pending,
+    let ran = run_batches(wiki, db, writer, embedder, options, &mut report).and_then(|refusal| {
+        let pending = crate::wiki_fs::pending_compile_count(&db.store())?;
+        Ok((refusal, pending))
+    });
+    let (refusal, pending) = match ran {
+        Ok(ran) => ran,
         Err(e) => {
-            note(wiki, &format!("run stopped by a store error: {e}"));
+            // The error itself goes to the caller, not the log.
+            note(wiki, "run stopped by a store error");
             return Err(e);
         }
-    }
-    note(wiki, &outcome(&report));
+    };
+    report.pending = pending;
+    note(wiki, &outcome(&report, refusal.as_ref()));
+    report.stopped = refusal.map(|r| r.why);
     Ok(report)
 }
 
 /// The log line a finished run ends on.
-fn outcome(report: &AutoReport) -> String {
+fn outcome(report: &AutoReport, refusal: Option<&Refusal>) -> String {
     let done = format!(
         "{} batch(es), {} source(s) marked, {} page write(s), {} pending",
         report.batches,
@@ -166,17 +226,21 @@ fn outcome(report: &AutoReport) -> String {
         report.pages_written.len(),
         report.pending
     );
-    match &report.stopped {
-        Some(why) => format!("run stopped: {why} ({done})"),
+    match refusal {
+        Some(refusal) => format!("run stopped: {} ({done})", refusal.code),
         None => format!("run finished: {done}"),
     }
 }
 
-/// Record one step of a run. A log that cannot be written never stops it.
+/// Record one step of a run in the wiki's log and on stderr.
 fn note(wiki: &Wiki, text: &str) {
-    // One line per entry: a model server's error can span several.
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     eprintln!("wiki compile: {text}");
+    record(wiki, text);
+}
+
+/// Record one step in the wiki's log only. A log that cannot be written
+/// never stops a run.
+fn record(wiki: &Wiki, text: &str) {
     if let Err(e) = wiki.append_log(&format!("{}{text}", crate::wiki_fs::COMPILE_LOG_TAG)) {
         eprintln!("wiki compile: could not write the wiki log: {e}");
     }
@@ -189,10 +253,10 @@ fn run_batches(
     embedder: Option<&dyn Embedder>,
     options: &AutoOptions,
     report: &mut AutoReport,
-) -> crate::db::Result<()> {
+) -> crate::db::Result<Option<Refusal>> {
     for number in 1..=options.max_batches {
         let Some(batch) = wiki.pending_batch(&db.store(), BATCH_LIMIT)? else {
-            return Ok(());
+            return Ok(None);
         };
         note(
             wiki,
@@ -204,8 +268,7 @@ fn run_batches(
         );
         let titles = match write_batch(wiki, db, writer, embedder, options, &batch.sources)? {
             Err(why) => {
-                report.stopped = Some(why);
-                return Ok(());
+                return Ok(Some(why));
             }
             Ok(titles) => titles,
         };
@@ -213,17 +276,16 @@ fn run_batches(
         let store = db.store();
         match mark_batch(wiki, &store, &batch, &titles)? {
             Err(why) => {
-                report.stopped = Some(why);
-                return Ok(());
+                return Ok(Some(why));
             }
             Ok(marked) => report.sources_integrated += marked,
         }
         report.batches += 1;
     }
-    Ok(())
+    Ok(None)
 }
 
-/// Write every page one batch needs. `Ok(Err(why))` is a failed batch.
+/// Write every page one batch needs. `Ok(Err(_))` is a failed batch.
 fn write_batch(
     wiki: &Wiki,
     db: &Database,
@@ -231,7 +293,7 @@ fn write_batch(
     embedder: Option<&dyn Embedder>,
     options: &AutoOptions,
     sources: &[Source],
-) -> crate::db::Result<Result<Vec<String>, String>> {
+) -> crate::db::Result<Result<Vec<String>, Refusal>> {
     let schema = wiki.read_schema()?;
     let pages = wiki.list_pages(&db.store())?;
     let groups = group(&pages, sources, embedder, options.match_threshold);
@@ -246,15 +308,17 @@ fn write_batch(
             };
             let store = db.store();
             if let Some(id) = hidden_source(&store, &chunk)? {
-                return Ok(Err(format!(
+                return Ok(Err(Refusal::plain(format!(
                     "source `{id}` was flagged while its page was written"
-                )));
+                ))));
             }
             if let Err(why) = save_draft(wiki, &store, page.as_ref(), &draft, chunk.len(), options)?
             {
                 return Ok(Err(why));
             }
-            note(wiki, &format!("wrote [[{}]]", draft.title));
+            // A title is drawn from memories, so it stays out of stderr.
+            eprintln!("wiki compile: wrote a page");
+            record(wiki, &format!("wrote [[{}]]", draft.title));
             titles.push(draft.title.clone());
             page = wiki.read_page(&store, &draft.title)?;
         }
@@ -271,7 +335,7 @@ fn draft_page(
     page: Option<&WikiPage>,
     sources: &[Source],
     options: &AutoOptions,
-) -> Result<PageDraft, String> {
+) -> Result<PageDraft, Refusal> {
     let mut feedback: Option<String> = None;
     loop {
         let request = PageRequest {
@@ -282,11 +346,11 @@ fn draft_page(
         };
         let draft = writer
             .write_page(&request)
-            .map_err(|e| format!("the writer failed: {e}"))?;
+            .map_err(|e| Refusal::new(writer_code(&e), format!("the writer failed: {e}")))?;
         match check_draft(page, &draft, options.allow_shrink) {
             Ok(()) => return Ok(draft),
-            Err(why) if feedback.is_none() => feedback = Some(why),
-            Err(why) => return Err(why),
+            Err(refused) if feedback.is_none() => feedback = Some(refused.why),
+            Err(refused) => return Err(refused),
         }
     }
 }
@@ -306,17 +370,17 @@ fn hidden_source(store: &Store<'_>, sources: &[Source]) -> crate::db::Result<Opt
 /// marked under the one handle `store`, so nothing changes in between.
 /// Citations are checked against the pages as saved, not the drafts: a later
 /// rewrite may have dropped what an earlier chunk wrote, and a foreground
-/// edit may have removed it since. `Ok(Err(why))` leaves the batch pending.
+/// edit may have removed it since. `Ok(Err(_))` leaves the batch pending.
 fn mark_batch(
     wiki: &Wiki,
     store: &Store<'_>,
     batch: &SourceBatch,
     titles: &[String],
-) -> crate::db::Result<Result<usize, String>> {
+) -> crate::db::Result<Result<usize, Refusal>> {
     if let Some(id) = changed_source(store, &batch.sources)? {
-        return Ok(Err(format!(
+        return Ok(Err(Refusal::plain(format!(
             "source `{id}` was edited while its pages were written"
-        )));
+        ))));
     }
     let mut written = String::new();
     for title in titles.iter().collect::<BTreeSet<_>>() {
@@ -325,7 +389,9 @@ fn mark_batch(
         }
     }
     if let Some(id) = uncited(&batch.sources, &written) {
-        return Ok(Err(format!("no page written cites source `{id}`")));
+        return Ok(Err(Refusal::plain(format!(
+            "no page written cites source `{id}`"
+        ))));
     }
     Ok(Ok(
         match wiki.compile(store, BATCH_LIMIT, true, Some(&batch.through))? {
@@ -362,16 +428,16 @@ fn save_draft(
     draft: &PageDraft,
     source_count: usize,
     options: &AutoOptions,
-) -> crate::db::Result<Result<(), String>> {
+) -> crate::db::Result<Result<(), Refusal>> {
     let current = match seen {
         Some(seen) => wiki.read_page(store, &seen.title)?,
         None => wiki.read_page(store, &draft.title)?,
     };
     if let Some(seen) = seen {
         if current.as_ref().map(|page| &page.content) != Some(&seen.content) {
-            return Ok(Err(format!(
-                "[[{}]] changed while it was being written",
-                seen.title
+            return Ok(Err(Refusal::new(
+                "a page changed while it was being written",
+                format!("[[{}]] changed while it was being written", seen.title),
             )));
         }
     }
@@ -383,7 +449,10 @@ fn save_draft(
         .write_page(store, &draft.title, &draft.content, Some(&note))?
         .is_err()
     {
-        return Ok(Err(format!("{:?} is a reserved page name", draft.title)));
+        return Ok(Err(Refusal::new(
+            "the writer chose a reserved page name",
+            format!("{:?} is a reserved page name", draft.title),
+        )));
     }
     Ok(Ok(()))
 }
@@ -519,17 +588,20 @@ pub fn check_draft(
     page: Option<&WikiPage>,
     draft: &PageDraft,
     allow_shrink: bool,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     if draft.title.trim().is_empty() || draft.content.trim().is_empty() {
-        return Err("the writer returned an empty page".to_string());
+        return Err(Refusal::plain("the writer returned an empty page".into()));
     }
     let Some(page) = page else {
         return Ok(());
     };
     if !draft.title.trim().eq_ignore_ascii_case(page.title.trim()) {
-        return Err(format!(
-            "the writer renamed [[{}]] to [[{}]]",
-            page.title, draft.title
+        return Err(Refusal::new(
+            "the writer renamed a page",
+            format!(
+                "the writer renamed [[{}]] to [[{}]]",
+                page.title, draft.title
+            ),
         ));
     }
     if allow_shrink {
@@ -538,32 +610,41 @@ pub fn check_draft(
     let before = page.content.chars().count() as f64;
     let after = draft.content.chars().count() as f64;
     if after < before * MIN_KEPT {
-        return Err(format!(
-            "the rewrite of [[{}]] keeps {:.0}% of its text",
-            page.title,
-            100.0 * after / before
+        let kept = 100.0 * after / before;
+        return Err(Refusal::new(
+            format!("a rewrite kept {kept:.0}% of a page's text"),
+            format!(
+                "the rewrite of [[{}]] keeps {kept:.0}% of its text",
+                page.title
+            ),
         ));
     }
     if let Some(link) = links(&page.content)
         .into_iter()
         .find(|link| !draft.content.contains(link.as_str()))
     {
-        return Err(format!(
-            "the rewrite of [[{}]] drops the link {link}",
-            page.title
+        return Err(Refusal::new(
+            "a rewrite dropped a link",
+            format!("the rewrite of [[{}]] drops the link {link}", page.title),
         ));
     }
     let kept_headings: BTreeSet<&str> = headings(&draft.content).collect();
     if let Some(heading) = headings(&page.content).find(|h| !kept_headings.contains(h)) {
-        return Err(format!(
-            "the rewrite of [[{}]] drops the heading {heading:?}",
-            page.title
+        return Err(Refusal::new(
+            "a rewrite dropped a heading",
+            format!(
+                "the rewrite of [[{}]] drops the heading {heading:?}",
+                page.title
+            ),
         ));
     }
     if let Some(span) =
         code_spans(&page.content).find(|span| !draft.content.contains(span.as_str()))
     {
-        return Err(format!("the rewrite of [[{}]] drops {span}", page.title));
+        return Err(Refusal::new(
+            "a rewrite dropped a backticked detail",
+            format!("the rewrite of [[{}]] drops {span}", page.title),
+        ));
     }
     Ok(())
 }
@@ -698,13 +779,16 @@ mod tests {
         let old = page("Rust", "Rust is a language. See [[Cargo]] and [[Clippy]].");
         assert!(check_draft(Some(&old), &draft("Go", &old.content), false)
             .unwrap_err()
+            .why
             .contains("renamed"));
         assert!(check_draft(Some(&old), &draft("Rust", "Rust."), false)
             .unwrap_err()
+            .why
             .contains("keeps"));
         let dropped = "Rust is a language. See [[Cargo]] and the linter, at length.";
         assert!(check_draft(Some(&old), &draft("rust", dropped), false)
             .unwrap_err()
+            .why
             .contains("[[Clippy]]"));
         assert!(check_draft(Some(&old), &draft("Rust", "Rust."), true).is_ok());
     }
@@ -721,11 +805,13 @@ mod tests {
         let no_heading = "# Skill\n\n## Done\nRuns `scripts/setup.sh` on port `9001` (`mem_a`).";
         assert!(check_draft(Some(&old), &draft("Skill", no_heading), false)
             .unwrap_err()
+            .why
             .contains("\"Built\""));
 
         let no_port = "# Skill\n\n## Built\nRuns `scripts/setup.sh` on its own port (`mem_a`).";
         assert!(check_draft(Some(&old), &draft("Skill", no_port), false)
             .unwrap_err()
+            .why
             .contains("`9001`"));
         assert!(check_draft(Some(&old), &draft("Skill", no_port), true).is_ok());
     }
@@ -737,6 +823,7 @@ mod tests {
         let ninety = "word ".repeat(90);
         assert!(check_draft(Some(&old), &draft("Rust", &ninety), false)
             .unwrap_err()
+            .why
             .contains("keeps 90%"));
         let ninety_six = "word ".repeat(96);
         assert!(check_draft(Some(&old), &draft("Rust", &ninety_six), false).is_ok());
@@ -842,7 +929,10 @@ mod tests {
 
         let refused = mark_batch(&wiki, &store, &batch, &titles).unwrap();
 
-        assert_eq!(refused.unwrap_err(), "no page written cites source `mem_a`");
+        assert_eq!(
+            refused.unwrap_err().why,
+            "no page written cites source `mem_a`"
+        );
         assert_eq!(crate::wiki_fs::pending_compile_count(&store).unwrap(), 1);
         wiki.write_page(&store, "Rust", "Rust (`mem_a`), edited", None)
             .unwrap()

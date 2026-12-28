@@ -1085,3 +1085,84 @@ fn a_run_logs_its_steps_and_why_it_stopped() {
         "{log:?}"
     );
 }
+
+/// A writer whose error quotes a model server's reply body.
+struct Echo(&'static str);
+
+impl WikiWriter for Echo {
+    fn write_page(&self, _: &PageRequest<'_>) -> Result<PageDraft, String> {
+        Err(self.0.to_string())
+    }
+}
+
+#[test]
+fn the_log_names_the_failure_without_quoting_the_model_server() {
+    let db = Database::open_in_memory().unwrap();
+    remember(&db.store(), &[("m1", "rust note")]);
+    let (w, _root) = wiki("log_no_body");
+    let reply = "wiki model returned 500: {\"echo\":\"SENTINEL\"}\nsecond SENTINEL line";
+
+    let report = run(&w, &db, &Echo(reply), None, &AutoOptions::default()).unwrap();
+
+    assert!(
+        report.stopped.unwrap().contains("SENTINEL"),
+        "the caller still sees it"
+    );
+    let log = w.compile_log(10).unwrap().join("\n");
+    assert!(log.contains("returned HTTP 500"), "{log}");
+    assert!(!log.contains("SENTINEL"), "{log}");
+}
+
+#[test]
+fn the_log_does_not_quote_what_a_rewrite_dropped() {
+    let db = Database::open_in_memory().unwrap();
+    remember(&db.store(), &[("mem_a", "rust note")]);
+    let (w, _root) = wiki("log_no_span");
+    let text = "# Rust\n\nRust keeps `SENTINEL` here.\n";
+    w.write_page(&db.store(), "Rust", text, None)
+        .unwrap()
+        .unwrap();
+    let writer = Drops;
+
+    let report = run(&w, &db, &writer, None, &AutoOptions::default()).unwrap();
+
+    assert!(report.stopped.unwrap().contains("SENTINEL"));
+    let log = w.compile_log(10).unwrap().join("\n");
+    assert!(
+        log.contains("a rewrite dropped a backticked detail"),
+        "{log}"
+    );
+    assert!(!log.contains("SENTINEL"), "{log}");
+}
+
+/// Names the page `Rust` and leaves its backticked span out.
+struct Drops;
+
+impl WikiWriter for Drops {
+    fn write_page(&self, request: &PageRequest<'_>) -> Result<PageDraft, String> {
+        let ids: String = request
+            .sources
+            .iter()
+            .map(|s| format!("(`{}`)", s.id))
+            .collect();
+        Ok(PageDraft {
+            title: "Rust".into(),
+            content: format!("# Rust\n\nA rewrite that is long enough to pass. {ids}\n"),
+        })
+    }
+}
+
+#[test]
+fn a_log_entry_is_one_line_and_only_the_logs_end_is_read() {
+    let (w, root) = wiki("log_bounds");
+    w.append_log("note\n- 2026-01-01T00:00:00Z compile: forged")
+        .unwrap();
+    assert!(w.compile_log(10).unwrap().is_empty());
+
+    w.append_log("compile: old").unwrap();
+    w.append_log(&"x".repeat(70_000)).unwrap();
+    w.append_log("compile: new").unwrap();
+    let log = w.compile_log(10).unwrap();
+    assert_eq!(log.len(), 1, "{root:?}");
+    assert!(log[0].ends_with("new"), "{log:?}");
+}
