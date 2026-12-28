@@ -8065,4 +8065,98 @@ mod structure_tests {
         .unwrap();
         assert_eq!(res["memories"][0]["id"], linked_one.as_str(), "{res}");
     }
+    /// A server whose store already holds synthetic numbered records.
+    fn seeded(rows: &[(&str, &str, &str, bool)]) -> McpServer {
+        use remind_me_core::db::memories::{Memories, NewMemory};
+        let db = Database::open_in_memory().unwrap();
+        {
+            let store = db.store();
+            for (id, kind, reference, sensitive) in rows {
+                let mut row =
+                    NewMemory::new(*id, format!("{id} seeded"), "2026-12-28T00:00:00+00:00");
+                row.memory_type = (*kind).to_string();
+                row.sensitive = *sensitive;
+                let key = if *kind == "question" {
+                    "question_ref"
+                } else {
+                    "decision_ref"
+                };
+                row.metadata = json!({ key: reference });
+                Memories::new(&store).insert(&row).unwrap();
+            }
+        }
+        McpServer::new(db)
+    }
+
+    #[test]
+    fn a_hidden_number_refuses_exactly_like_an_absent_one() {
+        let server = seeded(&[
+            ("qh", "question", "Q1048", true),
+            ("dh", "decision", "D1300", true),
+            ("qv", "question", "Q1050", false),
+            ("qd1", "question", "Q1060", false),
+            ("qd2", "question", "Q1060", true),
+        ]);
+        let refusal = |args: Value| {
+            let r = call(&server, "remind_me_add", args);
+            assert!(is_error(&r), "{}", text(&r));
+            text(&r)
+        };
+        let add_links =
+            |to: &str| json!({ "content": "probe", "links": [{ "rel": "relates_to", "to": to }] });
+        // Hidden and absent numbers read alike, naming only what was written.
+        for (hidden, absent) in [("Q1048", "Q1999"), ("D1300", "D1999")] {
+            let h = refusal(add_links(hidden));
+            let a = refusal(add_links(absent));
+            assert_eq!(h.replace(hidden, "X"), a.replace(absent, "X"));
+            assert!(!h.contains("qh") && !h.contains("dh"), "{h}");
+        }
+        let h = refusal(
+            json!({ "content": "probe", "memory_type": "decision", "metadata": { "rationale": "r" }, "answers": ["Q1048"] }),
+        );
+        assert!(h.contains("Q1048") && !h.contains("qh"), "{h}");
+        // One readable holder and one hidden holder: the readable one answers.
+        let ok = call(&server, "remind_me_add", add_links("Q1060"));
+        assert!(!is_error(&ok), "{}", text(&ok));
+        // A visible one is fine, and nothing was stored by the refusals.
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "probe", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+        let search = |to: &str| {
+            text(&call(
+                &server,
+                "remind_me_search",
+                json!({ "query": "seeded", "linked_from": to, "include_sensitive": false, "response_format": "json" }),
+            ))
+        };
+        assert_eq!(
+            search("Q1048").replace("Q1048", "X"),
+            search("Q1999").replace("Q1999", "X")
+        );
+    }
+
+    #[test]
+    fn a_superseded_record_cannot_supersede_back() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "cycle a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "cycle b", "links": [{ "rel": "supersedes", "to": a }] }),
+        ));
+        let r = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": a, "links": [{ "rel": "supersedes", "to": b }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        assert_eq!(linked(&server, &a).0, json!([]));
+    }
 }

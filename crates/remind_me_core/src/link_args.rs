@@ -65,30 +65,42 @@ fn unreachable(to: &str) -> StoreError {
     invalid(format!("{to} names no live record"))
 }
 
-/// The one live record holding global `number` in `log`.
-fn by_number(store: &Store<'_>, log: Log, number: &str) -> Result<String> {
-    let held: Vec<Memory> = Memories::new(store)
+/// The record `to` names (an id, or a global `D`/`Q` number) as `gate` lets
+/// the caller read it: `None` when none does, missing or hidden alike, so
+/// neither answer tells which. Only readable holders of a number count, so a
+/// hidden duplicate is invisible too.
+fn lookup(store: &Store<'_>, to: &str, gate: &Gate) -> Result<Option<Memory>> {
+    let to = to.trim();
+    let Some(log) = Log::ALL.iter().find(|l| l.parse(to).is_some()) else {
+        return Ok(Memories::new(store)
+            .get_live(to)?
+            .filter(|m| gate.admits(m)));
+    };
+    if !log.is_global(to) {
+        return Err(legacy(to));
+    }
+    let mut held: Vec<Memory> = Memories::new(store)
         .ever_holding(log.key())?
         .into_iter()
-        .filter(|m| m.deleted_at.is_none())
-        .filter(|m| log.global_in(&m.metadata) == Some(number))
+        .filter(|m| m.deleted_at.is_none() && gate.admits(m))
+        .filter(|m| log.global_in(&m.metadata) == Some(to))
         .collect();
-    match held.as_slice() {
-        [one] => Ok(one.id.clone()),
-        [] => Err(unreachable(number)),
-        _ => Err(invalid(format!("{number} is held by more than one record"))),
+    match held.len() {
+        0 | 1 => Ok(held.pop()),
+        _ => Err(invalid(format!("{to} is held by more than one record"))),
     }
 }
 
-/// An id, or a global `D`/`Q` number resolved to one.
-fn target(store: &Store<'_>, to: &str) -> Result<String> {
+fn legacy(to: &str) -> StoreError {
+    invalid(format!("{to} is a legacy number; name the record by id"))
+}
+
+/// Refuse a number that can never name one record: a legacy `D49`.
+fn check_shape(to: &str) -> Result<()> {
     let to = to.trim();
     match Log::ALL.iter().find(|l| l.parse(to).is_some()) {
-        Some(log) if log.is_global(to) => by_number(store, *log, to),
-        Some(_) => Err(invalid(format!(
-            "{to} is a legacy number; name the record by id"
-        ))),
-        None => Ok(to.to_string()),
+        Some(log) if !log.is_global(to) => Err(legacy(to)),
+        _ => Ok(()),
     }
 }
 
@@ -113,55 +125,43 @@ impl LinkArgs {
         self.answers.as_ref().is_some_and(|a| !a.is_empty())
     }
 
-    /// Resolve every number to a record id and check each relation's shape.
-    /// Reads only; whether each end may be linked is checked when it is
-    /// written.
+    /// Check each entry's shape and gather its edges. Reads nothing: a
+    /// number or id is looked up only inside the write transaction
+    /// ([`Plan::add`]), where what the caller may read is decided once, so
+    /// a hidden record and a missing one answer alike.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] naming the first entry that cannot be written:
-    /// an unknown relation, a number held by none or by several, a
-    /// `source_dialog` that is not a dialog.
-    pub fn resolve(&self, store: &Store<'_>) -> Result<Plan> {
+    /// [`StoreError::Invalid`] naming the first entry that cannot be
+    /// written: an unknown relation, a legacy number, an `answers` entry
+    /// that is not a global Q number.
+    pub fn resolve(&self, _store: &Store<'_>) -> Result<Plan> {
         let mut plan = Plan::default();
+        let name = |plan: &mut Plan, rel: Rel| {
+            if !plan.named.contains(&rel) {
+                plan.named.push(rel);
+            }
+        };
         for l in &self.links {
             let rel = Rel::parse(&l.rel)
                 .ok_or_else(|| invalid(format!("links: unknown relation {:?}", l.rel)))?;
-            plan.named.push(rel);
-            plan.edges.push((rel, target(store, &l.to)?));
+            check_shape(&l.to)?;
+            name(&mut plan, rel);
+            plan.edges.push((rel, l.to.trim().to_string()));
         }
         if let Some(answers) = &self.answers {
-            plan.named.push(Rel::Answers);
+            name(&mut plan, Rel::Answers);
             for q in answers {
                 if !Log::Question.is_global(q) {
                     return Err(invalid(format!("answers: {q:?} is not a global Q number")));
                 }
-                plan.edges
-                    .push((Rel::Answers, by_number(store, Log::Question, q.trim())?));
+                plan.edges.push((Rel::Answers, q.trim().to_string()));
             }
         }
         if let Some(id) = self.source_dialog.as_deref() {
-            plan.named.push(Rel::FromDialog);
-            let id = id.trim();
-            let dialog = Memories::new(store)
-                .get_live(id)?
-                .filter(|d| d.category == DIALOG_CATEGORY && Gate::default().admits(d));
-            match dialog {
-                Some(d) => plan.edges.push((Rel::FromDialog, d.id)),
-                None => {
-                    return Err(invalid(format!(
-                        "source_dialog: {id:?} is not a live dialog"
-                    )))
-                }
-            }
+            name(&mut plan, Rel::FromDialog);
+            plan.edges.push((Rel::FromDialog, id.trim().to_string()));
         }
-        let mut seen = Vec::new();
-        plan.named.retain(|r| {
-            !seen.contains(r) && {
-                seen.push(*r);
-                true
-            }
-        });
         Ok(plan)
     }
 }
@@ -179,12 +179,29 @@ impl Plan {
         self.edges.is_empty() && self.named.is_empty()
     }
 
+    /// Every edge's far end, looked up inside the transaction as `from` may
+    /// read it: live, not quarantined, and not sensitive unless `from` is.
+    /// A missing and a hidden record give one error, naming the reference
+    /// as the caller wrote it.
+    fn settle(&self, store: &Store<'_>, from: &Memory) -> Result<Vec<(Rel, Memory)>> {
+        let gate = Gate {
+            include_sensitive: from.sensitive,
+            ..Gate::default()
+        };
+        self.edges
+            .iter()
+            .map(|(rel, to)| match lookup(store, to, &gate)? {
+                Some(far) => Ok((*rel, far)),
+                None => Err(unreachable(to)),
+            })
+            .collect()
+    }
+
     /// Write every edge from `from`; one already there is left as it is.
-    /// Each far end must be a record `from` may link to: live, not
-    /// quarantined, and not sensitive unless `from` is. A `supersedes` edge
-    /// keeps the protections a `supersedes` argument has (a record already
-    /// superseded, a dialog or a claim is refused, contested partners are
-    /// released).
+    /// A `supersedes` edge keeps the protections a `supersedes` argument has
+    /// (a record already superseded, a dialog or a claim is refused, contested
+    /// partners are released), and `from` itself must not be superseded, so
+    /// no cycle forms.
     ///
     /// # Errors
     ///
@@ -192,23 +209,26 @@ impl Plan {
     /// the memory's transaction (`add_memory_linked`) and the error rolls
     /// back that memory with every edge before it.
     pub fn add(&self, store: &Store<'_>, from: &Memory) -> Result<()> {
+        self.write(store, from, &self.settle(store, from)?)
+    }
+
+    fn write(&self, store: &Store<'_>, from: &Memory, edges: &[(Rel, Memory)]) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
-        let gate = Gate {
-            include_sensitive: from.sensitive,
-            ..Gate::default()
-        };
-        for (rel, to) in &self.edges {
-            let far = Memories::new(store)
-                .get_live(to)?
-                .filter(|m| gate.admits(m))
-                .ok_or_else(|| unreachable(to))?;
+        for (rel, far) in edges {
             // Provenance names a dialog, however the edge was spelled.
             if *rel == Rel::FromDialog && far.category != DIALOG_CATEGORY {
-                return Err(invalid(format!("{to:?} is not a live dialog")));
+                return Err(invalid(format!("{:?} is not a live dialog", far.id)));
             }
             let held = Links::new(store).from(&from.id, Some(rel.as_str()))?;
             let new = !held.iter().any(|l| l.to_id == far.id);
             if *rel == Rel::Supersedes && new {
+                let source = Memories::new(store).get_live(&from.id)?;
+                if source.is_none_or(|m| m.superseded_by.is_some()) {
+                    return Err(invalid(format!(
+                        "{:?} is already superseded and cannot supersede another record",
+                        from.id
+                    )));
+                }
                 crate::db::queries::retire(store, &far.id, &from.id, &at)?;
             }
             let req = Request {
@@ -233,12 +253,12 @@ impl Plan {
     /// As [`Plan::add`].
     pub fn replace(&self, store: &Store<'_>, from: &Memory) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
+        let edges = self.settle(store, from)?;
         for rel in self.named.iter().filter(|r| **r != Rel::Supersedes) {
-            let keep: Vec<&str> = self
-                .edges
+            let keep: Vec<&str> = edges
                 .iter()
                 .filter(|(r, _)| r == rel)
-                .map(|(_, to)| to.as_str())
+                .map(|(_, far)| far.id.as_str())
                 .collect();
             for old in Links::new(store).from(&from.id, Some(rel.as_str()))? {
                 if !keep.contains(&old.to_id.as_str()) {
@@ -247,14 +267,13 @@ impl Plan {
                 }
             }
         }
-        self.add(store, from)?;
+        self.write(store, from, &edges)?;
         if self.named.contains(&Rel::Answers) {
             // The relation is replaced whole: entries no link backs yet go too.
-            let keep: Vec<String> = self
-                .edges
+            let keep: Vec<String> = edges
                 .iter()
                 .filter(|(r, _)| *r == Rel::Answers)
-                .map(|(_, to)| to.clone())
+                .map(|(_, far)| far.id.clone())
                 .collect();
             link_write::set_answers(store, &from.id, &keep, &at).map_err(written)?;
         }
@@ -308,11 +327,10 @@ pub fn linked_members(
         let Some(named) = named.map(str::trim).filter(|n| !n.is_empty()) else {
             continue;
         };
-        // An unknown number is an empty answer, like an unknown id.
-        let ids = match target(store, named) {
-            Ok(id) => link_view::linked_ids(store, &id, end, rel, &gate)?,
-            Err(StoreError::Invalid(why)) if why.ends_with("names no live record") => vec![],
-            Err(e) => return Err(e),
+        // An unknown or hidden record is an empty answer, whichever it is.
+        let ids = match lookup(store, named, &gate)? {
+            Some(anchor) => link_view::linked_ids(store, &anchor.id, end, rel, &gate)?,
+            None => vec![],
         };
         sets.push(ids.into_iter().collect());
     }
@@ -390,6 +408,7 @@ mod tests {
     fn a_bad_entry_refuses_with_its_reason_before_anything_is_written() {
         let db = fixture();
         let s = db.store();
+        let from = put(&s, "n0", "decision", "general", json!({}));
         for (v, why) in [
             (json!({ "answers": ["Q9999"] }), "names no live record"),
             (json!({ "answers": ["Q49"] }), "not a global Q number"),
@@ -406,6 +425,7 @@ mod tests {
         ] {
             let e = LinkArgs::parse(&v)
                 .and_then(|a| a.resolve(&s))
+                .and_then(|p| p.add(&s, &from))
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(why), "{v}: {e}");
@@ -423,8 +443,10 @@ mod tests {
             "general",
             json!({ "question_ref": "Q1048" }),
         );
+        let d = put(&s, "d1", "decision", "general", json!({}));
         let e = args(json!({ "answers": ["Q1048"] }))
             .resolve(&s)
+            .and_then(|p| p.add(&s, &d))
             .unwrap_err();
         assert!(e.to_string().contains("more than one"), "{e}");
     }
@@ -498,17 +520,16 @@ mod tests {
         let missing = text("ghost").replace("ghost", "X");
         assert_eq!(text("hid").replace("hid", "X"), missing);
         assert_eq!(text("qd").replace("qd", "X"), missing);
-        let r = args(json!({ "source_dialog": "hid" }))
-            .resolve(&s)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            r.replace("hid", "X"),
-            args(json!({ "source_dialog": "ghost" }))
+        let dialog = |to: &str| {
+            args(json!({ "source_dialog": to }))
                 .resolve(&s)
+                .and_then(|p| p.add(&s, &from))
                 .unwrap_err()
                 .to_string()
-                .replace("ghost", "X")
+        };
+        assert_eq!(
+            dialog("hid").replace("hid", "X"),
+            dialog("ghost").replace("ghost", "X")
         );
         // A sensitive record may link to a sensitive one.
         let sens = {
