@@ -28,7 +28,7 @@ use crate::version::{self, Expect};
 use crate::wiki::{WikiDeleteOutcome, WikiPage, WikiSearchHit, RESERVED_SLUGS};
 use crate::wiki_import::slugify;
 use crate::wiki_lane::Track;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -51,6 +51,30 @@ pub const COMPILE_ISSUED_KEY: &str = "last_compile_issued";
 
 /// Earliest timestamp, used when no compile has run.
 const EPOCH: &str = "1970-01-01T00:00:00+00:00";
+
+/// How much of the change log's end [`Wiki::compile_log`] reads.
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+
+/// The whole lines in the last `limit` bytes of `path`: a line cut by the
+/// start of the window, or still being written at its end, is left out.
+fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(limit);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let whole = match text.split_once('\n') {
+        Some((_, rest)) if start > 0 => rest,
+        _ => &text,
+    };
+    let complete = whole.rfind('\n').map_or(0, |end| end + 1);
+    Ok(whole[..complete].to_string())
+}
+
+/// What starts the text of a log entry written by an automatic compile.
+pub(crate) const COMPILE_LOG_TAG: &str = "compile: ";
 
 /// Characters of raw source text one compile brief carries. A source is
 /// never cut to fit: the batch ends before the first one that would pass
@@ -430,7 +454,8 @@ impl Wiki {
         Ok(content)
     }
 
-    /// Append a timestamped line to the append-only change log.
+    /// Append a timestamped entry to the append-only change log. An entry is
+    /// one line, so no title or note can pose as a further entry.
     pub fn append_log(&self, note: &str) -> Result<()> {
         use std::io::Write;
         self.ensure_root()?;
@@ -442,7 +467,35 @@ impl Wiki {
             .append(true)
             .open(&path)
             .map_err(io_error)?;
-        writeln!(file, "- {} {}", Utc::now().to_rfc3339(), note).map_err(io_error)
+        let note = note.replace(['\r', '\n'], " ");
+        // One write, so two writers cannot interleave within an entry.
+        let entry = format!("- {} {}\n", Utc::now().to_rfc3339(), note);
+        file.write_all(entry.as_bytes()).map_err(io_error)
+    }
+
+    /// The last `limit` entries automatic compiles logged, oldest first. Only
+    /// the log's end is read, so polling costs the same however long it grows.
+    pub fn compile_log(&self, limit: usize) -> Result<Vec<String>> {
+        let log = match read_tail(&self.root.join(LOG_FILE), LOG_TAIL_BYTES) {
+            Ok(log) => log,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error(e)),
+        };
+        // An entry is `- <time> <note>`.
+        let mut entries: Vec<String> = log
+            .lines()
+            .rev()
+            .filter_map(|line| {
+                let (at, note) = line.strip_prefix("- ")?.split_once(' ')?;
+                // A line of an old multi-line note is not an entry.
+                DateTime::parse_from_rfc3339(at).ok()?;
+                let text = note.strip_prefix(COMPILE_LOG_TAG)?;
+                Some(format!("{at} {text}"))
+            })
+            .take(limit)
+            .collect();
+        entries.reverse();
+        Ok(entries)
     }
 
     /// The maintainer schema, written on first use so it can be edited.

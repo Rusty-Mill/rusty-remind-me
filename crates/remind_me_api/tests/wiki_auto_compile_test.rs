@@ -217,3 +217,12 @@ fn a_non_boolean_dry_run_is_refused_and_the_lane_keeps_its_identity() {
     assert_eq!(marked.json()["sources_marked"], 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_compile_log_is_served_and_empty_before_any_run() {
+    let (server, root) = authed_server("wiki-compile-log");
+    let log = authed_get(&server, "/api/wiki/compile/log");
+    assert_eq!(log.status, 200);
+    assert_eq!(log.json()["entries"], serde_json::json!([]));
+    std::fs::remove_dir_all(&root).unwrap();
+}

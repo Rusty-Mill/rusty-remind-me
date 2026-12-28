@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-28 — follow a wiki compile while it runs
+
+### Added
+- An automatic compile writes each step (start, batch, page written, why it stopped) to the wiki's `log.md` and to stderr. The dashboard Wiki screen shows the last eight under the Compile button, and `GET /api/wiki/compile/log` returns them, so the reason a run stopped survives a restart. The logged reason is a fixed category with ids and counts: a model server's reply and page text are never written. A change-log entry is now always one line.
+
 ## 2026-12-27 — compile recent memories first (D1289, D1290)
 
 ### Added

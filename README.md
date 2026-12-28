@@ -844,6 +844,7 @@ surfaces):
 | `POST` | `/api/wiki` | Create or replace a page — `{"title": ..., "content": ..., "log_note": ..., "if_version": ...}` (`remind_me_wiki_write`) |
 | `DELETE` | `/api/wiki/{slug}` | Delete a page and its index rows (`remind_me_wiki_delete`) |
 | `POST` | `/api/wiki/compile` | Compile brief; `{"mark_integrated": true, "through": <brief's through>}` advances the watermark (`remind_me_wiki_compile`) |
+| `GET` | `/api/wiki/compile/log` | The latest automatic compile steps, from the wiki's log |
 | `POST` | `/api/wiki/compile/since` | Start, drop or count the recent lane — `{"since": "YYYY-MM-DD"\|"none", "dry_run": bool}` |
 | `GET` | `/api/wiki/schema` | The maintainer schema the compile brief embeds |
 | `GET` | `/api/reminders?when=upcoming\|overdue\|all&limit=...` | Memories with a reminder set, soonest first (`remind_me_list_reminders`) |
