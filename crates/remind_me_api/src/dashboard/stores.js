@@ -159,10 +159,11 @@ async function loadWiki() {
   loadCompileRun();
 }
 
-/** What the latest runs did; kept by the server across restarts. */
+/** What the latest runs did; kept by the server across restarts. `null` when
+ * it could not be read, so the lines already shown stay. */
 async function readCompileLog() {
-  try { S.wiki.log = (await api("/wiki/compile/log")).entries || []; }
-  catch (e) { console.error("compile log:", e); }
+  try { return (await api("/wiki/compile/log")).entries || []; }
+  catch (e) { console.error("compile log:", e); return null; }
 }
 
 /** Count (`dryRun`), start or drop the compile's recent lane. */
@@ -212,8 +213,9 @@ async function loadCompileRun() {
   let reply;
   try { reply = await api("/wiki/compile/auto"); }
   catch (e) { reply = { error: "Could not read the compile run: " + e.message }; }
-  await readCompileLog();
+  const log = await readCompileLog();
   if (epoch !== compileEpoch) return; // a start came after this read began
+  if (log) S.wiki.log = log;
   compileRunRead(reply);
   render();
 }

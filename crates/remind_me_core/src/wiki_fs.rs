@@ -28,7 +28,7 @@ use crate::version::{self, Expect};
 use crate::wiki::{WikiDeleteOutcome, WikiPage, WikiSearchHit, RESERVED_SLUGS};
 use crate::wiki_import::slugify;
 use crate::wiki_lane::Track;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -55,7 +55,8 @@ const EPOCH: &str = "1970-01-01T00:00:00+00:00";
 /// How much of the change log's end [`Wiki::compile_log`] reads.
 const LOG_TAIL_BYTES: u64 = 64 * 1024;
 
-/// The last `limit` bytes of `path` at most, starting at a whole line.
+/// The whole lines in the last `limit` bytes of `path`: a line cut by the
+/// start of the window, or still being written at its end, is left out.
 fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
@@ -68,7 +69,8 @@ fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
         Some((_, rest)) if start > 0 => rest,
         _ => &text,
     };
-    Ok(whole.to_string())
+    let complete = whole.rfind('\n').map_or(0, |end| end + 1);
+    Ok(whole[..complete].to_string())
 }
 
 /// What starts the text of a log entry written by an automatic compile.
@@ -466,7 +468,9 @@ impl Wiki {
             .open(&path)
             .map_err(io_error)?;
         let note = note.replace(['\r', '\n'], " ");
-        writeln!(file, "- {} {}", Utc::now().to_rfc3339(), note).map_err(io_error)
+        // One write, so two writers cannot interleave within an entry.
+        let entry = format!("- {} {}\n", Utc::now().to_rfc3339(), note);
+        file.write_all(entry.as_bytes()).map_err(io_error)
     }
 
     /// The last `limit` entries automatic compiles logged, oldest first. Only
@@ -483,6 +487,8 @@ impl Wiki {
             .rev()
             .filter_map(|line| {
                 let (at, note) = line.strip_prefix("- ")?.split_once(' ')?;
+                // A line of an old multi-line note is not an entry.
+                DateTime::parse_from_rfc3339(at).ok()?;
                 let text = note.strip_prefix(COMPILE_LOG_TAG)?;
                 Some(format!("{at} {text}"))
             })

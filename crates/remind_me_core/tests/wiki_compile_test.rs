@@ -1166,3 +1166,18 @@ fn a_log_entry_is_one_line_and_only_the_logs_end_is_read() {
     assert_eq!(log.len(), 1, "{root:?}");
     assert!(log[0].ends_with("new"), "{log:?}");
 }
+
+#[test]
+fn a_half_written_or_stray_line_is_not_a_log_entry() {
+    let (w, root) = wiki("log_partial");
+    w.append_log("compile: whole").unwrap();
+    let path = root.join("log.md");
+    let mut log = std::fs::read_to_string(&path).unwrap();
+    log.push_str("- not-a-time compile: stray\n- 2026-01-01T00:00:00Z compile: half");
+    std::fs::write(&path, log).unwrap();
+
+    let entries = w.compile_log(10).unwrap();
+
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0].ends_with("whole"), "{entries:?}");
+}

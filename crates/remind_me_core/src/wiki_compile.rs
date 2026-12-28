@@ -15,7 +15,7 @@
 //! Each step of a run is written to the wiki's log and to stderr as it
 //! happens, so a run can be followed, and why it stopped outlives the process.
 //! Those lines hold fixed text, ids, counts and (in the wiki's log only) page
-//! titles: never a model server's reply or a page's text. See [`Refusal`].
+//! titles: never a model server's reply or a page's text.
 
 use crate::db::memories::CreatedMemory;
 use crate::db::memories::Memories;
@@ -72,9 +72,9 @@ pub struct PageDraft {
 /// Why a batch failed. `why` goes back to the caller and may quote a model
 /// server or a page; `code` is what gets logged and may not.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    pub why: String,
-    pub code: String,
+struct Refusal {
+    why: String,
+    code: String,
 }
 
 impl Refusal {
@@ -347,7 +347,7 @@ fn draft_page(
         let draft = writer
             .write_page(&request)
             .map_err(|e| Refusal::new(writer_code(&e), format!("the writer failed: {e}")))?;
-        match check_draft(page, &draft, options.allow_shrink) {
+        match guard_draft(page, &draft, options.allow_shrink) {
             Ok(()) => return Ok(draft),
             Err(refused) if feedback.is_none() => feedback = Some(refused.why),
             Err(refused) => return Err(refused),
@@ -441,7 +441,7 @@ fn save_draft(
             )));
         }
     }
-    if let Err(why) = check_draft(current.as_ref(), draft, options.allow_shrink) {
+    if let Err(why) = guard_draft(current.as_ref(), draft, options.allow_shrink) {
         return Ok(Err(why));
     }
     let note = format!("auto-compiled from {source_count} source(s)");
@@ -585,6 +585,15 @@ fn chunks(members: &[usize], sources: &[Source]) -> Vec<Vec<Source>> {
 /// are the page's citations, paths, commands and names: the facts a
 /// rewrite most often drops while the prose still reads well.
 pub fn check_draft(
+    page: Option<&WikiPage>,
+    draft: &PageDraft,
+    allow_shrink: bool,
+) -> Result<(), String> {
+    guard_draft(page, draft, allow_shrink).map_err(|refused| refused.why)
+}
+
+/// [`check_draft`], keeping the reason the log may hold.
+fn guard_draft(
     page: Option<&WikiPage>,
     draft: &PageDraft,
     allow_shrink: bool,
@@ -779,16 +788,13 @@ mod tests {
         let old = page("Rust", "Rust is a language. See [[Cargo]] and [[Clippy]].");
         assert!(check_draft(Some(&old), &draft("Go", &old.content), false)
             .unwrap_err()
-            .why
             .contains("renamed"));
         assert!(check_draft(Some(&old), &draft("Rust", "Rust."), false)
             .unwrap_err()
-            .why
             .contains("keeps"));
         let dropped = "Rust is a language. See [[Cargo]] and the linter, at length.";
         assert!(check_draft(Some(&old), &draft("rust", dropped), false)
             .unwrap_err()
-            .why
             .contains("[[Clippy]]"));
         assert!(check_draft(Some(&old), &draft("Rust", "Rust."), true).is_ok());
     }
@@ -805,13 +811,11 @@ mod tests {
         let no_heading = "# Skill\n\n## Done\nRuns `scripts/setup.sh` on port `9001` (`mem_a`).";
         assert!(check_draft(Some(&old), &draft("Skill", no_heading), false)
             .unwrap_err()
-            .why
             .contains("\"Built\""));
 
         let no_port = "# Skill\n\n## Built\nRuns `scripts/setup.sh` on its own port (`mem_a`).";
         assert!(check_draft(Some(&old), &draft("Skill", no_port), false)
             .unwrap_err()
-            .why
             .contains("`9001`"));
         assert!(check_draft(Some(&old), &draft("Skill", no_port), true).is_ok());
     }
@@ -823,7 +827,6 @@ mod tests {
         let ninety = "word ".repeat(90);
         assert!(check_draft(Some(&old), &draft("Rust", &ninety), false)
             .unwrap_err()
-            .why
             .contains("keeps 90%"));
         let ninety_six = "word ".repeat(96);
         assert!(check_draft(Some(&old), &draft("Rust", &ninety_six), false).is_ok());
