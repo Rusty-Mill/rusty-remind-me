@@ -356,6 +356,15 @@ impl Database {
         )
     }
 
+    /// The SQLite store in directory `dir` (a node's or a backup's) for the
+    /// link parity check; `None` if it predates links. See
+    /// [`sqlite::SqliteTables::open_for_link_check`].
+    pub(crate) fn open_for_link_check(dir: &Path) -> Result<Option<Self>> {
+        sqlite::SqliteTables::open_for_link_check(dir)?
+            .map(|tables| Self::open_backend(Box::new(tables), None))
+            .transpose()
+    }
+
     /// Create a fresh SQLite store beside `path`, refusing an existing one.
     /// The only way to start an empty SQLite node: opening never does.
     ///

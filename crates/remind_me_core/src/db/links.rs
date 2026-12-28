@@ -58,6 +58,9 @@ pub trait LinkStore {
     /// Remove every link that starts or ends at `record_id`: part of
     /// deleting a memory. How many went.
     fn unlink_record(&mut self, record_id: &str) -> Result<usize>;
+
+    /// Every link, oldest first (then id): for the parity check.
+    fn all_links(&self) -> Result<Vec<Link>>;
 }
 
 /// The links table of a [`Store`], one locked call at a time.
@@ -98,6 +101,11 @@ impl<'c> Links<'c> {
     /// See [`LinkStore::links_to`].
     pub fn to(&self, to_id: &str, rel: Option<&str>) -> Result<Vec<Link>> {
         LinkStore::links_to(&*self.backend.lock()?, to_id, rel)
+    }
+
+    /// See [`LinkStore::all_links`].
+    pub fn all(&self) -> Result<Vec<Link>> {
+        LinkStore::all_links(&*self.backend.lock()?)
     }
 
     /// See [`LinkStore::unlink_record`].
@@ -210,6 +218,19 @@ pub mod conformance {
         assert_eq!(left, ["d3"]);
     }
 
+    pub fn all_links_lists_every_link_oldest_first<S: LinkStore>(store: &mut S) {
+        store
+            .insert_link(&new("d2", "relates_to", "d3", T2))
+            .unwrap();
+        store.insert_link(&new("d1", "answers", "q1", T1)).unwrap();
+        let all = store.all_links().unwrap();
+        let ends: Vec<_> = all
+            .iter()
+            .map(|l| (l.from_id.as_str(), l.to_id.as_str()))
+            .collect();
+        assert_eq!(ends, [("d1", "q1"), ("d2", "d3")]);
+    }
+
     pub fn unlink_record_drops_both_directions<S: LinkStore>(store: &mut S) {
         for (f, r, t) in [
             ("d1", "answers", "q1"),
@@ -243,6 +264,10 @@ macro_rules! links_conformance {
         #[test]
         fn remove_takes_exactly_the_named_links() {
             conformance::remove_takes_exactly_the_named_links(&mut $make);
+        }
+        #[test]
+        fn all_links_lists_every_link_oldest_first() {
+            conformance::all_links_lists_every_link_oldest_first(&mut $make);
         }
         #[test]
         fn unlink_record_drops_both_directions() {
