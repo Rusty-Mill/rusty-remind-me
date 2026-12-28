@@ -232,3 +232,15 @@ fn a_daemon_connection_from_a_unit_without_a_key_ignores_the_daemons_key() {
     assert_eq!(write.status, 401);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// The commit is what tells two builds of one version apart. Outside a git
+/// checkout it is `unknown`; inside one it is a short hex id.
+#[test]
+fn health_names_the_commit_it_was_built_from() {
+    let (server, root) = server("health-commit");
+    let body = get(&server, "/health").json();
+    let commit = body["commit"].as_str().unwrap();
+    let hex = commit.len() >= 9 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    assert!(hex || commit == "unknown", "{commit:?}");
+    std::fs::remove_dir_all(&root).unwrap();
+}

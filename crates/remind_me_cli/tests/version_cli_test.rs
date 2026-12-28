@@ -1,4 +1,4 @@
-//! `--version` / `-V` print the binary name and crate version and touch no store.
+//! `--version` / `-V` print the binary name, crate version and commit, and touch no store.
 
 use std::process::Command;
 
@@ -6,7 +6,11 @@ use std::process::Command;
 fn version_flags_print_name_and_crate_version_without_creating_a_store() {
     let dir = std::env::temp_dir().join(format!("rrm-version-test-{}", std::process::id()));
     let db = dir.join("store").join("remind_me.db");
-    let expected = format!("rusty-remind-me {}\n", env!("CARGO_PKG_VERSION"));
+    let expected = format!(
+        "rusty-remind-me {} ({})\n",
+        env!("CARGO_PKG_VERSION"),
+        remind_me_core::updater::BUILD_COMMIT
+    );
     for flag in ["--version", "-V"] {
         let out = Command::new(env!("CARGO_BIN_EXE_rusty-remind-me"))
             .arg(flag)

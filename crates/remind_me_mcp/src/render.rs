@@ -326,7 +326,7 @@ pub fn server_status(report: &serde_json::Value) -> String {
     };
     let n = |k: &str| -> i64 { report.get(k).and_then(|v| v.as_i64()).unwrap_or(0) };
 
-    let mut out = format!("**rusty-remind-me {}**\n", s("version"));
+    let mut out = format!("**rusty-remind-me {} ({})**\n", s("version"), s("commit"));
     out.push_str(&format!(
         "\n- database: {}",
         report

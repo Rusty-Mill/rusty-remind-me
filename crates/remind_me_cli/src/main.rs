@@ -1413,9 +1413,14 @@ fn issue_admin_key(name: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The `--version` output: binary name and crate version, as Cargo built it.
+/// The `--version` output: binary name, crate version and the commit built.
 fn version_line() -> String {
-    format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+    format!(
+        "{} {} ({})",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        remind_me_core::updater::BUILD_COMMIT
+    )
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

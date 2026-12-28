@@ -114,6 +114,7 @@ pub fn health(_conn: &Store<'_>, _wiki: &Wiki, _req: &Request, _params: &Params)
     ok(json!({
         "status": "ok",
         "version": remind_me_core::updater::INSTALLED_VERSION,
+        "commit": remind_me_core::updater::BUILD_COMMIT,
     }))
 }
 
