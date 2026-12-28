@@ -29,6 +29,9 @@
 //! `stack-dumps` feature needs, alongside `libunwind-dev`. Both are listed in
 //! the feature's comment in `Cargo.toml` and installed by the CI step.
 
+#[path = "build_commit.rs"]
+mod build_commit;
+
 fn main() {
     // Cargo re-runs a build script on any change by default, which would
     // invalidate the whole crate's cache constantly. This one depends on
@@ -44,26 +47,17 @@ fn main() {
 }
 
 /// Set `REMIND_ME_COMMIT` to the checkout's short commit, or `unknown` for a
-/// build outside a git checkout (a source tarball, a vendored copy).
+/// build that is not this workspace's own git checkout.
 fn record_commit() {
-    let commit = git(&["rev-parse", "--short=9", "HEAD"]);
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from);
+    let probe = dir.as_deref().map(build_commit::probe);
+    let commit = probe.as_ref().and_then(|p| p.commit.as_deref());
     println!(
         "cargo:rustc-env=REMIND_ME_COMMIT={}",
-        commit.as_deref().unwrap_or("unknown")
+        commit.unwrap_or("unknown")
     );
-    // `logs/HEAD` grows on every commit and checkout; a missing path would
-    // make Cargo rerun this on every build.
-    for name in ["HEAD", "logs/HEAD"] {
-        let path = git(&["rev-parse", "--git-path", name]);
-        if let Some(path) = path.filter(|p| std::path::Path::new(p).exists()) {
-            println!("cargo:rerun-if-changed={path}");
-        }
+    println!("cargo:rerun-if-changed=build_commit.rs");
+    for path in probe.iter().flat_map(|p| &p.watch) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
-}
-
-/// The trimmed output of a git command, or `None` if it failed.
-fn git(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git").args(args).output().ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    Some(text.trim().to_string()).filter(|t| out.status.success() && !t.is_empty())
 }

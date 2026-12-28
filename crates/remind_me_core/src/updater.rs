@@ -37,7 +37,8 @@ pub const UPDATE_EXPECTED_ORIGIN_ENV: &str = "REMIND_ME_UPDATE_EXPECTED_ORIGIN";
 pub const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The git commit this binary was built from, or `unknown`. The version only
-/// moves at a release, so this is what tells two builds of one version apart.
+/// moves at a release, so this is what tells two builds of one version apart. A
+/// build with uncommitted edits names the commit they sit on.
 pub const BUILD_COMMIT: &str = env!("REMIND_ME_COMMIT");
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
