@@ -323,6 +323,16 @@ impl BackendLock {
         Ok(())
     }
 
+    /// Hold the gate for reads that must see one state of the store: other
+    /// threads on this backend (a background writer from a
+    /// [`crate::db::SecondarySource`]) wait at their next call until the
+    /// hold drops. No SQL transaction is opened, so this works on a
+    /// read-only node. Refused when this thread already holds the gate.
+    pub(crate) fn hold(&self) -> Result<Hold<'_>> {
+        self.claim()?;
+        Ok(Hold { backend: self })
+    }
+
     /// Release the gate and wake every waiting thread. `failed` fails the
     /// lock closed first, so no waiting thread reads unsettled state.
     fn release(&self, failed: Option<String>) {
@@ -367,6 +377,18 @@ fn settle(backend: &mut dyn Backend, failure: Option<String>) -> Option<String> 
 impl fmt::Debug for BackendLock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BackendLock").finish_non_exhaustive()
+    }
+}
+
+/// The gate held for a consistent read ([`BackendLock::hold`]); released on
+/// drop.
+pub(crate) struct Hold<'t> {
+    backend: &'t BackendLock,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.backend.release(None);
     }
 }
 

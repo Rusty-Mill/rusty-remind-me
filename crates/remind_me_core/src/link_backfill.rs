@@ -30,9 +30,12 @@ const EXAMPLES: usize = 20;
 /// A source entry that yields no edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Skipped {
+    /// `dangling` (names nothing), `ambiguous` (names several) or `invalid`
+    /// (malformed, a self-link, or ends of different kinds).
+    pub kind: &'static str,
     pub from: String,
     pub rel: &'static str,
-    /// What it named.
+    /// What it named, or why it is invalid.
     pub entry: String,
 }
 
@@ -45,25 +48,68 @@ pub struct Plan {
     pub existing: BTreeMap<&'static str, usize>,
     pub dangling: usize,
     pub ambiguous: usize,
-    /// The first few of each, for the report.
-    pub dangling_examples: Vec<Skipped>,
-    pub ambiguous_examples: Vec<Skipped>,
-    /// sha256 over the sorted edges that would be inserted: an apply names
-    /// it, so it cannot run against a plan that has since changed.
+    pub invalid: usize,
+    /// The first few of each kind, for the report.
+    pub examples: Vec<Skipped>,
+    /// sha256 over the sorted edges that would be inserted, as a JSON list of
+    /// `[from, rel, to]`: an apply names it, so it cannot run against a plan
+    /// that has since changed.
     pub digest: String,
 }
 
 type Edge = (String, &'static str, String);
 
-fn entries(decision: &Memory) -> Vec<String> {
-    decision
-        .metadata
-        .get("answers")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str())
-        .map(String::from)
+impl Plan {
+    fn skip(&mut self, kind: &'static str, from: &str, rel: &'static str, entry: &str) {
+        let count = match kind {
+            "dangling" => &mut self.dangling,
+            "ambiguous" => &mut self.ambiguous,
+            _ => &mut self.invalid,
+        };
+        *count += 1;
+        if self.examples.iter().filter(|e| e.kind == kind).count() < EXAMPLES {
+            self.examples.push(Skipped {
+                kind,
+                from: from.into(),
+                rel,
+                entry: entry.into(),
+            });
+        }
+    }
+}
+
+/// The `answers` entries of `decision`, and what is wrong with the field if
+/// anything: a value that is not a list, or an element that is not text.
+fn entries(decision: &Memory) -> (Vec<String>, Vec<String>) {
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    match decision.metadata.get("answers") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(items)) => {
+            for item in items {
+                match item.as_str() {
+                    Some(text) => good.push(text.to_string()),
+                    None => bad.push(format!("answers entry is not text: {item}")),
+                }
+            }
+        }
+        Some(other) => bad.push(format!("answers is not a list: {other}")),
+    }
+    (good, bad)
+}
+
+/// The questions one `answers` entry of `decision` names, read the way the
+/// readers do but without their ambiguity suppression, so two questions
+/// sharing a text ref are counted as two.
+fn candidates(decision: &Memory, entry: &str, questions: &[&Memory]) -> Vec<String> {
+    let probe = Memory {
+        metadata: json!({ "answers": [entry] }),
+        ..decision.clone()
+    };
+    let none = TextRefs::default();
+    questions
+        .iter()
+        .filter(|q| questions_log::answers(&probe, q, &none))
+        .map(|q| q.id.clone())
         .collect()
 }
 
@@ -76,96 +122,88 @@ fn text<'m>(memory: &'m Memory, key: &str) -> Option<&'m str> {
         .filter(|v| !v.is_empty())
 }
 
-/// Resolve one `answers` entry of `decision`: the question ids it names.
-fn resolve(
-    decision: &Memory,
-    entry: &str,
-    questions: &[&Memory],
-    text_refs: &TextRefs,
-) -> Vec<String> {
-    // The same reading as the readers: a probe holding only this entry.
-    let probe = Memory {
-        metadata: json!({ "answers": [entry] }),
-        ..decision.clone()
-    };
-    questions
-        .iter()
-        .filter(|q| questions_log::answers(&probe, q, text_refs))
-        .map(|q| q.id.clone())
-        .collect()
+/// Whether the edge may exist: the relation's own rules, and for
+/// `supersedes` ends of one kind.
+fn allowed(from: &Memory, rel: Rel, to: &Memory) -> std::result::Result<(), String> {
+    crate::links::validate(&from.id, rel.as_str(), &to.id).map_err(|e| e.to_string())?;
+    if rel == Rel::Supersedes && from.memory_type != to.memory_type {
+        return Err(format!(
+            "supersedes joins one kind, not {:?} and {:?}",
+            from.memory_type, to.memory_type
+        ));
+    }
+    Ok(())
 }
 
-/// What a backfill would do to this store. Reads only.
+/// What a backfill would do to this store. Reads only, from one state of the
+/// store: the legacy fields and the existing links are read together.
 ///
 /// # Errors
 ///
 /// The store's error if a read fails.
 pub fn plan(store: &Store<'_>) -> Result<Plan> {
+    store.read_consistent(plan_now)
+}
+
+fn plan_now(store: &Store<'_>) -> Result<Plan> {
     let all = Memories::new(store).all_live()?;
     let by_id: BTreeMap<&str, &Memory> = all.iter().map(|m| (m.id.as_str(), m)).collect();
     let questions: Vec<&Memory> = all
         .iter()
         .filter(|m| m.memory_type.as_deref() == Some(Log::Question.kind()))
         .collect();
-    let text_refs =
-        TextRefs::ambiguous(&questions.iter().map(|m| (*m).clone()).collect::<Vec<_>>());
-    let mut dialogs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut dialogs: BTreeMap<&str, Vec<&Memory>> = BTreeMap::new();
     for m in all.iter().filter(|m| crate::dialog::is_store_dialog(m)) {
         if let Some(capture) = m.capture_id.as_deref() {
-            dialogs.entry(capture).or_default().push(&m.id);
+            dialogs.entry(capture).or_default().push(m);
         }
     }
 
     let mut edges: BTreeSet<Edge> = BTreeSet::new();
     let mut plan = Plan::default();
-    let skip = |plan: &mut Plan, dangling: bool, from: &str, rel: &'static str, entry: &str| {
-        let (count, examples) = if dangling {
-            (&mut plan.dangling, &mut plan.dangling_examples)
-        } else {
-            (&mut plan.ambiguous, &mut plan.ambiguous_examples)
+    let mut propose = |plan: &mut Plan, from: &Memory, rel: Rel, to: &Memory| {
+        match allowed(from, rel, to) {
+            Ok(()) => {
+                edges.insert((from.id.clone(), rel.as_str(), to.id.clone()));
+            }
+            Err(why) => plan.skip("invalid", &from.id, rel.as_str(), &why),
         };
-        *count += 1;
-        if examples.len() < EXAMPLES {
-            examples.push(Skipped {
-                from: from.into(),
-                rel,
-                entry: entry.into(),
-            });
-        }
     };
 
     for m in &all {
         if m.memory_type.as_deref() == Some(Log::Decision.kind()) {
-            for entry in entries(m) {
-                let hits = resolve(m, &entry, &questions, &text_refs);
+            let (entries, malformed) = entries(m);
+            for why in malformed {
+                plan.skip("invalid", &m.id, Rel::Answers.as_str(), &why);
+            }
+            for entry in entries {
+                let hits = candidates(m, &entry, &questions);
                 match hits.as_slice() {
-                    [] => skip(&mut plan, true, &m.id, Rel::Answers.as_str(), &entry),
-                    [one] => {
-                        edges.insert((m.id.clone(), Rel::Answers.as_str(), one.clone()));
-                    }
-                    _ => skip(&mut plan, false, &m.id, Rel::Answers.as_str(), &entry),
+                    [] => plan.skip("dangling", &m.id, Rel::Answers.as_str(), &entry),
+                    [one] => propose(&mut plan, m, Rel::Answers, by_id[one.as_str()]),
+                    _ => plan.skip("ambiguous", &m.id, Rel::Answers.as_str(), &entry),
                 }
             }
         }
         if let Some(by) = m.superseded_by.as_deref() {
-            if by_id.contains_key(by) {
-                edges.insert((by.to_string(), Rel::Supersedes.as_str(), m.id.clone()));
-            } else {
-                skip(&mut plan, true, &m.id, Rel::Supersedes.as_str(), by);
+            match by_id.get(by) {
+                Some(superseder) => propose(&mut plan, superseder, Rel::Supersedes, m),
+                None => plan.skip("dangling", &m.id, Rel::Supersedes.as_str(), by),
             }
         }
+        // A capture's summary names its capture in `capture_id`.
         let capture = m.source_capture_id.as_deref().or_else(|| {
-            // A capture's summary names its capture in `capture_id`.
             (text(m, "type") == Some("summary"))
                 .then_some(m.capture_id.as_deref())
                 .flatten()
         });
         if let Some(capture) = capture {
             match dialogs.get(capture) {
-                Some(ids) => ids.iter().filter(|id| **id != m.id).for_each(|id| {
-                    edges.insert((m.id.clone(), Rel::FromDialog.as_str(), (*id).to_string()));
-                }),
-                None => skip(&mut plan, true, &m.id, Rel::FromDialog.as_str(), capture),
+                Some(found) => found
+                    .iter()
+                    .filter(|d| d.id != m.id)
+                    .for_each(|d| propose(&mut plan, m, Rel::FromDialog, d)),
+                None => plan.skip("dangling", &m.id, Rel::FromDialog.as_str(), capture),
             }
         }
     }
@@ -175,20 +213,18 @@ pub fn plan(store: &Store<'_>) -> Result<Plan> {
         .into_iter()
         .filter_map(|l| Some((l.from_id, Rel::parse(&l.rel)?.as_str(), l.to_id)))
         .collect();
-    let fresh: Vec<&Edge> = edges.iter().filter(|e| !held.contains(*e)).collect();
+    let mut fresh: Vec<&Edge> = Vec::new();
     for e in &edges {
-        let counts = if held.contains(e) {
-            &mut plan.existing
+        if held.contains(e) {
+            *plan.existing.entry(e.1).or_default() += 1;
         } else {
-            &mut plan.would_add
-        };
-        *counts.entry(e.1).or_default() += 1;
+            *plan.would_add.entry(e.1).or_default() += 1;
+            fresh.push(e);
+        }
     }
-    let lines: String = fresh
-        .iter()
-        .map(|(f, r, t)| format!("{f} {r} {t}\n"))
-        .collect();
-    plan.digest = sha256::digest(lines);
+    // A JSON list of triples: no id can run into its neighbour.
+    let listed = serde_json::to_string(&fresh).unwrap_or_default();
+    plan.digest = sha256::digest(listed);
     Ok(plan)
 }
 
@@ -252,7 +288,7 @@ mod tests {
         // d1 -> q1, d1 -> qb (B Q49), d2 -> qa (its own project's Q49).
         assert_eq!(plan.would_add.get("answers"), Some(&3));
         assert_eq!((plan.dangling, plan.ambiguous), (1, 0));
-        assert_eq!(plan.dangling_examples[0].entry, "Q1999");
+        assert_eq!(plan.examples[0].entry, "Q1999");
     }
 
     #[test]
@@ -276,7 +312,7 @@ mod tests {
         assert_eq!(plan.would_add.get("supersedes"), Some(&1));
         assert_eq!(plan.would_add.get("from_dialog"), Some(&1));
         assert!(plan
-            .dangling_examples
+            .examples
             .iter()
             .any(|e| e.from == "f2" && e.entry == "nocap"));
     }
@@ -320,8 +356,56 @@ mod tests {
         let plan = plan(&s).unwrap();
         // d2's bare Q49 now names both A questions; d1's "B Q49" is still one.
         assert_eq!(plan.ambiguous, 1);
-        assert_eq!(plan.ambiguous_examples[0].from, "d2");
+        assert_eq!(
+            plan.examples
+                .iter()
+                .find(|e| e.kind == "ambiguous")
+                .unwrap()
+                .from,
+            "d2"
+        );
         assert_eq!(plan.would_add.get("answers"), Some(&2));
+    }
+
+    #[test]
+    fn malformed_answers_self_and_cross_kind_supersession_and_text_refs_are_reported() {
+        let db = fixture();
+        let s = db.store();
+        let a = |r: &mut NewMemory| r.project = Some("A".into());
+        put(&s, "m1", "decision", json!({ "answers": [123, null] }), a);
+        put(&s, "m2", "decision", json!({ "answers": "Q1048" }), a);
+        put(&s, "t1", "question", json!({ "question_ref": "Q-MB1" }), a);
+        put(&s, "t2", "question", json!({ "question_ref": "Q-MB1" }), a);
+        put(&s, "d4", "decision", json!({ "answers": ["Q-MB1"] }), a);
+        put(&s, "f1", "fact", json!({}), a);
+        Memories::new(&s)
+            .set_superseded_by("d3", "d3", Some(T))
+            .unwrap();
+        Memories::new(&s)
+            .set_superseded_by("d0", "f1", Some(T))
+            .unwrap();
+        let plan = plan(&s).unwrap();
+        let of = |kind: &str, from: &str| {
+            plan.examples
+                .iter()
+                .any(|e| e.kind == kind && e.from == from)
+        };
+        assert!(of("invalid", "m1") && of("invalid", "m2"), "{plan:?}");
+        assert!(of("ambiguous", "d4"), "two questions share Q-MB1: {plan:?}");
+        assert!(
+            of("invalid", "d3") && of("invalid", "f1"),
+            "self and cross-kind: {plan:?}"
+        );
+        assert_eq!(plan.invalid, 5, "{plan:?}"); // two in m1, one m2, d3, d0
+    }
+
+    #[test]
+    fn ids_that_look_alike_give_different_digests() {
+        let digest = |from: &str, to: &str| {
+            let edges = vec![(from.to_string(), "answers", to.to_string())];
+            sha256::digest(serde_json::to_string(&edges.iter().collect::<Vec<_>>()).unwrap())
+        };
+        assert_ne!(digest("a answers b", "c"), digest("a", "b answers c"));
     }
 
     #[test]
@@ -330,6 +414,6 @@ mod tests {
         let plan = plan(&db.store()).unwrap();
         assert!(plan.would_add.is_empty() && plan.existing.is_empty());
         assert_eq!((plan.dangling, plan.ambiguous), (0, 0));
-        assert_eq!(plan.digest, sha256::digest(""));
+        assert_eq!(plan.digest, sha256::digest("[]"));
     }
 }

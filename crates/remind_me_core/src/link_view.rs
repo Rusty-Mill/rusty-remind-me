@@ -137,15 +137,18 @@ pub fn view(store: &Store<'_>, id: &str, gate: &Gate) -> Result<View> {
         (End::To, Some(rel)) => rel.reverse().to_string(),
         _ => link.rel.clone(),
     };
-    let side = |end| -> Result<Vec<Ref>> {
-        Ok(visible(store, id, end, gate)?
-            .into_iter()
-            .map(|(link, other)| reference(named(&link, end), &other))
-            .collect())
-    };
-    Ok(View {
-        links: side(End::From)?,
-        linked_from: side(End::To)?,
+    // One state of the store for both directions and every end checked.
+    store.read_consistent(|store| {
+        let side = |end| -> Result<Vec<Ref>> {
+            Ok(visible(store, id, end, gate)?
+                .into_iter()
+                .map(|(link, other)| reference(named(&link, end), &other))
+                .collect())
+        };
+        Ok(View {
+            links: side(End::From)?,
+            linked_from: side(End::To)?,
+        })
     })
 }
 
@@ -164,11 +167,13 @@ pub fn linked_ids(
     rel: Option<Rel>,
     gate: &Gate,
 ) -> Result<Vec<String>> {
-    Ok(visible(store, id, end, gate)?
-        .into_iter()
-        .filter(|(link, _)| rel.is_none_or(|r| link.rel == r.as_str()))
-        .map(|(_, other)| other.id)
-        .collect())
+    store.read_consistent(|store| {
+        Ok(visible(store, id, end, gate)?
+            .into_iter()
+            .filter(|(link, _)| rel.is_none_or(|r| link.rel == r.as_str()))
+            .map(|(_, other)| other.id)
+            .collect())
+    })
 }
 
 #[cfg(test)]
@@ -327,6 +332,35 @@ mod tests {
                 "{hide}"
             );
         }
+    }
+
+    #[test]
+    fn a_consistent_read_keeps_a_background_writer_out_until_it_ends() {
+        let dir = std::env::temp_dir().join(format!("link_view_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::create_sqlite(&dir.join("memory.db")).unwrap();
+        put(&db.store(), "m0", "fact", json!({}), |_| {});
+        let source = db.store().secondary_source().unwrap();
+        let count = |s: &Store<'_>| Memories::new(s).all_live().unwrap().len();
+        let store = db.store();
+        let (before, during) = store
+            .read_consistent(|s| -> Result<(usize, usize)> {
+                let writer = std::thread::spawn(move || {
+                    let row = NewMemory::new("m1", "late", T);
+                    Memories::new(&source.store()).insert(&row).unwrap();
+                });
+                let before = count(s);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let during = count(s);
+                // Leave the writer to finish after the hold.
+                std::mem::forget(writer);
+                Ok((before, during))
+            })
+            .unwrap();
+        assert_eq!((before, during), (1, 1), "no write landed mid-read");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(count(&store), 2, "the writer landed once the read ended");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
