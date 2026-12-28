@@ -118,6 +118,19 @@ pub fn of_memory(memory: &Memory) -> String {
     ]))
 }
 
+/// A memory's version with its outgoing links (card #1910): [`of_memory`]
+/// itself when it has none, so every version issued before links is still
+/// valid, else a digest of that and the sorted `(rel, to)` pairs. A links
+/// replacement therefore changes the version a stale `if_version` holds.
+pub fn of_linked(memory: &Memory, links: &[(String, String)]) -> String {
+    if links.is_empty() {
+        return of_memory(memory);
+    }
+    let mut sorted = links.to_vec();
+    sorted.sort();
+    digest(&json!([of_memory(memory), sorted]))
+}
+
 /// A wiki page's version: its file body.
 pub fn of_text(body: &str) -> String {
     digest(&json!(body))

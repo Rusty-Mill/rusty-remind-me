@@ -316,6 +316,9 @@ pub struct Narrowing {
     pub entity: Option<EntityMembers>,
     /// Members of a topic and every topic below it.
     pub topic: Option<HashSet<String>>,
+    /// Only these records: the far ends of a `linked_to` / `linked_from`
+    /// filter, already limited to what the caller may read.
+    pub linked: Option<HashSet<String>>,
     /// Normalized with [`crate::context::normalize_remote`].
     pub repo: Option<String>,
     /// Only memories of this kind.
@@ -344,6 +347,7 @@ impl Narrowing {
             && self.admits_tags(&memory.tags)
             && self.entity.as_ref().is_none_or(|e| e.covers(memory))
             && self.topic.as_ref().is_none_or(|t| t.contains(&memory.id))
+            && self.linked.as_ref().is_none_or(|t| t.contains(&memory.id))
             && self.repo.as_deref().is_none_or(|want| {
                 memory
                     .git_remote

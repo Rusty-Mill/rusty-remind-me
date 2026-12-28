@@ -1,23 +1,25 @@
 //! The link arguments of `remind_me_add` and `remind_me_update` (card #1910,
-//! D1292): `links: [{rel, to}]`, `answers: ["Q1048"]`, `source_dialog: id`.
+//! D1292): `links: [{rel, to}]`, `answers: ["Q1048"]`, `source_dialog: id`,
+//! and the `linked_to` / `linked_from` search filters.
 //!
 //! [`LinkArgs::resolve`] runs before the memory is written, so a number that
 //! names no live record, or two, refuses the call with nothing stored.
 //! [`Plan::add`] and [`Plan::replace`] then write each edge through
 //! [`crate::link_write`], inside the memory's own transaction
 //! ([`crate::db::queries::add_memory_linked`], `update_memory_linked`), so a
-//! refused edge leaves no memory, edge or mirror behind. Additive: no existing record is rewritten except the
-//! mirrors `link_write` owns.
+//! refused edge leaves no memory, edge or mirror behind. Every far end is
+//! checked there against the same visibility a reader has: a hidden record
+//! answers like an unknown one.
 
+use crate::context::ScopeFilter;
 use crate::db::links::Links;
 use crate::db::memories::Memories;
 use crate::db::{Result, Store, StoreError};
 use crate::decision_ref::Log;
-use crate::expansion::MemorySearchResponse;
 use crate::link_view::{self, End, Gate};
 use crate::link_write::{self, LinkError, Request};
 use crate::links::Rel;
-use crate::models::{Memory, DIALOG_CATEGORY};
+use crate::models::{Memory, SearchFilters, DIALOG_CATEGORY};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -37,21 +39,30 @@ pub struct LinkArgs {
     #[serde(default)]
     pub links: Vec<LinkArg>,
     /// Global question numbers (`Q1048`) the new or updated decision answers.
+    /// Present but empty names the relation: on update it clears it.
     #[serde(default)]
-    pub answers: Vec<String>,
+    pub answers: Option<Vec<String>>,
     /// The dialog record this memory came from.
     #[serde(default)]
     pub source_dialog: Option<String>,
 }
 
-/// Edges resolved to record ids, ready to write.
+/// Edges resolved to record ids, and the relations the call names (an
+/// empty `answers` names one with no edge).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     edges: Vec<(Rel, String)>,
+    named: Vec<Rel>,
 }
 
 fn invalid(why: String) -> StoreError {
     StoreError::Invalid(why)
+}
+
+/// One message for a record that is missing and one the caller may not
+/// read, so neither answer reveals which it was.
+fn unreachable(to: &str) -> StoreError {
+    invalid(format!("{to} names no live record"))
 }
 
 /// The one live record holding global `number` in `log`.
@@ -64,7 +75,7 @@ fn by_number(store: &Store<'_>, log: Log, number: &str) -> Result<String> {
         .collect();
     match held.as_slice() {
         [one] => Ok(one.id.clone()),
-        [] => Err(invalid(format!("{number} names no live record"))),
+        [] => Err(unreachable(number)),
         _ => Err(invalid(format!("{number} is held by more than one record"))),
     }
 }
@@ -93,11 +104,18 @@ impl LinkArgs {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.answers.is_empty() && self.source_dialog.is_none()
+        self.links.is_empty() && self.answers.is_none() && self.source_dialog.is_none()
     }
 
-    /// Resolve every number to a live record id and check each relation.
-    /// Reads only.
+    /// Whether `answers` names any question.
+    #[must_use]
+    pub fn answers_any(&self) -> bool {
+        self.answers.as_ref().is_some_and(|a| !a.is_empty())
+    }
+
+    /// Resolve every number to a record id and check each relation's shape.
+    /// Reads only; whether each end may be linked is checked when it is
+    /// written.
     ///
     /// # Errors
     ///
@@ -105,32 +123,46 @@ impl LinkArgs {
     /// an unknown relation, a number held by none or by several, a
     /// `source_dialog` that is not a dialog.
     pub fn resolve(&self, store: &Store<'_>) -> Result<Plan> {
-        let mut edges = Vec::new();
+        let mut plan = Plan::default();
         for l in &self.links {
             let rel = Rel::parse(&l.rel)
                 .ok_or_else(|| invalid(format!("links: unknown relation {:?}", l.rel)))?;
-            edges.push((rel, target(store, &l.to)?));
+            plan.named.push(rel);
+            plan.edges.push((rel, target(store, &l.to)?));
         }
-        for q in &self.answers {
-            if !Log::Question.is_global(q) {
-                return Err(invalid(format!("answers: {q:?} is not a global Q number")));
+        if let Some(answers) = &self.answers {
+            plan.named.push(Rel::Answers);
+            for q in answers {
+                if !Log::Question.is_global(q) {
+                    return Err(invalid(format!("answers: {q:?} is not a global Q number")));
+                }
+                plan.edges
+                    .push((Rel::Answers, by_number(store, Log::Question, q.trim())?));
             }
-            edges.push((Rel::Answers, by_number(store, Log::Question, q.trim())?));
         }
         if let Some(id) = self.source_dialog.as_deref() {
-            let dialog = Memories::new(store).get_live(id.trim())?;
+            plan.named.push(Rel::FromDialog);
+            let id = id.trim();
+            let dialog = Memories::new(store)
+                .get_live(id)?
+                .filter(|d| d.category == DIALOG_CATEGORY && Gate::default().admits(d));
             match dialog {
-                Some(d) if d.category == DIALOG_CATEGORY => {
-                    edges.push((Rel::FromDialog, d.id));
-                }
-                _ => {
+                Some(d) => plan.edges.push((Rel::FromDialog, d.id)),
+                None => {
                     return Err(invalid(format!(
                         "source_dialog: {id:?} is not a live dialog"
                     )))
                 }
             }
         }
-        Ok(Plan { edges })
+        let mut seen = Vec::new();
+        plan.named.retain(|r| {
+            !seen.contains(r) && {
+                seen.push(*r);
+                true
+            }
+        });
+        Ok(plan)
     }
 }
 
@@ -144,23 +176,41 @@ fn written(e: LinkError) -> StoreError {
 impl Plan {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.edges.is_empty()
+        self.edges.is_empty() && self.named.is_empty()
     }
 
     /// Write every edge from `from`; one already there is left as it is.
+    /// Each far end must be a record `from` may link to: live, not
+    /// quarantined, and not sensitive unless `from` is. A `supersedes` edge
+    /// keeps the protections a `supersedes` argument has (a record already
+    /// superseded, a dialog or a claim is refused, contested partners are
+    /// released).
     ///
     /// # Errors
     ///
-    /// [`StoreError::Invalid`] naming the first edge `link_write` refuses.
-    /// Call it inside the memory's transaction (`add_memory_linked`) and the
-    /// error rolls back that memory with every edge before it.
+    /// [`StoreError::Invalid`] naming the first edge refused. Call it inside
+    /// the memory's transaction (`add_memory_linked`) and the error rolls
+    /// back that memory with every edge before it.
     pub fn add(&self, store: &Store<'_>, from: &Memory) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
+        let gate = Gate {
+            include_sensitive: from.sensitive,
+            ..Gate::default()
+        };
         for (rel, to) in &self.edges {
+            let far = Memories::new(store)
+                .get_live(to)?
+                .filter(|m| gate.admits(m))
+                .ok_or_else(|| unreachable(to))?;
+            let held = Links::new(store).from(&from.id, Some(rel.as_str()))?;
+            let new = !held.iter().any(|l| l.to_id == far.id);
+            if *rel == Rel::Supersedes && new {
+                crate::db::queries::retire(store, &far.id, &from.id, &at)?;
+            }
             let req = Request {
                 from: &from.id,
                 rel: rel.as_str(),
-                to,
+                to: &far.id,
                 written_by: &from.written_by,
                 note: None,
                 at: &at,
@@ -179,13 +229,11 @@ impl Plan {
     /// As [`Plan::add`].
     pub fn replace(&self, store: &Store<'_>, from: &Memory) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
-        let mut named: Vec<Rel> = self.edges.iter().map(|(r, _)| *r).collect();
-        named.dedup();
-        for rel in named.into_iter().filter(|r| *r != Rel::Supersedes) {
+        for rel in self.named.iter().filter(|r| **r != Rel::Supersedes) {
             let keep: Vec<&str> = self
                 .edges
                 .iter()
-                .filter(|(r, _)| *r == rel)
+                .filter(|(r, _)| r == rel)
                 .map(|(_, to)| to.as_str())
                 .collect();
             for old in Links::new(store).from(&from.id, Some(rel.as_str()))? {
@@ -199,82 +247,62 @@ impl Plan {
     }
 }
 
-/// The search filters `linked_to` (results the named record links to) and
-/// `linked_from` (results that link to it), each a record id or global number,
-/// narrowed by `link_rel`. Hidden records answer like unknown ones
-/// ([`link_view::linked_ids`]).
-#[derive(Debug, Clone)]
-pub struct SearchFilter {
-    ids: HashSet<String>,
-    limit: usize,
-}
-
-/// A search wide enough that the filter, not the page, decides what is left.
-const FETCH: usize = 100;
-
-impl SearchFilter {
-    /// Take the filter arguments out of `args`; `None` when none was given.
-    /// A filtered search fetches a full page, so [`SearchFilter::apply`] can
-    /// cut it back to the caller's `limit`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Invalid`] for an unknown `link_rel` or a number held by
-    /// several records.
-    pub fn take(store: &Store<'_>, args: &mut Value) -> Result<Option<Self>> {
-        let Some(object) = args.as_object_mut() else {
-            return Ok(None);
-        };
-        let to = object.remove("linked_to");
-        let from = object.remove("linked_from");
-        let rel = object.remove("link_rel");
-        if to.is_none() && from.is_none() {
-            return Ok(None);
-        }
-        let rel = match rel.as_ref().and_then(Value::as_str) {
-            None => None,
-            Some(r) => Some(
-                Rel::parse(r)
-                    .ok_or_else(|| invalid(format!("link_rel: unknown relation {r:?}")))?,
-            ),
-        };
-        let gate = Gate {
-            include_sensitive: object
-                .get("include_sensitive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            ..Gate::default()
-        };
-        let mut sets = Vec::new();
-        for (value, end) in [(to, End::From), (from, End::To)] {
-            let Some(value) = value else { continue };
-            let named = value.as_str().ok_or_else(|| {
-                invalid("linked_to / linked_from take a record id or number".into())
-            })?;
-            // An unknown number is an empty answer, like an unknown id.
-            let ids = match target(store, named) {
-                Ok(id) => link_view::linked_ids(store, &id, end, rel, &gate)?,
-                Err(StoreError::Invalid(why)) if why.ends_with("names no live record") => vec![],
-                Err(e) => return Err(e),
-            };
-            sets.push(ids.into_iter().collect::<HashSet<_>>());
-        }
-        let limit = object
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map_or(20, |n| usize::try_from(n).unwrap_or(FETCH));
-        object.insert("limit".into(), FETCH.into());
-        let first = sets.remove(0);
-        let ids = sets.iter().fold(first, |a, b| &a & b);
-        Ok(Some(Self { ids, limit }))
+/// The records a `linked_to` (the named record links to them) or
+/// `linked_from` (they link to it) filter admits, each end read through the
+/// caller's own scope and sensitivity ([`link_view::linked_ids`]). `None`
+/// when the search has no such filter; an empty set matches nothing, as an
+/// unknown or hidden anchor does.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] for an unknown `link_rel` or a number held by
+/// several records.
+pub fn linked_members(
+    store: &Store<'_>,
+    filters: &SearchFilters,
+    scope: &ScopeFilter,
+    include_sensitive: bool,
+) -> Result<Option<HashSet<String>>> {
+    let Some(links) = filters.links.as_deref() else {
+        return Ok(None);
+    };
+    let ends = [
+        (links.linked_to.as_deref(), End::From),
+        (links.linked_from.as_deref(), End::To),
+    ];
+    if ends.iter().all(|(named, _)| named.is_none()) {
+        return Ok(None);
     }
-
-    /// Keep the results the filter admits, at most the caller's `limit`.
-    pub fn apply(&self, res: &mut MemorySearchResponse) {
-        res.memories.retain(|r| self.ids.contains(&r.memory.id));
-        res.memories.truncate(self.limit);
-        res.returned = res.memories.len();
+    let rel = match links
+        .link_rel
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        None => None,
+        Some(r) => Some(
+            Rel::parse(r).ok_or_else(|| invalid(format!("link_rel: unknown relation {r:?}")))?,
+        ),
+    };
+    let gate = Gate {
+        include_sensitive,
+        scope: scope.resolve(store)?,
+    };
+    let mut sets: Vec<HashSet<String>> = Vec::new();
+    for (named, end) in ends {
+        let Some(named) = named.map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        // An unknown number is an empty answer, like an unknown id.
+        let ids = match target(store, named) {
+            Ok(id) => link_view::linked_ids(store, &id, end, rel, &gate)?,
+            Err(StoreError::Invalid(why)) if why.ends_with("names no live record") => vec![],
+            Err(e) => return Err(e),
+        };
+        sets.push(ids.into_iter().collect());
     }
+    let first = sets.pop().unwrap_or_default();
+    Ok(Some(sets.iter().fold(first, |a, b| &a & b)))
 }
 
 #[cfg(test)]
@@ -396,27 +424,180 @@ mod tests {
             .unwrap()
             .add(&s, &d)
             .unwrap();
-        let ids = |mut a: Value| {
-            SearchFilter::take(&s, &mut a)
-                .unwrap()
-                .map(|f| (f.ids.into_iter().collect::<Vec<_>>(), a["limit"].clone()))
+        let ids = |v: Value| {
+            let filters: SearchFilters = serde_json::from_value(v).unwrap();
+            linked_members(&s, &filters, &ScopeFilter::default(), false).map(|o| {
+                o.map(|set| {
+                    let mut v: Vec<_> = set.into_iter().collect();
+                    v.sort();
+                    v
+                })
+            })
         };
-        assert_eq!(ids(json!({ "query": "x" })), None);
+        assert_eq!(ids(json!({})).unwrap(), None);
         assert_eq!(
-            ids(json!({ "linked_from": "Q1048", "limit": 5 })),
-            Some((vec!["d1".to_string()], json!(100)))
+            ids(json!({ "linked_from": "Q1048" })).unwrap(),
+            Some(vec!["d1".to_string()])
         );
         assert_eq!(
-            ids(json!({ "linked_to": "d1", "link_rel": "answers" }))
+            ids(json!({ "linked_to": "d1", "link_rel": "answers" })).unwrap(),
+            Some(vec!["q1".to_string()])
+        );
+        assert_eq!(ids(json!({ "linked_to": "nope" })).unwrap(), Some(vec![]));
+        assert_eq!(ids(json!({ "linked_to": "Q9999" })).unwrap(), Some(vec![]));
+        assert!(ids(json!({ "linked_to": "d1", "link_rel": "x" })).is_err());
+        // Out of the caller's scope the anchor answers like an unknown record.
+        let other = ScopeFilter {
+            project: Some("elsewhere".into()),
+            ..ScopeFilter::default()
+        };
+        let filters: SearchFilters =
+            serde_json::from_value(json!({ "linked_from": "Q1048" })).unwrap();
+        Memories::new(&s).get_live("q1").unwrap().unwrap();
+        let hidden = linked_members(&s, &filters, &other, false)
+            .unwrap()
+            .unwrap();
+        assert!(hidden.is_empty() || hidden.iter().all(|id| id != "q1"));
+    }
+
+    #[test]
+    fn a_hidden_or_protected_end_is_refused_like_a_missing_one() {
+        let db = fixture();
+        let s = db.store();
+        let quiet = put(&s, "sx", "fact", "general", json!({}));
+        let _ = quiet;
+        let mut row = NewMemory::new("hid", "hidden", T);
+        row.sensitive = true;
+        Memories::new(&s).insert(&row).unwrap();
+        let mut held = NewMemory::new("qd", "quarantined", T);
+        held.metadata = json!({ "quarantined": true });
+        Memories::new(&s).insert(&held).unwrap();
+        let from = put(&s, "n1", "fact", "general", json!({}));
+        let text = |to: &str| {
+            args(json!({ "links": [{ "rel": "relates_to", "to": to }] }))
+                .resolve(&s)
+                .and_then(|p| p.add(&s, &from))
+                .unwrap_err()
+                .to_string()
+        };
+        let missing = text("ghost").replace("ghost", "X");
+        assert_eq!(text("hid").replace("hid", "X"), missing);
+        assert_eq!(text("qd").replace("qd", "X"), missing);
+        let r = args(json!({ "source_dialog": "hid" }))
+            .resolve(&s)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            r.replace("hid", "X"),
+            args(json!({ "source_dialog": "ghost" }))
+                .resolve(&s)
+                .unwrap_err()
+                .to_string()
+                .replace("ghost", "X")
+        );
+        // A sensitive record may link to a sensitive one.
+        let sens = {
+            let mut r = NewMemory::new("s2", "sensitive source", T);
+            r.sensitive = true;
+            Memories::new(&s).insert(&r).unwrap();
+            Memories::new(&s).get_live("s2").unwrap().unwrap()
+        };
+        args(json!({ "links": [{ "rel": "relates_to", "to": "hid" }] }))
+            .resolve(&s)
+            .unwrap()
+            .add(&s, &sens)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_supersedes_edge_keeps_the_retirement_protections() {
+        let db = fixture();
+        let s = db.store();
+        let new = put(&s, "n1", "fact", "general", json!({}));
+        let again = put(&s, "n2", "fact", "general", json!({}));
+        let plan = |to: &str| {
+            args(json!({ "links": [{ "rel": "supersedes", "to": to }] }))
+                .resolve(&s)
                 .unwrap()
-                .0,
-            vec!["q1".to_string()]
+        };
+        plan("f1").add(&s, &new).unwrap();
+        // A repeat by the same record is a no-op; another cannot take it over.
+        plan("f1").add(&s, &new).unwrap();
+        assert!(plan("f1").add(&s, &again).is_err());
+        // A dialog is never retired.
+        assert!(plan("g1").add(&s, &new).is_err());
+        assert_eq!(
+            Memories::new(&s)
+                .get_live("f1")
+                .unwrap()
+                .unwrap()
+                .superseded_by
+                .as_deref(),
+            Some("n1")
         );
-        assert!(ids(json!({ "linked_to": "nope" })).unwrap().0.is_empty());
-        assert!(ids(json!({ "linked_to": "Q9999" })).unwrap().0.is_empty());
-        assert!(
-            SearchFilter::take(&s, &mut json!({ "linked_to": "d1", "link_rel": "x" })).is_err()
+    }
+
+    #[test]
+    fn an_empty_answers_clears_and_a_metadata_edit_keeps_the_mirror() {
+        use crate::db::queries::update_memory_linked;
+        use crate::kinds::StructuredFields;
+        use crate::models::MemoryUpdateInput;
+        let db = fixture();
+        let s = db.store();
+        let d = put(&s, "d1", "decision", "general", json!({ "rationale": "r" }));
+        args(json!({ "answers": ["Q1048"] }))
+            .resolve(&s)
+            .unwrap()
+            .add(&s, &d)
+            .unwrap();
+        let update = |v: Value, plan: &Plan| {
+            let input: MemoryUpdateInput = serde_json::from_value(v).unwrap();
+            update_memory_linked(&s, &input, &StructuredFields::default(), plan).unwrap()
+        };
+        // New metadata without `answers` must not drop what the edge says.
+        update(
+            json!({ "memory_id": "d1", "metadata": { "rationale": "r2" } }),
+            &Plan::default(),
         );
+        let m = Memories::new(&s).get_live("d1").unwrap().unwrap();
+        assert_eq!(m.metadata["answers"], json!(["Q1048"]));
+        // `answers: []` names the relation and clears it.
+        let clear = args(json!({ "answers": [] })).resolve(&s).unwrap();
+        assert!(!clear.is_empty());
+        update(json!({ "memory_id": "d1" }), &clear);
+        assert!(Links::new(&s)
+            .from("d1", Some("answers"))
+            .unwrap()
+            .is_empty());
+        let m = Memories::new(&s).get_live("d1").unwrap().unwrap();
+        assert_eq!(m.metadata["answers"], json!([]));
+    }
+
+    #[test]
+    fn replacing_links_changes_the_version_a_stale_writer_holds() {
+        use crate::db::queries::{update_memory_linked, version_of};
+        use crate::kinds::StructuredFields;
+        use crate::models::MemoryUpdateInput;
+        let db = fixture();
+        let s = db.store();
+        let n = put(&s, "n1", "fact", "general", json!({}));
+        let none = version_of(&s, &n).unwrap();
+        assert_eq!(none, crate::version::of_memory(&n));
+        let set = |to: &str, v: Option<&str>| {
+            let plan = args(json!({ "links": [{ "rel": "relates_to", "to": to }] }))
+                .resolve(&s)
+                .unwrap();
+            let input: MemoryUpdateInput =
+                serde_json::from_value(json!({ "memory_id": "n1", "if_version": v })).unwrap();
+            update_memory_linked(&s, &input, &StructuredFields::default(), &plan)
+        };
+        set("f1", Some(&none)).unwrap();
+        let after = version_of(&s, &Memories::new(&s).get_live("n1").unwrap().unwrap()).unwrap();
+        assert_ne!(after, none);
+        // The second client still holds the first version.
+        assert!(set("q1", Some(&none)).is_err());
+        assert_eq!(Links::new(&s).from("n1", None).unwrap()[0].to_id, "f1");
+        set("q1", Some(&after)).unwrap();
     }
 
     #[test]

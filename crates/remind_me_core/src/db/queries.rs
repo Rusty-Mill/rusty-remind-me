@@ -309,7 +309,7 @@ impl PreparedAdd {
 
 /// Mark live memory `old` superseded by `new`, refusing one that is missing,
 /// deleted, already superseded or a project claim (claims are append-only).
-fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> {
+pub(crate) fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> {
     let target = get_memory_by_id(store, old)?.filter(|m| m.superseded_by.is_none());
     let Some(target) = target else {
         return Err(StoreError::Invalid(format!(
@@ -320,6 +320,22 @@ fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> 
     // Before the flag, while `old` is still live: it leaves its partners.
     crate::contested::release(store, old)?;
     Memories::new(store).set_superseded_by(old, new, Some(now_iso))
+}
+
+/// `memory`'s version with its outgoing links: what `if_version` is checked
+/// against, so a replaced link set is a changed record
+/// ([`crate::version::of_linked`]).
+///
+/// # Errors
+///
+/// The store's error if the links cannot be read.
+pub fn version_of(store: &Store<'_>, memory: &Memory) -> Result<String> {
+    let links = crate::db::links::Links::new(store)
+        .from(&memory.id, None)?
+        .into_iter()
+        .map(|l| (l.rel, l.to_id))
+        .collect::<Vec<_>>();
+    Ok(crate::version::of_linked(memory, &links))
 }
 
 pub fn get_memory_by_id(store: &Store<'_>, id: &str) -> Result<Option<Memory>> {
@@ -547,7 +563,7 @@ fn update_memory_planned(
             return Ok(UpdateOutcome::NotFound);
         };
         after_read();
-        crate::version::check(expect.as_ref(), Some(&crate::version::of_memory(&stored)))?;
+        crate::version::check(expect.as_ref(), Some(&version_of(store, &stored)?))?;
         let outcome = write_update(store, input, fields, &stored)?;
         if plan.is_empty()
             || !matches!(outcome, UpdateOutcome::Updated(_) | UpdateOutcome::NoFields)
@@ -694,7 +710,7 @@ fn write_update(
         verified_at: fields.verified_at.clone(),
         outcome: fields.outcome.clone(),
         project,
-        ..MemoryEdit::at(now)
+        ..MemoryEdit::at(now.clone())
     };
     let nothing_to_write = MemoryEdit {
         updated_at: edit.updated_at.clone(),
@@ -730,7 +746,12 @@ fn write_update(
     // Already inside the caller's transaction, so this joins it.
     store.atomically(|store| -> Result<()> {
         crate::history::capture_revision(store, &input.memory_id, &tracked, None)?;
-        Memories::new(store).apply_edit(&input.memory_id, &edit)
+        Memories::new(store).apply_edit(&input.memory_id, &edit)?;
+        // A wholesale metadata edit drops the `answers` mirror its links back.
+        if client_metadata.is_some() {
+            crate::link_write::restore_answers(store, &input.memory_id, &now)?;
+        }
+        Ok(())
     })?;
     // A memory made sensitive or quarantined leaves its partners' labels; a dismiss clears both sides.
     // An explicit dismiss wins: it clears both sides and keeps the pair.
@@ -1719,7 +1740,14 @@ pub(crate) fn resolve_narrowing(
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect();
+    let linked = crate::link_args::linked_members(
+        store,
+        &input.filters,
+        &input.scope,
+        input.include_sensitive,
+    )?;
     Ok(Some(Narrowing {
+        linked,
         tags,
         tag_match: input.filters.tag_mode,
         entity,

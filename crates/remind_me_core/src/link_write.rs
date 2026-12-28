@@ -240,6 +240,49 @@ pub fn remove(
     })
 }
 
+/// Put back any `answers` mirror entry `decision_id`'s links call for: an edit
+/// that replaced the decision's metadata wholesale drops them, and the links
+/// stay the truth. Call inside the editing transaction.
+///
+/// # Errors
+///
+/// The store's error if a read or write fails.
+pub(crate) fn restore_answers(
+    store: &Store<'_>,
+    decision_id: &str,
+    at: &str,
+) -> Result<(), StoreError> {
+    let memories = Memories::new(store);
+    let Some(decision) = memories.get_live(decision_id)? else {
+        return Ok(());
+    };
+    if decision.memory_type.as_deref() != Some(DECISION) {
+        return Ok(());
+    }
+    let mut held = answers_of(&decision);
+    let mut changed = false;
+    for link in Links::new(store).from(decision_id, Some(Rel::Answers.as_str()))? {
+        let Some(question) = memories.get_live(&link.to_id)? else {
+            continue;
+        };
+        let probe = Memory {
+            metadata: with_answers(&decision, held.clone()),
+            ..decision.clone()
+        };
+        if answered_by(&probe, &question) {
+            continue;
+        }
+        if let Ok(entry) = mirror_entry(&question) {
+            held.push(entry);
+            changed = true;
+        }
+    }
+    if changed {
+        memories.set_metadata_local(decision_id, &with_answers(&decision, held), at)?;
+    }
+    Ok(())
+}
+
 /// Take a question's `answers` mirror out of every decision that links to it,
 /// before the question is deleted. Call inside the deleting transaction.
 ///

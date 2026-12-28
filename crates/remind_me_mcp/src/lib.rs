@@ -146,7 +146,8 @@ fn get_memories(store: &remind_me_core::db::Store<'_>, raw: &Value) -> Value {
         match queries::read_memory_by_id(store, id) {
             Ok(Some(mem)) => match references::memory_json(store, &mem) {
                 Ok(mut value) => {
-                    value["version"] = json!(remind_me_core::version::of_memory(&mem));
+                    value["version"] = json!(queries::version_of(store, &mem)
+                        .unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)));
                     with_links(store, &mut value, &mem.id);
                     memories.push(value);
                 }
@@ -270,7 +271,7 @@ fn format_or(args: &serde_json::Value, default: ResponseFormat) -> ResponseForma
 
 use remind_me_core::db::StoreError;
 use remind_me_core::kinds::StructuredFields;
-use remind_me_core::link_args::{LinkArgs, SearchFilter};
+use remind_me_core::link_args::LinkArgs;
 use remind_me_core::{
     backup, capture, consolidation::consolidate, context_brief, contradictions, db::queries,
     dbs_import, digest, duplicates, entity, entity_duplicates, export, history, importer,
@@ -954,7 +955,7 @@ impl McpServer {
                         let linked = LinkArgs::parse(&args).and_then(|l| {
                             let decision = args.get("memory_type").and_then(Value::as_str)
                                 == Some("decision");
-                            if !l.answers.is_empty() && !decision {
+                            if l.answers_any() && !decision {
                                 return Err(StoreError::Invalid(
                                     "answers: only a decision answers a question (memory_type decision)".into(),
                                 ));
@@ -978,7 +979,7 @@ impl McpServer {
                                         let check = contradictions::check_on_save(&store, &mem.id);
                                         let duplicates = duplicates::check_on_save(&store, &mem.id);
                                         json!({ "content": [{ "type": "text", "text": match format {
-    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates, version: remind_me_core::version::of_memory(&mem) }).unwrap(),
+    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates, version: queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)) }).unwrap(),
     ResponseFormat::Markdown => render::memory_stored(&mem) + &render::save_check(&check) + &render::duplicate_check(&duplicates),
 } }] })
                                     }
@@ -1012,8 +1013,10 @@ impl McpServer {
                         match queries::read_memory_by_id(&store, id) {
                             Ok(Some(mem)) => match references::memory_json(&store, &mem) {
                                 Ok(mut with_refs) => {
-                                    with_refs["version"] =
-                                        json!(remind_me_core::version::of_memory(&mem));
+                                    with_refs["version"] = json!(queries::version_of(&store, &mem)
+                                        .unwrap_or_else(|_| remind_me_core::version::of_memory(
+                                            &mem
+                                        )));
                                     with_links(&store, &mut with_refs, &mem.id);
                                     if let Ok(Some(current)) =
                                         remind_me_core::temporal::current_id(&store, &mem)
@@ -1076,7 +1079,7 @@ impl McpServer {
                                 .get("memory_type")
                                 .and_then(Value::as_str)
                                 .or_else(|| stored.as_ref().and_then(|m| m.memory_type.as_deref()));
-                            if !l.answers.is_empty() && kind != Some("decision") {
+                            if l.answers_any() && kind != Some("decision") {
                                 return Err(StoreError::Invalid(
                                     "answers: only a decision answers a question (memory_type decision)".into(),
                                 ));
@@ -1106,8 +1109,8 @@ impl McpServer {
                                             &fields,
                                         );
                                         json!({ "content": [{ "type": "text", "text": match format {
-    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates: Default::default(), version: remind_me_core::version::of_memory(&mem) }).unwrap(),
-    ResponseFormat::Markdown => render::memory_updated(&mem) + &render::save_check(&check) + &format!("\n\nversion: `{}`", remind_me_core::version::of_memory(&mem)),
+    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates: Default::default(), version: queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)) }).unwrap(),
+    ResponseFormat::Markdown => render::memory_updated(&mem) + &render::save_check(&check) + &format!("\n\nversion: `{}`", queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem))),
 } }] })
                                     }
                                     Ok(UpdateOutcome::NotFound) => {
@@ -1164,18 +1167,11 @@ impl McpServer {
                         if let Some(object) = args.as_object_mut() {
                             object.entry("detail").or_insert(json!("compact"));
                         }
-                        let link_filter = SearchFilter::take(&store, &mut args);
                         let input: Result<MemorySearchInput, _> = serde_json::from_value(args);
-                        match (input, link_filter) {
-                            (_, Err(e)) => {
-                                json!({ "isError": true, "content": [{ "type": "text", "text": store_error_text("Search error", &e) }] })
-                            }
-                            (Ok(search_input), Ok(link_filter)) => {
+                        match input {
+                            Ok(search_input) => {
                                 match queries::search_with_expansions(&store, &search_input) {
-                                    Ok(mut res) => {
-                                        if let Some(f) = &link_filter {
-                                            f.apply(&mut res);
-                                        }
+                                    Ok(res) => {
                                         // `MemorySearchInput` already carries
                                         // `response_format`, already defaulting
                                         // to Markdown like the reference's
@@ -1220,7 +1216,7 @@ impl McpServer {
                                     }
                                 }
                             }
-                            (Err(e), _) => {
+                            Err(e) => {
                                 json!({ "isError": true, "content": [{ "type": "text", "text": format!("Invalid search input: {}", e) }] })
                             }
                         }
@@ -3315,8 +3311,8 @@ fn handler_table(req_id: Value) -> Value {
                             "include_neighbors": { "type": "boolean", "default": false, "description": "Also surface adjacent chunks of the same source document" },
                             "expand_co_retrieval": { "type": "boolean", "default": false, "description": "Also surface memories frequently retrieved alongside these" },
                             "include_sensitive": { "type": "boolean", "default": false, "description": "Include memories marked sensitive. Off by default, so sensitive content never surfaces in an ordinary request." },
-                            "linked_to": { "type": "string", "description": "Only memories this record links to (an id or a global D/Q number). A hidden or unknown record matches nothing. Filters the 100 best matches, then applies limit." },
-                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing. Filters the 100 best matches, then applies limit." },
+                            "linked_to": { "type": "string", "description": "Only memories this record links to (an id or a global D/Q number). A hidden or unknown record matches nothing." },
+                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing." },
                             "link_rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"], "description": "With linked_to or linked_from: only links of this relation." },
                             "include_quarantined": { "type": "boolean", "default": false, "description": "Include quarantined memories (metadata.quarantined), held back as untrusted until a person releases them. Off by default." },
                             "bootstrap": { "type": "boolean", "default": false, "description": "Prepend the durable persona (L3) as context, whether or not it matches the query. Spends up to a quarter of token_budget; the rest still goes to the ranked results." },
@@ -7779,10 +7775,10 @@ mod structure_tests {
             a
         };
         assert_eq!(ids(q(json!({}))).len(), 2);
-        assert_eq!(ids(q(json!({ "linked_from": fact }))), [note.clone()]);
+        assert_eq!(ids(q(json!({ "linked_from": fact }))), vec![note.clone()]);
         assert_eq!(
             ids(q(json!({ "linked_to": note, "link_rel": "relates_to" }))),
-            [fact.clone()]
+            vec![fact.clone()]
         );
         assert!(ids(q(json!({ "linked_to": "nope" }))).is_empty());
 

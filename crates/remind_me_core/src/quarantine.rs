@@ -178,7 +178,7 @@ pub fn release_memory(store: &Store<'_>, id: &str) -> crate::db::Result<Option<M
     let input: MemoryUpdateInput = serde_json::from_value(serde_json::json!({
         "memory_id": id,
         "metadata": Value::Object(metadata),
-        "if_version": crate::version::of_memory(&stored),
+        "if_version": crate::db::queries::version_of(store, &stored)?,
     }))
     .map_err(|e| StoreError::Invalid(format!("quarantine release: {e}")))?;
     match crate::db::queries::update_memory(store, &input)? {
