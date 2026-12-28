@@ -804,12 +804,21 @@ struct ReviewBody {
     note: Option<String>,
 }
 
+/// `memory`'s version with its links: what `if_version` is checked against.
+fn memory_version(store: &Store<'_>, memory: &remind_me_core::Memory) -> String {
+    queries::version_of(store, memory)
+        .unwrap_or_else(|_| remind_me_core::version::of_memory(memory))
+}
+
 /// A resolve or review's result: the memory as it now stands with its
 /// version, 404 when no live memory has the id, 400 for what core refuses.
-fn written(result: Result<Option<remind_me_core::Memory>, StoreError>) -> (u16, Body) {
+fn written(
+    store: &Store<'_>,
+    result: Result<Option<remind_me_core::Memory>, StoreError>,
+) -> (u16, Body) {
     match result {
         Ok(Some(memory)) => {
-            let version = remind_me_core::version::of_memory(&memory);
+            let version = memory_version(store, &memory);
             with_version(memory, version)
         }
         Ok(None) => err(404, "Not found"),
@@ -828,10 +837,15 @@ pub fn api_resolve(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Para
     };
     let id = &params["memory_id"];
     let note = body.note.as_deref();
-    written(match body.superseded_by.as_deref() {
-        Some(by) => core::resolve::resolve_memory_superseded_by(store, id, &body.outcome, note, by),
-        None => core::resolve::resolve_memory(store, id, &body.outcome, note),
-    })
+    written(
+        store,
+        match body.superseded_by.as_deref() {
+            Some(by) => {
+                core::resolve::resolve_memory_superseded_by(store, id, &body.outcome, note, by)
+            }
+            None => core::resolve::resolve_memory(store, id, &body.outcome, note),
+        },
+    )
 }
 
 /// `core::review::record_review`, as `remind_me_resolve` with `review` calls
@@ -842,19 +856,22 @@ pub fn api_review(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Param
         Ok(b) => b,
         Err(e) => return e,
     };
-    written(core::review::record_review(
+    written(
         store,
-        &params["memory_id"],
-        &body.review,
-        body.note.as_deref(),
-    ))
+        core::review::record_review(
+            store,
+            &params["memory_id"],
+            &body.review,
+            body.note.as_deref(),
+        ),
+    )
 }
 
 pub fn api_get(store: &Store<'_>, _wiki: &Wiki, _req: &Request, params: &Params) -> (u16, Body) {
     let id = &params["memory_id"];
     match queries::read_memory_by_id(store, id) {
         Ok(Some(memory)) => {
-            let version = remind_me_core::version::of_memory(&memory);
+            let version = memory_version(store, &memory);
             with_version(memory, version)
         }
         Ok(None) => err(404, "Not found"),
@@ -985,7 +1002,7 @@ pub fn api_update(store: &Store<'_>, _wiki: &Wiki, req: &Request, params: &Param
     };
     match queries::update_memory(store, &input) {
         Ok(UpdateOutcome::Updated(memory)) => {
-            let version = remind_me_core::version::of_memory(&memory);
+            let version = memory_version(store, &memory);
             with_version(*memory, version)
         }
         Ok(UpdateOutcome::NotFound) => err(404, "Not found"),

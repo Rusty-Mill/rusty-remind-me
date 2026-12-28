@@ -140,6 +140,27 @@ fn link_findings(dir: &Path, out: &mut FileCheck) {
     }
 }
 
+/// The dry-run plan of the link backfill for the node at `db` (card #1910):
+/// what [`crate::link_backfill::plan`] finds, read through the read-only open
+/// the check uses, so it writes nothing and a running daemon is not stopped.
+/// `None` for a store older than links.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] if no store is there, or the store's error.
+pub fn link_backfill_dry_run(db: &Path) -> Result<Option<crate::link_backfill::Plan>> {
+    let dir = sqlite_dir(db);
+    if !dir.join(FILE).is_file() {
+        return Err(StoreError::Invalid(format!(
+            "no SQLite store at {}",
+            dir.display()
+        )));
+    }
+    Database::open_for_link_check(&dir)?
+        .map(|db| crate::link_backfill::plan(&db.store()))
+        .transpose()
+}
+
 /// One companion package as `backup` has it, against what the backup run
 /// said it wrote.
 struct Companion {

@@ -5,6 +5,7 @@ use crate::db::memories::{
 };
 use crate::expansion::{self, MemorySearchResponse};
 use crate::kinds::StructuredFields;
+use crate::link_args::Plan;
 use crate::models::{
     AnnotateInput, AnnotateResult, AnnotationApplied, AnnotationError, BulkDeleteResult,
     BulkTagInput, BulkTagResult, ExtractBatchInput, ExtractBatchResult, Memory, MemoryAddInput,
@@ -56,6 +57,29 @@ pub(crate) fn add_memory_reviewing(
     fields: &StructuredFields,
     review: Review,
 ) -> Result<Memory> {
+    add_memory_planned(store, input, fields, review, &Plan::default())
+}
+
+/// [`add_memory_with`] and the links of `plan`, in one transaction: the
+/// memory, its index, every retirement and every link with its mirror land
+/// together or none does (card #1910). A link `plan` cannot write refuses the
+/// whole add.
+pub fn add_memory_linked(
+    store: &Store<'_>,
+    input: MemoryAddInput,
+    fields: &StructuredFields,
+    plan: &Plan,
+) -> Result<Memory> {
+    add_memory_planned(store, input, fields, Review::Schedule, plan)
+}
+
+fn add_memory_planned(
+    store: &Store<'_>,
+    input: MemoryAddInput,
+    fields: &StructuredFields,
+    review: Review,
+    plan: &Plan,
+) -> Result<Memory> {
     let supersedes = input.supersedes.clone();
     check_dead_end_source(store, fields.memory_type.as_deref(), &input.metadata)?;
     crate::mute::check_write(
@@ -76,12 +100,14 @@ pub(crate) fn add_memory_reviewing(
     // together or not at all, and each target is checked inside it, so no
     // other writer can change it between check and write (D193). Without,
     // the add stays the plain write it always was.
-    if supersedes.is_empty() && !numbering.needs_store() {
+    if supersedes.is_empty() && !numbering.needs_store() && plan.is_empty() {
         add.write(store, &[])?;
     } else {
         store.transaction(|tx| {
             crate::decision_ref::settle_in(tx, &numbering, &mut add.row)?;
-            add.write(tx, &supersedes)
+            add.write(tx, &supersedes)?;
+            let written = get_memory_by_id(tx, add.id())?.ok_or(StoreError::NotFound)?;
+            plan.add(tx, &written)
         })?;
     }
     add.finish(store)
@@ -283,7 +309,7 @@ impl PreparedAdd {
 
 /// Mark live memory `old` superseded by `new`, refusing one that is missing,
 /// deleted, already superseded or a project claim (claims are append-only).
-fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> {
+pub(crate) fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> {
     let target = get_memory_by_id(store, old)?.filter(|m| m.superseded_by.is_none());
     let Some(target) = target else {
         return Err(StoreError::Invalid(format!(
@@ -294,6 +320,22 @@ fn retire(store: &Store<'_>, old: &str, new: &str, now_iso: &str) -> Result<()> 
     // Before the flag, while `old` is still live: it leaves its partners.
     crate::contested::release(store, old)?;
     Memories::new(store).set_superseded_by(old, new, Some(now_iso))
+}
+
+/// `memory`'s version with its outgoing links: what `if_version` is checked
+/// against, so a replaced link set is a changed record
+/// ([`crate::version::of_linked`]).
+///
+/// # Errors
+///
+/// The store's error if the links cannot be read.
+pub fn version_of(store: &Store<'_>, memory: &Memory) -> Result<String> {
+    let links = crate::db::links::Links::new(store)
+        .from(&memory.id, None)?
+        .into_iter()
+        .map(|l| (l.rel, l.to_id))
+        .collect::<Vec<_>>();
+    Ok(crate::version::of_linked(memory, &links))
 }
 
 pub fn get_memory_by_id(store: &Store<'_>, id: &str) -> Result<Option<Memory>> {
@@ -490,6 +532,29 @@ pub fn update_memory_pausing(
     fields: &StructuredFields,
     after_read: &dyn Fn(),
 ) -> Result<UpdateOutcome> {
+    update_memory_planned(store, input, fields, after_read, &Plan::default())
+}
+
+/// [`update_memory_with`] and the links of `plan`, in one transaction: the
+/// version check, the edit, and every link replaced with its mirror land
+/// together or none does (card #1910). `plan` alone is a valid update. The
+/// memory returned is the one committed, links and mirrors included.
+pub fn update_memory_linked(
+    store: &Store<'_>,
+    input: &MemoryUpdateInput,
+    fields: &StructuredFields,
+    plan: &Plan,
+) -> Result<UpdateOutcome> {
+    update_memory_planned(store, input, fields, &|| {}, plan)
+}
+
+fn update_memory_planned(
+    store: &Store<'_>,
+    input: &MemoryUpdateInput,
+    fields: &StructuredFields,
+    after_read: &dyn Fn(),
+    plan: &Plan,
+) -> Result<UpdateOutcome> {
     let expect = crate::version::Expect::parse(input.if_version.as_deref(), false)?;
     // Read, check and write in one transaction (pack D122), so a writer
     // holding the same version cannot land between the check and the edit.
@@ -498,8 +563,16 @@ pub fn update_memory_pausing(
             return Ok(UpdateOutcome::NotFound);
         };
         after_read();
-        crate::version::check(expect.as_ref(), Some(&crate::version::of_memory(&stored)))?;
-        write_update(store, input, fields, &stored)
+        crate::version::check(expect.as_ref(), Some(&version_of(store, &stored)?))?;
+        let outcome = write_update(store, input, fields, &stored)?;
+        if plan.is_empty()
+            || !matches!(outcome, UpdateOutcome::Updated(_) | UpdateOutcome::NoFields)
+        {
+            return Ok(outcome);
+        }
+        let current = get_memory_by_id(store, &input.memory_id)?.ok_or(StoreError::NotFound)?;
+        plan.replace(store, &current)?;
+        Ok(UpdateOutcome::Updated(Box::new(stored)))
     })?;
     if !matches!(written, UpdateOutcome::Updated(_)) {
         return Ok(written);
@@ -637,7 +710,7 @@ fn write_update(
         verified_at: fields.verified_at.clone(),
         outcome: fields.outcome.clone(),
         project,
-        ..MemoryEdit::at(now)
+        ..MemoryEdit::at(now.clone())
     };
     let nothing_to_write = MemoryEdit {
         updated_at: edit.updated_at.clone(),
@@ -673,7 +746,12 @@ fn write_update(
     // Already inside the caller's transaction, so this joins it.
     store.atomically(|store| -> Result<()> {
         crate::history::capture_revision(store, &input.memory_id, &tracked, None)?;
-        Memories::new(store).apply_edit(&input.memory_id, &edit)
+        Memories::new(store).apply_edit(&input.memory_id, &edit)?;
+        // A wholesale metadata edit drops the `answers` mirror its links back.
+        if client_metadata.is_some() {
+            crate::link_write::restore_answers(store, &input.memory_id, &now)?;
+        }
+        Ok(())
     })?;
     // A memory made sensitive or quarantined leaves its partners' labels; a dismiss clears both sides.
     // An explicit dismiss wins: it clears both sides and keeps the pair.
@@ -1662,7 +1740,14 @@ pub(crate) fn resolve_narrowing(
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect();
+    let linked = crate::link_args::linked_members(
+        store,
+        &input.filters,
+        &input.scope,
+        input.include_sensitive,
+    )?;
     Ok(Some(Narrowing {
+        linked,
         tags,
         tag_match: input.filters.tag_mode,
         entity,
@@ -1813,6 +1898,14 @@ pub fn search_with_expansions(
     store: &Store<'_>,
     input: &MemorySearchInput,
 ) -> Result<MemorySearchResponse> {
+    // Links are not kept as history: a link filter reads the graph as it is
+    // now, so it cannot be asked about an earlier instant (card #1910).
+    if input.filters.links.is_some() && (input.as_of.is_some() || input.valid_at.is_some()) {
+        return Err(StoreError::Invalid(
+            "linked_to / linked_from read the current links and cannot be combined with as_of or valid_at"
+                .into(),
+        ));
+    }
     // A date phrase in the query becomes the window here, at the tool's
     // boundary, and nowhere deeper: saved searches, the brief and export call
     // the ranker directly and keep searching their text as written.

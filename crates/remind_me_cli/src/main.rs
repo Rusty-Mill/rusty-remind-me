@@ -1627,6 +1627,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::process::exit(1);
                 }
             },
+            "links" => match store_cmd::parse_links(&args[2..]) {
+                Ok(()) => {
+                    if store_cmd::links_dry_run(&db_path)? {
+                        std::process::exit(1);
+                    }
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            },
             "daemon" => daemon::command(&args[2..], &db_path)?,
             "projects" => run_projects(&args[2..], &db_path)?,
             // The hook-facing session commands (`session.rs`).

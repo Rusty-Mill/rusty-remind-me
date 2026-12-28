@@ -524,6 +524,24 @@ pub struct SearchFilters {
     /// An unknown value is refused, naming the allowed ones; blank is unset.
     #[serde(default)]
     pub memory_type: Option<String>,
+    /// The `linked_to` / `linked_from` filters (card #1910). Boxed: most
+    /// searches carry none, and this keeps the search op small.
+    #[serde(default, flatten)]
+    pub links: Option<Box<LinkFilter>>,
+}
+
+/// Search by record links: `linked_to` (the records the named record links
+/// to), `linked_from` (the records that link to it), each an id or a global
+/// D/Q number, narrowed by `link_rel`. A hidden or unknown record matches
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_rel: Option<String>,
 }
 
 fn default_include_expired() -> bool {

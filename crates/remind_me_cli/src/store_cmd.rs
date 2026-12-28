@@ -101,6 +101,39 @@ pub fn run(verb: &Verb, db_path: &Path) -> Result<bool, Box<dyn std::error::Erro
     Ok(failed)
 }
 
+pub const LINKS_USAGE: &str = "Usage:\n\
+  rusty-remind-me links backfill --dry-run\n\
+      Print, as JSON, the links the backfill would add from the stored answers,\n\
+      supersessions and capture ids, and the entries it would skip as dangling,\n\
+      ambiguous or invalid. Read-only. There is no apply: that needs its own go.";
+
+/// Accept only `backfill --dry-run`: the one links command there is.
+pub fn parse_links(args: &[String]) -> Result<(), String> {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["backfill", "--dry-run"] => Ok(()),
+        _ => Err(LINKS_USAGE.to_string()),
+    }
+}
+
+/// Print the dry-run plan; whether the store could not give one.
+pub fn links_dry_run(db_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    match store_tools::link_backfill_dry_run(db_path)? {
+        Some(plan) => {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            Ok(false)
+        }
+        None => {
+            eprintln!("this store has no links table yet; open it writable once, then retry");
+            Ok(true)
+        }
+    }
+}
+
 /// The outcome `admin backup` printed, from `path`.
 fn read_receipt(
     path: &Option<PathBuf>,
@@ -210,6 +243,14 @@ mod tests {
                 parse(&args(verb)).unwrap_err().contains("retired"),
                 "{verb:?}"
             );
+        }
+    }
+
+    #[test]
+    fn links_takes_backfill_dry_run_and_nothing_else() {
+        assert!(parse_links(&args(&["backfill", "--dry-run"])).is_ok());
+        for bad in [&["backfill"][..], &["backfill", "--apply"], &["undo"], &[]] {
+            assert_eq!(parse_links(&args(bad)).unwrap_err(), LINKS_USAGE);
         }
     }
 

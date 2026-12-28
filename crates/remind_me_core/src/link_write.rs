@@ -7,6 +7,9 @@
 //! [`drift`] reports a link whose mirror is missing, so a parity check can
 //! catch a writer that bypassed this function.
 //!
+//! Joins the caller's transaction when one is open, so a memory write and its
+//! links can land together or not at all.
+//!
 //! Core only: no tool arguments, no backfill, no read-side filtering of
 //! hidden endpoints (that is [`crate::links::visible_links`]).
 
@@ -169,7 +172,7 @@ fn check_answer_ends(decision: &Memory, question: &Memory) -> Result<String, Lin
 /// [`LinkError`] naming why; nothing is written.
 pub fn add(store: &Store<'_>, req: &Request<'_>) -> Result<Option<i64>, LinkError> {
     let rel = validate(req.from, req.rel, req.to)?;
-    store.transaction(|s| {
+    store.atomically(|s| {
         let from = live(s, req.from)?;
         let to = live(s, req.to)?;
         let mirror = match rel {
@@ -220,7 +223,7 @@ pub fn remove(
     if rel == Rel::Supersedes {
         return Err(LinkError::SupersessionStays);
     }
-    store.transaction(|s| {
+    store.atomically(|s| {
         if !Links::new(s).remove(from, rel.as_str(), to)? {
             return Ok(false);
         }
@@ -235,6 +238,81 @@ pub fn remove(
         }
         Ok(true)
     })
+}
+
+/// Make `decision_id`'s `metadata.answers` exactly the entries for `questions`,
+/// dropping any other, including entries no link backs yet (a store before
+/// backfill). For replacing the `answers` relation. Call inside the editing
+/// transaction.
+///
+/// # Errors
+///
+/// [`LinkError`] if a question has no exact entry, or the store fails.
+pub(crate) fn set_answers(
+    store: &Store<'_>,
+    decision_id: &str,
+    questions: &[String],
+    at: &str,
+) -> Result<(), LinkError> {
+    let memories = Memories::new(store);
+    let Some(decision) = memories.get_live(decision_id)? else {
+        return Ok(());
+    };
+    let mut entries = Vec::new();
+    for id in questions {
+        let question = live(store, id)?;
+        let entry = mirror_entry(&question)?;
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    if entries != answers_of(&decision) {
+        memories.set_metadata_local(decision_id, &with_answers(&decision, entries), at)?;
+    }
+    Ok(())
+}
+
+/// Put back any `answers` mirror entry `decision_id`'s links call for: an edit
+/// that replaced the decision's metadata wholesale drops them, and the links
+/// stay the truth. Call inside the editing transaction.
+///
+/// # Errors
+///
+/// The store's error if a read or write fails.
+pub(crate) fn restore_answers(
+    store: &Store<'_>,
+    decision_id: &str,
+    at: &str,
+) -> Result<(), StoreError> {
+    let memories = Memories::new(store);
+    let Some(decision) = memories.get_live(decision_id)? else {
+        return Ok(());
+    };
+    if decision.memory_type.as_deref() != Some(DECISION) {
+        return Ok(());
+    }
+    let mut held = answers_of(&decision);
+    let mut changed = false;
+    for link in Links::new(store).from(decision_id, Some(Rel::Answers.as_str()))? {
+        let Some(question) = memories.get_live(&link.to_id)? else {
+            continue;
+        };
+        let probe = Memory {
+            metadata: with_answers(&decision, held.clone()),
+            ..decision.clone()
+        };
+        if answered_by(&probe, &question) {
+            continue;
+        }
+        if let Ok(entry) = mirror_entry(&question) {
+            held.push(entry);
+            changed = true;
+        }
+    }
+    if changed {
+        memories.set_metadata_local(decision_id, &with_answers(&decision, held), at)?;
+    }
+    Ok(())
 }
 
 /// Take a question's `answers` mirror out of every decision that links to it,

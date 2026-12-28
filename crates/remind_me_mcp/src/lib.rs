@@ -116,6 +116,17 @@ const GET_IDS_MAX: usize = 20;
 
 /// `remind_me_get` with `memory_ids`: every memory found, plus the ids that
 /// were not, so one stale id does not fail the whole fetch.
+/// `links` and `linked_from` on a fetched memory: only ends the caller may
+/// read (record links, card #1910). A store that cannot read them (a snapshot
+/// from before links) leaves the fields off rather than failing the get.
+fn with_links(store: &remind_me_core::db::Store<'_>, value: &mut Value, id: &str) {
+    let gate = remind_me_core::link_view::Gate::default();
+    if let Ok(view) = remind_me_core::link_view::view(store, id, &gate) {
+        value["links"] = json!(view.links);
+        value["linked_from"] = json!(view.linked_from);
+    }
+}
+
 fn get_memories(store: &remind_me_core::db::Store<'_>, raw: &Value) -> Value {
     let ids: Option<Vec<&str>> = raw
         .as_array()
@@ -135,7 +146,9 @@ fn get_memories(store: &remind_me_core::db::Store<'_>, raw: &Value) -> Value {
         match queries::read_memory_by_id(store, id) {
             Ok(Some(mem)) => match references::memory_json(store, &mem) {
                 Ok(mut value) => {
-                    value["version"] = json!(remind_me_core::version::of_memory(&mem));
+                    value["version"] = json!(queries::version_of(store, &mem)
+                        .unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)));
+                    with_links(store, &mut value, &mem.id);
                     memories.push(value);
                 }
                 Err(e) => {
@@ -256,7 +269,9 @@ fn format_or(args: &serde_json::Value, default: ResponseFormat) -> ResponseForma
     }
 }
 
+use remind_me_core::db::StoreError;
 use remind_me_core::kinds::StructuredFields;
+use remind_me_core::link_args::LinkArgs;
 use remind_me_core::{
     backup, capture, consolidation::consolidate, context_brief, contradictions, db::queries,
     dbs_import, digest, duplicates, entity, entity_duplicates, export, history, importer,
@@ -935,20 +950,36 @@ impl McpServer {
 
                 let result = match handler.as_str() {
                     "remind_me_add" => {
+                        // Link arguments resolve first: a bad number refuses
+                        // the call before anything is stored.
+                        let linked = LinkArgs::parse(&args).and_then(|l| {
+                            let decision = args.get("memory_type").and_then(Value::as_str)
+                                == Some("decision");
+                            if l.answers_any() && !decision {
+                                return Err(StoreError::Invalid(
+                                    "answers: only a decision answers a question (memory_type decision)".into(),
+                                ));
+                            }
+                            l.resolve(&store)
+                        });
                         // The structured fields sit beside the input model, not
                         // in it, so both read from the same arguments.
                         let input = serde_json::from_value::<MemoryAddInput>(args.clone())
                             .and_then(|i| {
                                 serde_json::from_value::<StructuredFields>(args).map(|f| (i, f))
                             });
-                        match input {
-                            Ok((add_input, fields)) => {
-                                match queries::add_memory_with(&store, add_input, &fields) {
+                        match (input, linked) {
+                            (_, Err(e)) => {
+                                json!({ "isError": true, "content": [{ "type": "text", "text": store_error_text("Invalid input", &e) }] })
+                            }
+                            (Ok((add_input, fields)), Ok(plan)) => {
+                                match queries::add_memory_linked(&store, add_input, &fields, &plan)
+                                {
                                     Ok(mem) => {
                                         let check = contradictions::check_on_save(&store, &mem.id);
                                         let duplicates = duplicates::check_on_save(&store, &mem.id);
                                         json!({ "content": [{ "type": "text", "text": match format {
-    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates, version: remind_me_core::version::of_memory(&mem) }).unwrap(),
+    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates, version: queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)) }).unwrap(),
     ResponseFormat::Markdown => render::memory_stored(&mem) + &render::save_check(&check) + &render::duplicate_check(&duplicates),
 } }] })
                                     }
@@ -957,7 +988,7 @@ impl McpServer {
                                     }
                                 }
                             }
-                            Err(e) => {
+                            (Err(e), _) => {
                                 json!({ "isError": true, "content": [{ "type": "text", "text": format!("Invalid input: {}", e) }] })
                             }
                         }
@@ -982,8 +1013,11 @@ impl McpServer {
                         match queries::read_memory_by_id(&store, id) {
                             Ok(Some(mem)) => match references::memory_json(&store, &mem) {
                                 Ok(mut with_refs) => {
-                                    with_refs["version"] =
-                                        json!(remind_me_core::version::of_memory(&mem));
+                                    with_refs["version"] = json!(queries::version_of(&store, &mem)
+                                        .unwrap_or_else(|_| remind_me_core::version::of_memory(
+                                            &mem
+                                        )));
+                                    with_links(&store, &mut with_refs, &mem.id);
                                     if let Ok(Some(current)) =
                                         remind_me_core::temporal::current_id(&store, &mem)
                                     {
@@ -1034,13 +1068,40 @@ impl McpServer {
                         }
                     }
                     "remind_me_update" => {
+                        let linked = LinkArgs::parse(&args).and_then(|l| {
+                            let stored = args
+                                .get("memory_id")
+                                .and_then(Value::as_str)
+                                .map(|id| queries::get_memory_by_id(&store, id))
+                                .transpose()?
+                                .flatten();
+                            let kind = args
+                                .get("memory_type")
+                                .and_then(Value::as_str)
+                                .or_else(|| stored.as_ref().and_then(|m| m.memory_type.as_deref()));
+                            if l.answers_any() && kind != Some("decision") {
+                                return Err(StoreError::Invalid(
+                                    "answers: only a decision answers a question (memory_type decision)".into(),
+                                ));
+                            }
+                            l.resolve(&store)
+                        });
                         let input = serde_json::from_value::<MemoryUpdateInput>(args.clone())
                             .and_then(|i| {
                                 serde_json::from_value::<StructuredFields>(args).map(|f| (i, f))
                             });
-                        match input {
-                            Ok((update_input, fields)) => {
-                                match queries::update_memory_with(&store, &update_input, &fields) {
+                        match (input, linked) {
+                            (_, Err(e)) => {
+                                json!({ "isError": true, "content": [{ "type": "text", "text": store_error_text("Update error", &e) }] })
+                            }
+                            (Ok((update_input, fields)), Ok(plan)) => {
+                                let outcome = queries::update_memory_linked(
+                                    &store,
+                                    &update_input,
+                                    &fields,
+                                    &plan,
+                                );
+                                match outcome {
                                     Ok(UpdateOutcome::Updated(mem)) => {
                                         let check = contradictions::check_on_update(
                                             &store,
@@ -1048,8 +1109,8 @@ impl McpServer {
                                             &fields,
                                         );
                                         json!({ "content": [{ "type": "text", "text": match format {
-    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates: Default::default(), version: remind_me_core::version::of_memory(&mem) }).unwrap(),
-    ResponseFormat::Markdown => render::memory_updated(&mem) + &render::save_check(&check) + &format!("\n\nversion: `{}`", remind_me_core::version::of_memory(&mem)),
+    ResponseFormat::Json => serde_json::to_string_pretty(&SavedMemory { memory: &mem, check, duplicates: Default::default(), version: queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem)) }).unwrap(),
+    ResponseFormat::Markdown => render::memory_updated(&mem) + &render::save_check(&check) + &format!("\n\nversion: `{}`", queries::version_of(&store, &mem).unwrap_or_else(|_| remind_me_core::version::of_memory(&mem))),
 } }] })
                                     }
                                     Ok(UpdateOutcome::NotFound) => {
@@ -1079,7 +1140,7 @@ impl McpServer {
                                     }
                                 }
                             }
-                            Err(e) => {
+                            (Err(e), _) => {
                                 json!({ "isError": true, "content": [{ "type": "text", "text": format!("Invalid update input: {}", e) }] })
                             }
                         }
@@ -3137,6 +3198,9 @@ fn handler_table(req_id: Value) -> Value {
                             "valid_from": { "type": "string", "description": "RFC 3339 time the memory starts to hold; omit for always." },
                             "valid_until": { "type": "string", "description": "RFC 3339 time it stops holding; after it the memory ranks last and is marked expired." },
                             "outcome": { "type": "string", "enum": ["done", "abandoned", "reverted", "superseded", "carded"], "description": "Only for decision and action_item memories; prefer remind_me_resolve for an existing one." },
+                            "links": { "type": "array", "items": { "type": "object", "properties": { "rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"] }, "to": { "type": "string", "description": "A record id, or a global D/Q number." } }, "required": ["rel", "to"] }, "description": "Typed links from this memory to other live records. A number that names no live record, or several, refuses the whole call." },
+                            "answers": { "type": "array", "items": { "type": "string" }, "description": "Global question numbers (Q1048) this decision answers; also written into metadata.answers." },
+                            "source_dialog": { "type": "string", "description": "The id of the dialog record this memory came from." },
                             "supersedes": { "type": "array", "items": { "type": "string" }, "description": "IDs of live memories this one replaces, e.g. a contradiction_candidates id. Each is marked superseded by the new memory, in one transaction with the add; an id that is missing, deleted, already superseded or a project claim refuses the whole add." }
                         },
                         "required": ["content"]
@@ -3192,6 +3256,9 @@ fn handler_table(req_id: Value) -> Value {
                             "tags": { "type": "array", "items": { "type": "string" } },
                             "metadata": { "type": "object" },
                             "sensitive": { "type": "boolean", "description": "Set or clear the sensitive flag. Omit to leave it unchanged." },
+                            "links": { "type": "array", "items": { "type": "object", "properties": { "rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"] }, "to": { "type": "string", "description": "A record id, or a global D/Q number." } }, "required": ["rel", "to"] }, "description": "Replaces this memory's links of each relation named here, and leaves the other relations alone. A supersedes link is only ever added." },
+                            "answers": { "type": "array", "items": { "type": "string" }, "description": "Global question numbers (Q1048) this decision answers; replaces its answers links and its metadata.answers." },
+                            "source_dialog": { "type": "string", "description": "The id of the dialog record this memory came from; replaces its from_dialog link." },
                             "clear_superseded": { "type": "boolean", "default": false, "description": "Clear this memory's superseded_by flag, un-hiding it from search, entity, and subject/predicate lookups. Recovery path for a false-positive contradiction-supersession. Does not affect the memory that did the superseding." },
                             "memory_type": { "type": "string", "enum": ["decision", "action_item", "preference", "fact", "reference", "insight", "learning", "blocker", "work_log", "dead_end", "question", "unclassified"], "description": "Reclassify; a decision requires metadata.rationale (in this call or already stored)." },
                             "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "How far to trust this memory; scales its search ranking." },
@@ -3244,6 +3311,9 @@ fn handler_table(req_id: Value) -> Value {
                             "include_neighbors": { "type": "boolean", "default": false, "description": "Also surface adjacent chunks of the same source document" },
                             "expand_co_retrieval": { "type": "boolean", "default": false, "description": "Also surface memories frequently retrieved alongside these" },
                             "include_sensitive": { "type": "boolean", "default": false, "description": "Include memories marked sensitive. Off by default, so sensitive content never surfaces in an ordinary request." },
+                            "linked_to": { "type": "string", "description": "X (an id or a global D/Q number). A hidden or unknown record matches nothing. Reads the current links: refused with as_of or valid_at." },
+                            "linked_from": { "type": "string", "description": "Only memories that link to this record (an id or a global D/Q number). A hidden or unknown record matches nothing. Reads the current links: refused with as_of or valid_at." },
+                            "link_rel": { "type": "string", "enum": ["from_dialog", "answers", "supersedes", "derived_from", "relates_to"], "description": "With linked_to or linked_from: only links of this relation." },
                             "include_quarantined": { "type": "boolean", "default": false, "description": "Include quarantined memories (metadata.quarantined), held back as untrusted until a person releases them. Off by default." },
                             "bootstrap": { "type": "boolean", "default": false, "description": "Prepend the durable persona (L3) as context, whether or not it matches the query. Spends up to a quarter of token_budget; the rest still goes to the ranked results." },
                             "include_expired": { "type": "boolean", "default": true, "description": "Include memories whose valid_until has passed. They always rank after in-window ones; set false to drop them." },
@@ -7652,5 +7722,476 @@ mod structure_tests {
             json!({ "query": "", "since": "1d", "until": "2d" }),
         );
         assert!(is_error(&backwards) && text(&backwards).contains("must be after"));
+    }
+    #[test]
+    fn links_travel_through_add_update_get_and_search() {
+        let server = server();
+        let fact = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "zebra base fact" }),
+        ));
+        let note = call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "zebra note", "links": [{ "rel": "relates_to", "to": fact }] }),
+        );
+        assert!(!is_error(&note), "{}", text(&note));
+        let note = stored_id(&note);
+
+        // get shows both directions, by the name each end reads.
+        let got: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": note }),
+        )))
+        .unwrap();
+        assert_eq!(got["links"][0]["id"], fact.as_str());
+        assert_eq!(got["links"][0]["rel"], "relates_to");
+        let base: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": fact }),
+        )))
+        .unwrap();
+        assert_eq!(base["linked_from"][0]["id"], note.as_str());
+
+        // search filters by either end; an unknown record matches nothing.
+        let ids = |args: Value| -> Vec<String> {
+            let res: Value =
+                serde_json::from_str(&text(&call(&server, "remind_me_search", args))).unwrap();
+            res["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let q = |extra: Value| {
+            let mut a = json!({ "query": "zebra", "response_format": "json" });
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            a
+        };
+        assert_eq!(ids(q(json!({}))).len(), 2);
+        assert_eq!(ids(q(json!({ "linked_from": fact }))), vec![note.clone()]);
+        assert_eq!(
+            ids(q(json!({ "linked_to": note, "link_rel": "relates_to" }))),
+            vec![fact.clone()]
+        );
+        assert!(ids(q(json!({ "linked_to": "nope" }))).is_empty());
+
+        // update replaces only the relation it names.
+        let other = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "zebra other" }),
+        ));
+        let done = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": note, "links": [{ "rel": "relates_to", "to": other }] }),
+        );
+        assert!(!is_error(&done), "{}", text(&done));
+        let got: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": note }),
+        )))
+        .unwrap();
+        assert_eq!(got["links"].as_array().unwrap().len(), 1);
+        assert_eq!(got["links"][0]["id"], other.as_str());
+    }
+
+    #[test]
+    fn a_bad_link_refuses_the_add_and_stores_nothing() {
+        let server = server();
+        for args in [
+            json!({ "content": "a", "answers": ["Q1048"], "memory_type": "decision", "metadata": { "rationale": "r" } }),
+            json!({ "content": "a", "answers": ["Q1048"] }),
+            json!({ "content": "a", "source_dialog": "nope" }),
+            json!({ "content": "a", "links": [{ "rel": "likes", "to": "x" }] }),
+        ] {
+            let r = call(&server, "remind_me_add", args.clone());
+            assert!(is_error(&r), "{args}: {}", text(&r));
+        }
+        let all = call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "", "since": "1d", "response_format": "json" }),
+        );
+        assert!(text(&all).contains("\"returned\": 0"), "{}", text(&all));
+    }
+    /// What a caller sees of `id`'s links, and its version.
+    fn linked(server: &McpServer, id: &str) -> (Value, String) {
+        let got: Value = serde_json::from_str(&text(&call(
+            server,
+            "remind_me_get",
+            json!({ "memory_id": id }),
+        )))
+        .unwrap();
+        (
+            got["links"].clone(),
+            got["version"].as_str().unwrap().to_string(),
+        )
+    }
+
+    #[test]
+    fn a_link_that_fails_late_leaves_no_memory_edge_or_mirror() {
+        let server = server();
+        let fact = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi base" }),
+        ));
+
+        // Add: a valid first link, then a raw id that names nothing.
+        let r = call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi new", "links": [
+                { "rel": "relates_to", "to": fact }, { "rel": "relates_to", "to": "ghost" }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "kiwi", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+        assert_eq!(linked(&server, &fact).0, json!([]));
+        let base: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": fact }),
+        )))
+        .unwrap();
+        assert_eq!(base["linked_from"], json!([]));
+
+        // A link the relation refuses (answers needs a question), after a valid one.
+        let r = call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "kiwi decision", "memory_type": "decision",
+                    "metadata": { "rationale": "r" },
+                    "links": [{ "rel": "relates_to", "to": fact }, { "rel": "answers", "to": fact }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        assert_eq!(linked(&server, &fact).0, json!([]));
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "kiwi", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+    }
+
+    #[test]
+    fn a_failed_update_keeps_every_old_edge_and_the_memory() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum b" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "plum note", "links": [{ "rel": "relates_to", "to": a }] }),
+        ));
+        let before = linked(&server, &note);
+        for bad in [
+            // a valid new target, then a ghost: the old edge must survive
+            json!({ "links": [{ "rel": "relates_to", "to": b }, { "rel": "relates_to", "to": "ghost" }] }),
+            // a self link
+            json!({ "links": [{ "rel": "relates_to", "to": note }] }),
+            // content changes with a bad link: the content must not land
+            json!({ "content": "plum CHANGED", "links": [{ "rel": "relates_to", "to": "ghost" }] }),
+        ] {
+            let mut args = json!({ "memory_id": note });
+            args.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            let r = call(&server, "remind_me_update", args);
+            assert!(is_error(&r), "{}", text(&r));
+            assert_eq!(linked(&server, &note), before);
+        }
+        let got = text(&call(
+            &server,
+            "remind_me_get",
+            json!({ "memory_id": note }),
+        ));
+        assert!(
+            got.contains("plum note") && !got.contains("CHANGED"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn a_stale_version_refuses_a_links_only_update() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "fig a" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "fig note" }),
+        ));
+        let (_, version) = linked(&server, &note);
+        let ok = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": note, "if_version": version, "links": [{ "rel": "relates_to", "to": a }] }),
+        );
+        assert!(!is_error(&ok), "{}", text(&ok));
+        // The same, now stale, version.
+        let stale = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": note, "if_version": version, "links": [{ "rel": "relates_to", "to": a }] }),
+        );
+        assert!(is_error(&stale), "{}", text(&stale));
+        let (links, _) = linked(&server, &note);
+        assert_eq!(links.as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn two_replacements_from_one_version_conflict_and_keep_the_first() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date b" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "date note" }),
+        ));
+        let (_, read) = linked(&server, &note);
+        let set = |to: &str| {
+            call(
+                &server,
+                "remind_me_update",
+                json!({ "memory_id": note, "if_version": read, "links": [{ "rel": "relates_to", "to": to }] }),
+            )
+        };
+        let first = set(&a);
+        assert!(!is_error(&first), "{}", text(&first));
+        let second = set(&b);
+        assert!(is_error(&second), "{}", text(&second));
+        assert!(
+            text(&second).contains("current_version"),
+            "{}",
+            text(&second)
+        );
+        let (links, _) = linked(&server, &note);
+        assert_eq!(links.as_array().unwrap().len(), 1);
+        assert_eq!(links[0]["id"], a.as_str());
+    }
+
+    #[test]
+    fn an_explicit_from_dialog_must_name_a_dialog() {
+        let server = server();
+        let fact = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "pear fact" }),
+        ));
+        let note = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "pear note" }),
+        ));
+        for args in [
+            json!({ "content": "x", "links": [{ "rel": "from_dialog", "to": fact }] }),
+            json!({ "memory_id": note, "links": [{ "rel": "from_dialog", "to": fact }] }),
+        ] {
+            let tool = if args.get("memory_id").is_some() {
+                "remind_me_update"
+            } else {
+                "remind_me_add"
+            };
+            let r = call(&server, tool, args.clone());
+            assert!(is_error(&r), "{args}: {}", text(&r));
+        }
+        assert_eq!(linked(&server, &note).0, json!([]));
+    }
+    #[test]
+    fn the_link_filter_applies_before_the_limit() {
+        let server = server();
+        let anchor = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "quince anchor" }),
+        ));
+        for n in 0..5 {
+            call(
+                &server,
+                "remind_me_add",
+                json!({ "content": format!("quince filler {n}") }),
+            );
+        }
+        let linked_one = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "quince linked", "links": [{ "rel": "relates_to", "to": anchor }] }),
+        ));
+        let res: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "quince", "limit": 1, "linked_to": linked_one, "response_format": "json" }),
+        )))
+        .unwrap();
+        assert_eq!(res["memories"][0]["id"], anchor.as_str(), "{res}");
+        let res: Value = serde_json::from_str(&text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "quince", "limit": 1, "linked_from": anchor, "response_format": "json" }),
+        )))
+        .unwrap();
+        assert_eq!(res["memories"][0]["id"], linked_one.as_str(), "{res}");
+    }
+    /// A server whose store already holds synthetic numbered records.
+    fn seeded(rows: &[(&str, &str, &str, bool)]) -> McpServer {
+        use remind_me_core::db::memories::{Memories, NewMemory};
+        let db = Database::open_in_memory().unwrap();
+        {
+            let store = db.store();
+            for (id, kind, reference, sensitive) in rows {
+                let mut row =
+                    NewMemory::new(*id, format!("{id} seeded"), "2026-12-28T00:00:00+00:00");
+                row.memory_type = (*kind).to_string();
+                row.sensitive = *sensitive;
+                let key = if *kind == "question" {
+                    "question_ref"
+                } else {
+                    "decision_ref"
+                };
+                row.metadata = json!({ key: reference });
+                Memories::new(&store).insert(&row).unwrap();
+            }
+        }
+        McpServer::new(db)
+    }
+
+    #[test]
+    fn a_hidden_number_refuses_exactly_like_an_absent_one() {
+        let server = seeded(&[
+            ("qh", "question", "Q1048", true),
+            ("dh", "decision", "D1300", true),
+            ("qv", "question", "Q1050", false),
+            ("qd1", "question", "Q1060", false),
+            ("qd2", "question", "Q1060", true),
+        ]);
+        let refusal = |args: Value| {
+            let r = call(&server, "remind_me_add", args);
+            assert!(is_error(&r), "{}", text(&r));
+            text(&r)
+        };
+        let add_links =
+            |to: &str| json!({ "content": "probe", "links": [{ "rel": "relates_to", "to": to }] });
+        // Hidden and absent numbers read alike, naming only what was written.
+        for (hidden, absent) in [("Q1048", "Q1999"), ("D1300", "D1999")] {
+            let h = refusal(add_links(hidden));
+            let a = refusal(add_links(absent));
+            assert_eq!(h.replace(hidden, "X"), a.replace(absent, "X"));
+            assert!(!h.contains("qh") && !h.contains("dh"), "{h}");
+        }
+        let h = refusal(
+            json!({ "content": "probe", "memory_type": "decision", "metadata": { "rationale": "r" }, "answers": ["Q1048"] }),
+        );
+        assert!(h.contains("Q1048") && !h.contains("qh"), "{h}");
+        // One readable holder and one hidden holder: the readable one answers.
+        let ok = call(&server, "remind_me_add", add_links("Q1060"));
+        assert!(!is_error(&ok), "{}", text(&ok));
+        // A visible one is fine, and nothing was stored by the refusals.
+        let found = text(&call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "probe", "response_format": "json" }),
+        ));
+        assert!(found.contains("\"returned\": 1"), "{found}");
+        // Only the result set is compared: the response also carries timings.
+        let search = |to: &str| {
+            let res: Value = serde_json::from_str(&text(&call(
+                &server,
+                "remind_me_search",
+                json!({ "query": "seeded", "linked_from": to, "include_sensitive": false, "response_format": "json" }),
+            )))
+            .unwrap();
+            (res["memories"].clone(), res["total_candidates"].clone())
+        };
+        assert_eq!(search("Q1048"), search("Q1999"));
+    }
+
+    #[test]
+    fn a_superseded_record_cannot_supersede_back() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "cycle a" }),
+        ));
+        let b = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "cycle b", "links": [{ "rel": "supersedes", "to": a }] }),
+        ));
+        let r = call(
+            &server,
+            "remind_me_update",
+            json!({ "memory_id": a, "links": [{ "rel": "supersedes", "to": b }] }),
+        );
+        assert!(is_error(&r), "{}", text(&r));
+        assert_eq!(linked(&server, &a).0, json!([]));
+    }
+    #[test]
+    fn a_link_filter_is_refused_with_a_historical_search() {
+        let server = server();
+        let a = stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "mango a" }),
+        ));
+        stored_id(&call(
+            &server,
+            "remind_me_add",
+            json!({ "content": "mango b", "links": [{ "rel": "relates_to", "to": a }] }),
+        ));
+        for filter in [json!({ "linked_from": a }), json!({ "linked_to": a })] {
+            for when in [
+                json!({ "as_of": "1h" }),
+                json!({ "valid_at": "2026-01-01T00:00:00Z" }),
+            ] {
+                let mut args = json!({ "query": "mango" });
+                let o = args.as_object_mut().unwrap();
+                o.extend(filter.as_object().unwrap().clone());
+                o.extend(when.as_object().unwrap().clone());
+                let r = call(&server, "remind_me_search", args);
+                assert!(is_error(&r), "{}", text(&r));
+                assert!(text(&r).contains("current links"), "{}", text(&r));
+            }
+        }
+        // Without a time argument the same filter works.
+        let ok = call(
+            &server,
+            "remind_me_search",
+            json!({ "query": "mango", "linked_from": a }),
+        );
+        assert!(!is_error(&ok), "{}", text(&ok));
     }
 }
