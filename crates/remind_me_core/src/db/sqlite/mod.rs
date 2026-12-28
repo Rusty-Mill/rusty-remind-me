@@ -264,6 +264,39 @@ impl SqliteTables {
         })
     }
 
+    /// The database in `dir` for a read-only check: opened `READ_ONLY` the
+    /// way [`integrity_findings`] does, so a WAL beside it is read, not
+    /// refused. `None` when it has no `links` table (a snapshot from before
+    /// links, which holds none). Nothing is created or verified.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] if the file cannot be opened or read.
+    pub fn open_for_link_check(dir: &Path) -> Result<Option<Self>> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(dir.join(FILE), flags).map_err(sqlite_error)?;
+        let has_links: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'links'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlite_error)?;
+        if has_links == 0 {
+            return Ok(None);
+        }
+        conn.execute_batch("PRAGMA query_only = ON;")
+            .map_err(sqlite_error)?;
+        Ok(Some(Self {
+            conn,
+            failed: false,
+            poisoned: false,
+            read_only: true,
+        }))
+    }
+
     fn with_schema(conn: Connection) -> Result<Self> {
         for schema in SCHEMAS {
             conn.execute_batch(schema).map_err(sqlite_error)?;

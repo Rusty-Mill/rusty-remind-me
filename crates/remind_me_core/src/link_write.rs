@@ -10,7 +10,7 @@
 //! Core only: no tool arguments, no backfill, no read-side filtering of
 //! hidden endpoints (that is [`crate::links::visible_links`]).
 
-use crate::db::links::{Links, NewLink};
+use crate::db::links::{Link, Links, NewLink};
 use crate::db::memories::Memories;
 use crate::db::{Store, StoreError};
 use crate::decision_ref::Log;
@@ -273,47 +273,64 @@ pub struct Drift {
     pub why: &'static str,
 }
 
-/// Links of `store` whose mirror disagrees. Records with no link are not
-/// drift: filling those in is the backfill's job.
+/// Why `link` and its ends disagree, if they do: an end that is not a live
+/// record, or a mirror that is missing.
+fn disagreement(store: &Store<'_>, l: &Link) -> Result<Option<&'static str>, StoreError> {
+    let memories = Memories::new(store);
+    let (Some(from), Some(to)) = (memories.get_live(&l.from_id)?, memories.get_live(&l.to_id)?)
+    else {
+        return Ok(Some("an end is not a live record"));
+    };
+    Ok(match Rel::parse(&l.rel) {
+        Some(Rel::Supersedes) if to.superseded_by.as_deref() != Some(l.from_id.as_str()) => {
+            Some("superseded_by does not point at the superseder")
+        }
+        Some(Rel::Answers) if !answered_by(&from, &to) => {
+            Some("metadata.answers does not name the question")
+        }
+        _ => None,
+    })
+}
+
+fn collect(store: &Store<'_>, links: Vec<Link>) -> Result<Vec<Drift>, StoreError> {
+    let mut out = Vec::new();
+    for l in links {
+        if let Some(why) = disagreement(store, &l)? {
+            out.push(Drift {
+                from: l.from_id,
+                rel: l.rel,
+                to: l.to_id,
+                why,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Links leaving `from_ids` whose mirror disagrees. Records with no link are
+/// not drift: filling those in is the backfill's job.
 ///
 /// # Errors
 ///
 /// The store's error if a read fails.
 pub fn drift(store: &Store<'_>, from_ids: &[String]) -> Result<Vec<Drift>, StoreError> {
     let links = Links::new(store);
-    let memories = Memories::new(store);
-    let mut out = Vec::new();
+    let mut found = Vec::new();
     for id in from_ids {
-        for l in links.from(id, None)? {
-            let why = match Rel::parse(&l.rel) {
-                Some(Rel::Supersedes) => match memories.get_live(&l.to_id)? {
-                    Some(to) if to.superseded_by.as_deref() != Some(l.from_id.as_str()) => {
-                        Some("superseded_by does not point at the superseder")
-                    }
-                    _ => None,
-                },
-                Some(Rel::Answers) => {
-                    let (d, q) = (memories.get_live(&l.from_id)?, memories.get_live(&l.to_id)?);
-                    match (d, q) {
-                        (Some(d), Some(q)) if !answered_by(&d, &q) => {
-                            Some("metadata.answers does not name the question")
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            if let Some(why) = why {
-                out.push(Drift {
-                    from: l.from_id,
-                    rel: l.rel,
-                    to: l.to_id,
-                    why,
-                });
-            }
-        }
+        found.extend(links.from(id, None)?);
     }
-    Ok(out)
+    collect(store, found)
+}
+
+/// The parity check: every link in the store, so a link left dangling by a
+/// delete that bypassed [`crate::db::queries::delete_memory`] (a sync-delivered
+/// tombstone, say) is found too.
+///
+/// # Errors
+///
+/// The store's error if a read fails.
+pub fn parity(store: &Store<'_>) -> Result<Vec<Drift>, StoreError> {
+    collect(store, Links::new(store).all()?)
 }
 
 #[cfg(test)]
@@ -536,6 +553,19 @@ mod tests {
         assert!(Links::new(&s).from("d", None).unwrap().is_empty());
         assert!(Links::new(&s).to("q1", None).unwrap().is_empty());
         assert!(drift(&s, &["d".into()]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_question_removed_around_delete_memory_leaves_a_dangling_link_the_parity_check_finds() {
+        let db = db();
+        let s = db.store();
+        add(&s, &req("d1", "answers", "q1")).unwrap();
+        assert!(parity(&s).unwrap().is_empty());
+        // What a sync-delivered tombstone does: the row goes, the link stays.
+        assert!(Memories::new(&s).delete_live("q1", Some(T2)).unwrap());
+        let found = parity(&s).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].why, "an end is not a live record");
     }
 
     #[test]

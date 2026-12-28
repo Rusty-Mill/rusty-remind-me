@@ -93,6 +93,14 @@ impl LinkStore for SqliteTables {
         )
     }
 
+    fn all_links(&self) -> Result<Vec<Link>> {
+        self.all(
+            &format!("SELECT {COLUMNS} FROM links ORDER BY created_at, id"),
+            [],
+            link,
+        )
+    }
+
     fn unlink_record(&mut self, record_id: &str) -> Result<usize> {
         self.exec(
             "DELETE FROM links WHERE from_id = ?1 OR to_id = ?1",

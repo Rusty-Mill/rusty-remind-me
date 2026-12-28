@@ -22,11 +22,12 @@ use crate::db::sqlite::{
     integrity_findings, memory_count, SqliteArtifacts, SqliteDialogs, ARTIFACTS_FILE, DIALOGS_FILE,
     FILE,
 };
-use crate::db::{store_kind::sqlite_dir, Result, StoreError};
+use crate::db::{store_kind::sqlite_dir, Database, Result, StoreError};
 use crate::dialog_backup::{
     flush_parent, io_error, make_staging, partial_of, rename_new, sync_dir, unsupported,
     NO_REPLACE_RENAME,
 };
+use crate::link_write;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -120,7 +121,23 @@ pub fn check_main(dir: &Path) -> Result<FileCheck> {
         }
         Err(e) => out.add(format!("{}: {e}", file.display())),
     }
+    link_findings(dir, &mut out);
     Ok(out)
+}
+
+/// Parity of the record links (card #1910): a link whose end is gone, or
+/// whose mirror (`superseded_by`, `metadata.answers`) disagrees. A store
+/// that cannot be read is a finding, never a silent pass; one with no links
+/// table (older than links) holds none.
+fn link_findings(dir: &Path, out: &mut FileCheck) {
+    let checked = Database::open_for_link_check(dir)
+        .and_then(|db| db.map_or(Ok(Vec::new()), |db| link_write::parity(&db.store())));
+    match checked {
+        Ok(drift) => drift.into_iter().for_each(|d| {
+            out.add(format!("link {} {} {}: {}", d.from, d.rel, d.to, d.why));
+        }),
+        Err(e) => out.add(format!("links not checked: {e}")),
+    }
 }
 
 /// One companion package as `backup` has it, against what the backup run
@@ -564,6 +581,52 @@ mod tests {
         assert_eq!(report.dialogs.unwrap().rows, 2);
         assert_eq!(report.artifacts.unwrap().rows, 1);
         assert_eq!(report.docs.unwrap().rows, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dangling_or_unmirrored_link_is_a_finding() {
+        use crate::db::links::{Links, NewLink};
+        let root = scratch("links");
+        let db = node(&root);
+        {
+            let live = Database::open(&db).unwrap();
+            let s = live.store();
+            let link = |from, rel, to| {
+                let new = NewLink {
+                    from_id: from,
+                    rel,
+                    to_id: to,
+                    created_at: "2026-12-02T00:00:00Z",
+                    written_by: "test",
+                    note: None,
+                };
+                Links::new(&s).insert(&new).unwrap();
+            };
+            link("m1", "relates_to", "m2"); // fine: no mirror
+            link("m1", "supersedes", "m2"); // mirror missing
+            link("m1", "relates_to", "gone"); // dangling
+        }
+        let report = check_main(&sqlite_dir(&db)).unwrap();
+        assert_eq!(report.finding_count, 2, "{report:?}");
+        assert!(report.findings.iter().any(|f| f.contains("superseded_by")));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.contains("not a live record")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_snapshot_from_before_links_has_none_to_check() {
+        let root = scratch("prelinks");
+        let db = node(&root);
+        let file = sqlite_dir(&db).join(crate::db::sqlite::FILE);
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch("DROP TABLE links;")
+            .unwrap();
+        assert_eq!(check(&db).unwrap().findings(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

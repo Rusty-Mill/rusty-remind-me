@@ -467,6 +467,54 @@ fn public_rows_carry_no_source_pointer_tag_or_rejected_cell() {
 }
 
 #[test]
+fn a_from_dialog_link_never_reaches_a_generated_file() {
+    use remind_me_core::db::links::{Links, NewLink};
+    let db = Database::open_in_memory().expect("database");
+    {
+        let store = db.store();
+        let memories = Memories::new(&store);
+        let mut d1 = decision("mem_aaa111", "Keep one log", "2026-11-01T10:00:00Z");
+        d1.metadata = json!({ "decision_ref": "D1", "rationale": "one home" });
+        memories.insert(&d1).expect("insert");
+        memories
+            .insert(&decision(
+                "mem_dialog9",
+                "the dialog",
+                "2026-11-01T09:00:00Z",
+            ))
+            .expect("insert");
+        let link = NewLink {
+            from_id: "mem_aaa111",
+            rel: "from_dialog",
+            to_id: "mem_dialog9",
+            created_at: "2026-11-01T10:00:00Z",
+            written_by: "test",
+            note: Some("secret-note-xyz"),
+        };
+        Links::new(&store).insert(&link).expect("link");
+    }
+    for template in ["decisions", "questions"] {
+        let out = render(&db, template, "p");
+        for leaked in [
+            "mem_dialog9",
+            "mem_aaa111",
+            "from_dialog",
+            "secret-note-xyz",
+        ] {
+            assert!(!out.contains(leaked), "{template} leaked {leaked}: {out}");
+        }
+    }
+    let log = export(&db, true);
+    assert!(
+        log.contains("Keep one log"),
+        "the export is not empty: {log}"
+    );
+    for leaked in ["mem_dialog9", "from_dialog", "secret-note-xyz"] {
+        assert!(!log.contains(leaked), "leaked {leaked}: {log}");
+    }
+}
+
+#[test]
 fn a_superseded_row_names_its_replacement_by_number_only() {
     let db = Database::open_in_memory().expect("database");
     {
