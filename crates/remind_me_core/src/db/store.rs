@@ -74,6 +74,29 @@ impl<'a> Store<'a> {
         Ok(done)
     }
 
+    /// Run `work`, a set of reads, against one state of the store: no other
+    /// thread writes between them. Opens no SQL transaction (a read-only
+    /// node can use it), and inside a transaction this thread already holds
+    /// it is just `work`. Writes made inside are not undone on error.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `work` returns, or [`StoreError`] if the store is failed
+    /// closed.
+    pub fn read_consistent<T, E>(
+        &self,
+        work: impl FnOnce(&Store<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        if self.backend.held_here() {
+            return work(self);
+        }
+        let _hold = self.backend.hold()?;
+        work(self)
+    }
+
     /// Run `work` atomically: inside the transaction this thread already
     /// has open, whose outcome its writes then share, or else as a
     /// transaction of its own ([`Store::transaction`]). For a write that

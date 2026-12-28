@@ -81,6 +81,8 @@ pub mod image_import;
 pub mod import_paths;
 pub mod importer;
 pub mod kinds;
+pub mod link_backfill;
+pub mod link_view;
 pub mod link_write;
 pub mod links;
 pub mod maintenance;
