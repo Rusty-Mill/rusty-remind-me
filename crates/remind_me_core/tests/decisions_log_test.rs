@@ -492,12 +492,30 @@ fn a_from_dialog_link_never_reaches_a_generated_file() {
             note: Some("secret-note-xyz"),
         };
         Links::new(&store).insert(&link).expect("link");
+        memories
+            .insert(&question(
+                "mem_qqq1",
+                "mill",
+                "Q1048",
+                "2026-11-01T09:30:00Z",
+            ))
+            .expect("insert");
+        let from_question = NewLink {
+            from_id: "mem_qqq1",
+            ..link
+        };
+        Links::new(&store).insert(&from_question).expect("link");
     }
-    for template in ["decisions", "questions"] {
-        let out = render(&db, template, "p");
+    for (template, shown) in [
+        ("decisions", "Keep one log"),
+        ("questions", "Is Q1048 settled?"),
+    ] {
+        let out = render(&db, template, "mill");
+        assert!(out.contains(shown), "{template} shows its record: {out}");
         for leaked in [
             "mem_dialog9",
             "mem_aaa111",
+            "mem_qqq1",
             "from_dialog",
             "secret-note-xyz",
         ] {
