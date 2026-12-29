@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-29 — the connector's health check names the commit
+
+### Added
+- The remote connector's unauthenticated `GET /health` returns `commit` beside `status`, so the public address shows which build is running.
+
 ## 2026-12-28 — see which commit is running
 
 ### Added
