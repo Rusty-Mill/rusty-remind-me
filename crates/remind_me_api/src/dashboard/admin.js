@@ -90,6 +90,7 @@ function serverPage() {
     s && h("div", { class: "grid2" },
       h("section", { class: "panel" }, h("h3", null, "Status"), h("div", { class: "kv" },
         kv("Version", s.version),
+        kv("Commit", s.commit),
         kv("Memories", s.memory_count),
         kv("Schema", s.schema_version, s.schema_current ? " (current)" : h("b", { style: "color:var(--red)" }, " not current: this build expects " + s.expected_schema_version)),
         subsystem("Scheduler", s.scheduler), subsystem("Watcher", s.watcher),

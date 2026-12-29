@@ -2,6 +2,11 @@
 
 Dated entries, newest first. One entry per merged pull request.
 
+## 2026-12-28 — see which commit is running
+
+### Added
+- The build records its git commit. `rusty-remind-me --version` prints it, the Admin page and `remind_me_server_status` show it, and the unauthenticated `GET /health` returns it as `commit`. A build that is not this workspace's own git checkout says `unknown`; uncommitted edits are not detected.
+
 ## 2026-12-28 — follow a wiki compile while it runs
 
 ### Added

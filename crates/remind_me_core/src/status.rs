@@ -68,6 +68,8 @@ pub struct ServerStatus {
     /// fact a session otherwise has no way to observe — the reference makes the
     /// same argument for putting it on the first line of its own status output.
     pub version: String,
+    /// The git commit that build came from, or `unknown`.
+    pub commit: String,
     /// The live store: the engine directory (`memory.engine`). `None` for an
     /// in-memory database.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,6 +160,7 @@ pub fn server_status(store: &Store<'_>) -> Result<ServerStatus> {
 
     Ok(ServerStatus {
         version: crate::updater::INSTALLED_VERSION.to_string(),
+        commit: crate::updater::BUILD_COMMIT.to_string(),
         database_path: database_path.map(|p| p.display().to_string()),
         database_exists,
         legacy_db_present,
