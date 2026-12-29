@@ -820,7 +820,7 @@ surfaces):
 
 | Method | Endpoint | Description |
 | ------ | -------- | ----------- |
-| `GET` | `/health` | Server health check — `{"status": "ok", "version": "0.5.0", "commit": "9a3b5c766"}` (`commit` is `unknown` for a build outside a git checkout) |
+| `GET` | `/health` | Server health check — `{"status": "ok", "version": "0.5.0", "commit": "9a3b5c766"}` (`commit` is `unknown` for a build outside a git checkout). The remote connector's `/health` returns `status` and `commit` |
 | `GET` | `/api/stats` | Dashboard-level memory statistics |
 | `GET` | `/api/candidates` | Held-back decision and question candidates from the daily run, stated before inferred (`?project=` narrows). Needs a credential of scope `read-write` or `admin` (401 with no key configured, 403 for a `read` key). Read-only: keep and drop are the `candidates` CLI |
 | `GET` | `/api/memories` | List memories |

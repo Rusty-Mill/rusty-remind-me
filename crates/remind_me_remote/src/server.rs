@@ -95,8 +95,14 @@ pub fn warn_if_widened(host: &str, port: u16) {
     }
 }
 
+/// Unauthenticated liveness probe. The commit is the one thing it says about
+/// itself: this is the public address, so it is where "did the merge reach
+/// the host" gets asked.
 async fn health() -> impl IntoResponse {
-    Json(json!({ "status": "ok" }))
+    Json(json!({
+        "status": "ok",
+        "commit": remind_me_core::updater::BUILD_COMMIT,
+    }))
 }
 
 /// Build the full router: `GET /health` unauthenticated, `/mcp` (plus
