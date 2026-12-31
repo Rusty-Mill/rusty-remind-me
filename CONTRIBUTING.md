@@ -7,7 +7,7 @@ Thank you for contributing to `rusty_remind_me`! This document outlines our deve
 ## 1. Development Setup
 
 ### Prerequisites
-- **Rust Toolchain**: pinned in `rust-toolchain.toml` (kept in step with rusty_mill's, whose crates this builds against); `rust-version` 1.89 is the declared floor.
+- **Rust Toolchain**: pinned in `rust-toolchain.toml` (kept in step with rusty_mill's, whose crates this builds against); `rust-version` 1.89 is the declared floor. Use 1.98.1 to match CI.
 
 ### Local Workspace Setup
 Run cargo from the repository root; `--workspace` is this product's five crates (`remind_me_core`, `remind_me_mcp`, `remind_me_api`, `remind_me_remote`, and the `rusty-remind-me` CLI in `crates/remind_me_cli`). Monorepo crates (`rusty_mcp_server`, `rusty_tokio`, …) are git dependencies on `Rusty-Mill/rusty_mill`, all pinned to one `libs-*` tag in the root `Cargo.toml`. To move to a newer tag, change it there, run `cargo update`, and open a PR; a fix needed in one of those crates lands in rusty_mill first (its ADR-0013).
@@ -44,7 +44,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ### Key Coding Conventions
 1. **Zero Warnings**: All code should compile cleanly without warnings.
 2. **Error Handling**: Use explicit `thiserror` and `Result<T, E>` types instead of `.unwrap()` or `.expect()` in non-test code.
-3. **Thread Safety**: Any database access across threads must acquire a lock via `db.conn()` (a `parking_lot::Mutex<Connection>` guard — see `ARCHITECTURE.md` §6). Most background work in this workspace is plain OS threads (`std::thread::Builder::spawn`), not `tokio` tasks; `remind_me_remote` is the one crate that runs on `tokio`.
+3. **Thread safety**. Keep the handle from `Database::store()` scoped to the operation. Pass it into helpers to avoid relocking. See [concurrency](ARCHITECTURE.md#6-concurrency) for background access.
 4. **Preserve Comments & Docstrings**: Maintain architectural comments explaining mathematical formulas (e.g. ACT-R decay and RRF scoring).
 
 ---
@@ -74,17 +74,9 @@ Use `crate::test_env::set_var` / `remove_var` (`crates/remind_me_core/src/test_e
 
 ---
 
-## 4. The Rusty Mill Ecosystem — Siblings, Not Dependencies (Yet)
+## 4. Rusty Mill dependencies
 
-Every crate in this product once listed the `rusty_*` "Rusty Mill" crates
-(`rusty_tokio`, `rusty-db`, `rusty_json`, `rusty-search`, `rusty_http`,
-`rusty_lines`, `rusty_term`, `rusty_time`, `rusty_config`) as
-`../Rusty_Mill/...` path dependencies against a monorepo that did not exist
-at those paths — the workspace failed to load, and not one source file
-actually called into any of them. They were removed.
-
-That monorepo now exists, and this product depends on it from outside.
-**Still do not add a `rusty_*` crate speculatively.** If a real call site
+**Do not add a `rusty_*` crate speculatively.** If a real call site
 needs a capability one of them provides, add it to the root
 `[workspace.dependencies]` with the same `git` URL and `tag` as the others
 (rusty_mill ADR-0013) and use it via `crate.workspace = true`. The layer rule
@@ -99,4 +91,4 @@ Before submitting a Pull Request:
 - [ ] `cargo check --workspace` compiles cleanly.
 - [ ] `cargo test --workspace` passes all unit and integration tests.
 - [ ] `cargo fmt --all` formats all code files.
-- [ ] Documentation in `README.md` and `ARCHITECTURE.md` is updated if API signatures or CLI subcommands changed.
+- [ ] The relevant [documentation](docs/README.md) is updated if API signatures or CLI subcommands changed.

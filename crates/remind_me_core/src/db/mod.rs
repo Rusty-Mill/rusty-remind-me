@@ -1,10 +1,5 @@
-//! The node's store: the engine tables (ADR-0023, ADR-0025) behind one
-//! [`Database`], and the repositories every caller reads and writes through.
-//!
-//! The database is still named by the path of the old SQLite `memory.db`:
-//! the engine directory stands beside it (`memory.engine`), and a file with
-//! no directory yet is copied onto the engine on the first open
-//! (`db::legacy_sqlite`, `db::engine::copy`), then never opened again.
+//! SQLite storage behind per-group repositories (ADR-0035). The memory.db
+//! locator selects memory.sqlite/ beside it. Legacy-only nodes need migration.
 
 pub mod archives;
 #[doc(hidden)]
@@ -73,9 +68,7 @@ const LEGACY_UNDERSCORE_DIR_NAME: &str = ".remind_me";
 ///
 /// # Why this honours a variable belonging to another implementation
 ///
-/// ARCHITECTURE.md Tenet 3 promises drop-in interoperability with `remind_me`,
-/// and the schema delivers it — both sides read and write each other's rows in
-/// one v29 file. Locating that file was the part that did not work.
+/// Keep the historical path precedence so clients select the same node.
 ///
 /// Before this, the port read only `REMIND_ME_DB_PATH`, which appears nowhere
 /// in the reference, and defaulted to `remind_me.db` *relative to the current
@@ -206,9 +199,7 @@ fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// The engine directory that holds the store of the database at `path`:
-/// `memory.db` has `memory.engine`. The file itself is the old SQLite store,
-/// copied onto the engine on the first open and never opened again.
+/// Retired engine directory checked before creating a new SQLite node.
 pub fn engine_dir(path: &Path) -> PathBuf {
     path.with_extension("engine")
 }
@@ -236,7 +227,7 @@ fn present(p: &Path) -> Result<bool> {
     }
 }
 
-/// The node's store: its backend (the engine tables, in production), the
+/// The node's store: its backend (SQLite in production), the
 /// process-wide lock, and the file it stands beside.
 pub struct Database {
     /// Taken by [`Database::store`], so one caller runs at a time, as the
@@ -256,20 +247,15 @@ impl Database {
         Self::open_backend(Box::new(sqlite::SqliteTables::open_in_memory()?), None)
     }
 
-    /// The database named by `path`, the old SQLite file's path: its store
-    /// is the engine directory beside it (see [`engine_dir`]), created on
-    /// the first open. A SQLite file there with no engine directory yet is
-    /// copied onto the engine first, verified, and left as it was.
+    /// Open the SQLite store beside the locator. Default mode creates a new
+    /// store only if no current or legacy paths exist.
     ///
     /// `:memory:`, SQLite's name for a database with no file, opens an
     /// in-memory database.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Engine`] if another process holds the directory (the
-    /// store daemon, usually) or a table cannot be opened;
-    /// [`StoreError::Invalid`] when the copy refused a row or the file is at
-    /// a schema version the copy does not read, leaving the file as it was.
+    /// Returns an error for unavailable, incomplete or incompatible stores.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
         if path == Path::new(":memory:") {
