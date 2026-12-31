@@ -16,6 +16,8 @@ fn seeded(name: &str, seed: impl FnOnce(&Store<'_>)) -> (ApiServer, std::path::P
 
 fn row(store: &Store<'_>, id: &str, at: &str, edit: impl FnOnce(&mut NewMemory)) {
     let mut row = NewMemory::new(id, format!("memory {id}"), at);
+    // Keep fixed calendar fixtures above the search vitality floor as they age.
+    row.decay_rate = 0.0;
     edit(&mut row);
     Memories::new(store).insert(&row).unwrap();
 }
