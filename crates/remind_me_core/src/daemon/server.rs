@@ -534,6 +534,9 @@ mod tests {
 
         /// Answers `pong`, then the API key digest it was handed, if any.
         fn http(&self, stream: &mut TcpStream, client: &Fingerprint) -> io::Result<()> {
+            // The socket still carries the daemon's short poll timeout, which
+            // this one-shot read would treat as a failure.
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut request = [0u8; 4];
             stream.read_exact(&mut request)?;
             let key = settings::api_key_digest(client).unwrap_or("none");

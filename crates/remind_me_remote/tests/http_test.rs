@@ -165,7 +165,10 @@ async fn health_probe_is_unauthenticated_and_reveals_no_data() {
     let response = reqwest::get(format!("http://{addr}/health")).await.unwrap();
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body, json!({ "status": "ok" }));
+    assert_eq!(
+        body,
+        json!({ "status": "ok", "commit": remind_me_core::updater::BUILD_COMMIT })
+    );
 }
 
 #[tokio::test]
