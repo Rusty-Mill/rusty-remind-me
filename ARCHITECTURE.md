@@ -1,138 +1,31 @@
-# Architecture & System Design
+# Architecture
 
-This document details the architectural principles, data flow, mathematical scoring models, database schema, and crate boundaries of `rusty_remind_me`.
+## 1. Deployment model
 
----
+One server owns a SQLite node. Clients share the MCP contract. Multi-node replication was retired in [ADR 0032](docs/adr/0032-multi-node-sync-removed.md). The workspace consumes Rusty Mill libraries at one Git tag in [Cargo.toml](Cargo.toml).
 
-## 1. System Design Goals
-
-`rusty_remind_me` is designed as a **high-performance, zero-overhead persistent memory engine** for AI agents.
-
-Key Architectural Tenets:
-1. **Predictable Performance**: In-process, memory-mapped engine tables with an in-memory full-text index — no database server, no network hop — and zero runtime Garbage Collection pauses.
-2. **Minimal, Call-Site-Justified Dependencies**: No dependency is declared
-   speculatively. (This project once aspired to a "Rusty Mill" ecosystem of
-   shared crates — `rusty_tokio`, `rusty-db`, `rusty_json`, `rusty-search`,
-   `rusty_http`, and others — declared as path dependencies against a
-   monorepo that never existed at those paths; the workspace failed to load,
-   and not one source file actually called into any of them. They were
-   removed. See the "Rusty Mill ecosystem dependencies" comment in the
-   workspace `Cargo.toml` for the full account, and re-adopt one only at the
-   point it gains a real call site.)
-3. **Wire compatibility, not file sharing** (*replaced 2026-09-26*). This tenet used to be "Data Parity with `remind-me`": an identical SQLite v29 schema so the Python `remind_me` and this port could open the same `memory.db`. The Python reference is retired (ADR-0023), so the node's storage is its own. Multi-node sync, the last wire format it shared, was removed too (ADR-0032). The MCP tool names and signatures stay as they are, because clients rely on them, not because Python does.
-4. **Thread Safety**: Thread-safe store access through `Arc<Database>`, whose `store()` takes a `parking_lot::Mutex<()>` so one caller runs at a time while background threads share the engine tables (which lock per call) through a `SecondarySource`; safe for concurrent access from plain OS threads — the scheduler, folder watcher and promotion nudge are each `std::thread::Builder::spawn` loops, not `tokio` tasks; `remind_me_remote` is the one crate in this workspace that runs on `tokio` (§2).
-
----
-
-## 2. Workspace & Crate Boundaries
+## 2. Workspace and crate boundaries
 
 ```mermaid
 graph TD
-    CLI[remind_me_cli binary] --> MCP[remind_me_mcp protocol]
-    CLI --> API[remind_me_api REST server]
-    CLI --> REMOTE[remind_me_remote Streamable HTTP connector]
-    MCP --> CORE[remind_me_core]
-    API --> CORE
+    CLI[remind_me_cli] --> MCP[remind_me_mcp]
+    CLI --> API[remind_me_api]
+    CLI --> REMOTE[remind_me_remote]
+    CLI --> CORE[remind_me_core]
     REMOTE --> MCP
     REMOTE --> CORE
-    CORE --> SQLITE[SQLite store, memory.sqlite/, in-process]
-    CORE -.feature engine, import only.-> ENGINE[rusty_multimodal_db engine]
-    CORE -.read-only, copy only.-> LEGACY[old SQLite memory.db]
+    MCP --> CORE
+    API --> CORE
+    CORE --> DB[SQLite]
 ```
 
-Multi-node sync and its hub were removed (ADR-0032): one server holds one
-store.
+The CLI starts services and runs commands. MCP handles stdio and shared tool dispatch. Remote adapts those handlers to Streamable HTTP. The API serves the dashboard and REST endpoints. Its [route table](crates/remind_me_api/src/routes.rs) has exceptions including the calendar feed and [background compilation and distillation](crates/remind_me_api/src/lib.rs).
 
-### Crate Roles
-- **`remind_me_core`**: The domain core containing:
-  - The store: one repository per table group under `db/`, each a thin layer over its `db/engine/*` module (ADR-0023, ADR-0025); the tool-level operations in `db/queries.rs`.
-  - ACT-R Memory Vitality calculation engine (`vitality.rs`).
-  - Hybrid Search Engine & RRF rank fusion algorithm (`retrieval.rs`).
-  - Entity Knowledge Graph management (`entity.rs`).
-  - Markdown Wiki compilation (`wiki.rs`).
-  - Markdown directory import into the wiki (`wiki_import.rs`) — YAML front
-    matter parsing with per-field fallbacks, idempotent upsert on `slug`.
-  - Adapters for the optional features (`pdf_import.rs`, `image_import.rs`,
-    `audio_import.rs`, `cloud_backup.rs`, `ann_index.rs`, `reranker.rs`, and
-    `embedder.rs`'s `onnx_backend`), each behind its own Cargo feature and
-    off by default. They are ~5% of the crate but force all of it to
-    recompile per enabled feature; `docs/adr/0018` records why they stay
-    here anyway, and the triggers that should change that answer.
-  - This crate is by far the largest — roughly six times the next one — and
-    everything else in the workspace depends on it. That concentration is
-    the workspace's main structural liability; `docs/adr/0018` covers what
-    was considered and rejected, including splitting it by domain.
-- **`remind_me_mcp`**: The Model Context Protocol layer handling:
-  - Stdio JSON-RPC protocol loop (`initialize`, `tools/list`, `tools/call`).
-  - Input payload validation & error formatting.
-- **`remind_me_api`**: The REST API layer:
-  - Synchronous HTTP daemon hand-rolled on `std::net::TcpListener` — no
-    framework, not even `tokio` (matches this workspace's tenet 2: the
-    project's aspirational `rusty_http` dependency was never real; see
-    above).
-  - Routes span far beyond `/health`. `crates/remind_me_api/src/routes.rs`'s
-    `ROUTES` table is the current, authoritative route inventory — this
-    document does not duplicate it for the same reason §5 stopped duplicating
-    the schema DDL. What the table covers, by family rather than by route:
-    memories (CRUD, search, bulk operations), entities and graph traversal,
-    the wiki (read, search, load, write, delete, compile, schema, status),
-    reminders, saved searches, the daily digest, subsystem status, memory
-    version history, stats/vitality/analytics-trend reporting, import/export,
-    and the health/metrics/manifest/dashboard endpoints.
-  - The write surface is wider than memories, which is why the families are
-    worth naming here at all: the wiki, reminders and saved searches are all
-    mutable over HTTP. Every mutating method (`POST`/`PUT`/`PATCH`/`DELETE`)
-    is refused with 401 while `REMIND_ME_API_KEY` is unset, so growing that
-    surface never defaults open. `crates/remind_me_api/src/lib.rs`'s module
-    doc is the authoritative statement of the auth posture — including what
-    happens once a key *is* set, the `/health` carve-out, and read-scoped
-    keys — and is not restated here.
-- **`remind_me_cli`**: The unified CLI binary executable (`rusty-remind-me`) handling command line flags and subcommand dispatch (`server`, `api`, `remote`, `configure`, `add`, `search`, `get`, `entity`, `wiki-write`, `wiki-read`, `wiki-import`, `stats`).
-- **`remind_me_remote`**: The Streamable HTTP MCP connector, on `rusty_tokio` + `rusty_axum` + `rusty_mcp_server` (the one place this workspace takes on an async stack — every other crate stays synchronous, a deliberate boundary; see `crates/remind_me_remote/src/lib.rs`'s module doc):
-  - Secret-path/bearer auth (FT-05) and, when an issuer is configured, a hand-rolled OAuth 2.1 authorization server (FT-07, `docs/adr/0011`).
-  - `handler::describe` turns `remind_me_mcp::Handler` (synchronous) into a `rusty_mcp_server` server, whose HTTP handler runs each request on a blocking thread, rather than reimplementing tool/resource/prompt dispatch.
+Core owns domain rules, retrieval, storage and background work. [ADR 0018](docs/adr/0018-optional-features-stay-in-core-for-now.md) explains why optional adapters remain here.
 
----
+## 3. Request flow
 
-## 3. Core Data Flow
-
-### A. Write Path (`remind_me_add` / `add_memory`)
-```
-Input (MemoryAddInput)
-  │
-  ├──► Calculate Decay Rate (get_decay_rate based on category)
-  ├──► Calculate Type Prior (get_type_prior) & Source Prior (get_source_prior)
-  ├──► Compute Initial Vitality Score (calculate_vitality)
-  ├──► Generate Unique Memory ID (UUID v4: mem_...)
-  │
-  ▼
-Engine store (`memories` table, `db::engine::memories`)
-  │
-  └──► one journal batch with the row
-         │
-         ▼
-       the full-text index, the tag index, and the sync outbox entry
-```
-
-### B. Read & Search Path (`remind_me_search` / `search_memories`)
-```
-Search Input (MemorySearchInput query, category, limit, min_vitality)
-  │
-  ├──► Query Shape Heuristic Router (looks_keyword_shaped, looks_semantic_shaped, looks_temporal_shaped)
-  ├──► RRF Weight Selection (choose_rrf_weights)
-  │
-  ├──► Execute the engine's full-text query (BM25 ranking, FTS5-compatible)
-  ├──► Filter Dormant Memories (vitality < 0.05 or min_vitality threshold)
-  │
-  ├──► Execute Reciprocal Rank Fusion (rank_rrf) over five signals (§4B)
-  │
-  ├──► Trim by Token Budget (trim_by_token_budget)
-  │
-  ▼
-Returned Search Results (Vec<MemorySearchResult>)
-```
-
----
+Adapters parse client input and call core operations. For a write, the memory repository applies domain rules and delegates persistence to the SQLite implementation. For search, [retrieval](crates/remind_me_core/src/retrieval.rs) combines text matches and optional semantic candidates before ranking. The adapter renders the result in the requested format.
 
 ## 4. Mathematical Models
 
@@ -165,69 +58,10 @@ same reason §5 stopped reproducing the schema DDL.
 
 ## 5. Storage
 
-The node's store is SQLite, one `remind_me.sqlite3` in `memory.sqlite/`. The
-engine store and its code (`db/engine/`, the `rusty_multimodal_db_engine`
-crate) were removed on 2026-12-22 (card #1756 phase H, D1226, D1228). Each
-table group has a repository under `crates/remind_me_core/src/db/`
-(`memories.rs`, `entities.rs`, `outbox.rs`, `wiki.rs`, …) that callers reach
-through a `Store` handle and a port trait with a SQLite adapter (ADR-0035).
-The rest of this section, and mentions of `db/engine/` elsewhere in this
-file and in module docs, describe the retired engine and are kept as history
-(its positional records, journal and undo log do not exist in SQLite).
+[Database::open](crates/remind_me_core/src/db/mod.rs) resolves the configured locator to the SQLite directory. By default it opens an existing store or creates one only when the SQLite directory, legacy file and engine directory are all absent. Incomplete or legacy-only layouts fail closed. See [path precedence](docs/operations/storage.md) and [recovery](docs/backup-restore.md).
 
-Derived data — the memories' full-text index and tag index, the wiki's
-full-text index — is rebuilt from the records at open and kept in step by
-every write; nothing durable depends on it. Writes that must land together
-travel as one journal batch (`node.journal`), and an importer's page of
-writes is one page with an undo log (`node.undo`), so a crash leaves all of
-a page or none of it.
+Each table group has a repository and a backend interface ([ADR 0035](docs/adr/0035-storage-port-one-trait-per-table-group.md)). Follow a memory write from [the repository](crates/remind_me_core/src/db/memories.rs) through [the backend](crates/remind_me_core/src/db/backend.rs) to [SQLite](crates/remind_me_core/src/db/sqlite/memories.rs). Dialogs, artifacts and documents have separate SQLite files. [Backup](crates/remind_me_core/src/backup.rs) reports each package independently.
 
-The store is still located by the path of the old SQLite file: `memory.db`
-has its engine directory at `memory.engine` beside it. `db/legacy_sqlite.rs`
-is the one module that links SQLite, read-only: `Database::open` copies a
-`memory.db` beside which no engine directory exists onto the engine
-(`db/engine/copy.rs`), then never opens the file again, and the two
-foreign-file importers (`dbs_import.rs`, `mempalace_import.rs`) read other
-programs' SQLite databases through it (ADR-0023 §6).
+## 6. Concurrency
 
-### Where to look
-
-| For | Read |
-| --- | --- |
-| A table group's records and queries | `crates/remind_me_core/src/db/engine/<group>.rs` |
-| The repository callers use | `crates/remind_me_core/src/db/<group>.rs` |
-| What the schema looks like as columns | `db::testing::MEMORY_COLUMNS` for `memories`; the engine record of each group otherwise |
-| The schema version a copied `memory.db` may be at | `db::legacy_sqlite::{SCHEMA_VERSION, OLDEST_COPIED_VERSION}` |
-| How an old `memory.db` is copied | `db/engine/copy.rs`, with `tests/fixtures/legacy_store/` as its sources |
-
-### Notes that outlive the DDL
-
-`wiki_pages.slug` being the primary key is what makes `wiki-import`
-(`wiki_import.rs`) idempotent: `WikiIndex::upsert` upserts, so re-importing a
-regenerated directory revises pages in place. `content` stores the Markdown
-body *after* front matter — the fields front matter carries are columns here,
-so retaining them in the body would duplicate them and leak YAML into anything
-that renders the page.
-
----
-
-## 6. Concurrency & Thread Safety Model
-
-To allow safe concurrent access from the plain OS threads this workspace
-actually uses — CLI subcommand processes, the MCP stdio loop, and the
-scheduler/watcher/promotion-nudge background threads (each a
-`std::thread::Builder::spawn` loop, not a `tokio` task; see §1 tenet 4)
-— without lock contention or data races:
-- The `Database` struct holds its backend (the SQLite tables, in
-  production; the engine tables in an `engine` build; ADR-0035 step 6) behind an `Arc<BackendLock>` and a `parking_lot::Mutex<()>` that `store()` takes, so one tool call runs
-  at a time, as the SQLite connection's mutex once ordered them.
-  `parking_lot` rather than `std::sync::Mutex`: its `lock()` returns the
-  guard directly rather than a `LockResult`, since this codebase has no use
-  for poisoning semantics.
-- A background thread takes a `SecondarySource` instead and works on the
-  shared backend without that lock; the backend locks per call, and a
-  transaction (`db::backend::Transaction`, a page on the engine) makes every
-  other thread wait until an importer's batch is whole.
-- Durability is the engine's: records are memory-mapped files, cross-store
-  writes go through a redo journal that is fsync'd before it is applied, and
-  the directory lock (`node.lock`) keeps a second process out.
+A handle from `Database::store()` holds the database mutex until dropped. Keep that scope short and pass the handle through nested calls. Reacquiring it on the same thread can block. File-backed background work can use `secondary_source()` to share the backend without taking that outer mutex. Backend access has its own lock. Stop the daemon before checking an active node directly.
