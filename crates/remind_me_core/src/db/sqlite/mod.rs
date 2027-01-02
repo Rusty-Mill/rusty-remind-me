@@ -237,9 +237,12 @@ impl SqliteTables {
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut sidecar = file.clone().into_os_string();
             sidecar.push(suffix);
-            if Path::new(&sidecar).exists() {
+            // Immutable reads ignore recovery files. Only an explicit NotFound
+            // proves absence; never follow a dangling link or swallow I/O errors.
+            if !matches!(std::fs::symlink_metadata(&sidecar), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
                 return Err(StoreError::Invalid(format!(
-                    "{} exists beside the store: it is open, crashed or not checkpointed, and \
+                    "{} may exist beside the store: it is open, crashed or not checkpointed, and \
                      a read-only node will not read it without changing it. Stop the writer \
                      or use a backup copy",
                     Path::new(&sidecar).display()
