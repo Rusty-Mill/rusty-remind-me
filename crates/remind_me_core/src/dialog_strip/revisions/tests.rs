@@ -342,6 +342,13 @@ fn backup_must_reopen_and_match_even_when_revision_counts_agree() {
     fs::copy(source.join(sqlite::FILE), copy.join(sqlite::FILE)).unwrap();
     assert!(check_backup_revisions(&store, &copy, &approved).is_ok());
     assert!(check_backup_revisions(&store, &copy, "stale").is_err());
+    #[cfg(unix)]
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = copy.join(format!("{}{suffix}", sqlite::FILE));
+        std::os::unix::fs::symlink("missing-target", &sidecar).unwrap();
+        assert!(check_backup_revisions(&store, &copy, &approved).is_err());
+        fs::remove_file(sidecar).unwrap();
+    }
     let (other_dir, other) = fixture();
     seed(&other.store(), "d", "fake");
     add(&other.store(), "d", "fake", "{}");
