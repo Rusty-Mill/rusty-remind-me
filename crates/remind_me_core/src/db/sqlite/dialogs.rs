@@ -59,8 +59,33 @@ impl SqliteDialogs {
         Self::with_schema(Connection::open_in_memory().map_err(sqlite_error)?)
     }
 
-    /// Open an existing dialog file read-only: a backup package or a
-    /// restored copy being checked. Nothing is created or changed.
+    /// For a closed, checkpointed offline copy only. The caller must keep
+    /// writers away for the whole read: immutable SQLite takes no locks and
+    /// ignores journals. Fail closed even on dangling or inaccessible sidecars.
+    pub(crate) fn open_closed_copy(file: &Path) -> Result<Self> {
+        if file.to_str().is_none() || !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(StoreError::Invalid(
+                "expected a regular UTF-8 dialog file path".into(),
+            ));
+        }
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = file.as_os_str().to_owned();
+            sidecar.push(suffix);
+            if !matches!(std::fs::symlink_metadata(sidecar), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(StoreError::Invalid(format!(
+                    "cannot rule out {suffix} beside the offline dialog copy"
+                )));
+            }
+        }
+        let uri = format!("file:{}?immutable=1", super::uri_path(file));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(uri, flags).map_err(sqlite_error)?;
+        Ok(Self { conn })
+    }
+
+    /// Open an existing dialog file read-only. SQLite may create WAL or SHM
+    /// sidecars; use `open_closed_copy` for a quiescent offline check.
     ///
     /// # Errors
     ///
