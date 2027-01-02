@@ -52,6 +52,32 @@ fn add(store: &Store<'_>, id: &str, body: &str, metadata: &str) -> i64 {
 }
 
 #[test]
+fn closed_dialog_copy_remains_sidecar_free_and_existing_sidecars_block_reads() {
+    let (_dir, db) = fixture();
+    let store = db.store();
+    seed(&store, "d", "full");
+    add(&store, "d", "full", "{}");
+    let dir = store_dir(&store).unwrap();
+    let sidecars =
+        ["-wal", "-shm", "-journal"].map(|suffix| dir.join(format!("{DIALOGS_FILE}{suffix}")));
+    let clean = || assert!(sidecars.iter().all(|p| !p.exists()));
+    clean();
+    let report = plan(&store).unwrap();
+    clean();
+    let resume = || reconcile(&store, &report.inventory, &report.inventory_digest, "op");
+    resume().unwrap();
+    clean();
+    for path in &sidecars {
+        fs::write(path, b"not checkpointed").unwrap();
+        assert!(plan(&store).is_err());
+        assert!(resume().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"not checkpointed");
+        fs::remove_file(path).unwrap();
+        clean();
+    }
+}
+
+#[test]
 fn read_only_sorted_inventory_binds_ids_hashes_byte_lengths_and_class() {
     let (_dir, db) = fixture();
     let store = db.store();
@@ -76,9 +102,12 @@ fn read_only_sorted_inventory_binds_ids_hashes_byte_lengths_and_class() {
     );
     assert_eq!(report.would_free_bytes, 10);
     let hash = content_key(body.as_bytes());
+    let metadata_hash = content_key(b"{}");
     let expected: String = [a, b]
         .iter()
-        .map(|rid| format!("[{rid},\"a\\tquote\",\"{hash}\",5,\"{hash}\",\"equal\"]\n"))
+        .map(|rid| {
+            format!("[{rid},\"a\\tquote\",\"{hash}\",5,\"{hash}\",\"equal\",\"{metadata_hash}\"]\n")
+        })
         .collect();
     assert_eq!(report.inventory, expected);
     assert_eq!(report.inventory_digest, content_key(expected.as_bytes()));
@@ -86,12 +115,49 @@ fn read_only_sorted_inventory_binds_ids_hashes_byte_lengths_and_class() {
     assert_eq!(Revisions::new(&store).list(id, usize::MAX).unwrap(), before);
 }
 #[test]
-fn prefix_and_other_are_reported_but_block_the_whole_plan() {
+fn verified_prefix_is_covered_but_other_blocks_the_whole_plan() {
     let (_dir, db) = fixture();
     let store = db.store();
     seed(&store, "d", "éclair");
     add(&store, "d", "éclair", "{}");
     let prefix = add(&store, "d", "é", "{}");
+    let covered = plan(&store).unwrap();
+    assert!(covered.refusals.is_empty());
+    assert_eq!(covered.would_free_bytes, 9);
+    assert!(covered.inventory.contains("\"prefix\""));
+    let entry: Entry = serde_json::from_str(covered.inventory.lines().last().unwrap()).unwrap();
+    let row = Revisions::new(&store)
+        .revision("d", prefix)
+        .unwrap()
+        .unwrap();
+    let mut blank = row.clone();
+    blank.metadata = entry.stamped_metadata(&row, "op", "now").unwrap();
+    blank.content.clear();
+    assert_eq!(entry.restored(&blank, "op", "éclair").unwrap(), row);
+    assert!(entry.restored(&blank, "op", "éclaiX").is_err());
+    assert!(entry.restored(&blank, "op", "é").is_err());
+    assert_eq!(
+        reconcile(&store, &covered.inventory, &covered.inventory_digest, "op")
+            .unwrap()
+            .original
+            .len(),
+        2
+    );
+    let (_partial_dir, partial) = fixture();
+    seed(&partial.store(), "d", "éclair");
+    add(&partial.store(), "d", "éclair", "{}");
+    add(&partial.store(), "d", "", &blank.metadata);
+    assert_eq!(
+        reconcile(
+            &partial.store(),
+            &covered.inventory,
+            &covered.inventory_digest,
+            "op"
+        )
+        .unwrap()
+        .blanked,
+        [prefix]
+    );
     let other = add(&store, "d", "clair", "{}");
     let report = plan(&store).unwrap();
     assert_eq!(
@@ -108,7 +174,7 @@ fn prefix_and_other_are_reported_but_block_the_whole_plan() {
             bytes: 5
         }
     );
-    assert_eq!(report.refusals[&prefix], Reason::PrefixPending);
+    assert!(!report.refusals.contains_key(&prefix));
     assert_eq!(report.refusals[&other], Reason::Other);
     assert_eq!(report.would_free_bytes, 0);
     assert!(report.inventory.is_empty());
@@ -217,6 +283,36 @@ fn preflight_rejects_stale_approval_non_primary_and_unknown_or_low_space() {
 }
 #[test]
 #[cfg(unix)]
+fn backup_is_bound_to_inventory_even_if_a_later_source_read_matches_the_copy() {
+    let (_dir, db) = fixture();
+    let store = db.store();
+    seed(&store, "d", "full");
+    add(&store, "d", "fu", "{}");
+    let approved = plan(&store).unwrap();
+    // Both a late source read and the backup could now show the same
+    // changed row. Only the original approval is authoritative.
+    for (id, text, metadata, shift) in [
+        ("d", "fu", "{}", false),
+        ("d", "fx", "{}", false),
+        ("d", "full", "{}", false),
+        ("d", "fu", "{ }", false),
+        ("other", "fu", "{}", false),
+        ("d", "fu", "{}", true),
+    ] {
+        let (_copy_dir, copy) = fixture();
+        let copy = copy.store();
+        seed(&copy, id, "full");
+        if shift {
+            add(&copy, id, "", "{}");
+        }
+        add(&copy, id, text, metadata);
+        let matches = id == "d" && text == "fu" && metadata == "{}" && !shift;
+        assert_eq!(verify_inventory_rows(&copy, &approved).is_ok(), matches);
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn backup_must_reopen_and_match_even_when_revision_counts_agree() {
     use crate::db::{sqlite, store_kind::sqlite_dir};
     let (dir, db) = fixture();
@@ -262,7 +358,15 @@ fn proposed_stamp_and_inverse_round_trip_raw_metadata_and_refuse_foreign_or_dama
         let rid = add(&store, "d", "café", metadata);
         let row = Revisions::new(&store).revision("d", rid).unwrap().unwrap();
         let hash = content_key(row.content.as_bytes());
-        let entry = Entry(rid, "d".into(), hash.clone(), 5, hash, Coverage::Equal);
+        let entry = Entry(
+            rid,
+            "d".into(),
+            hash.clone(),
+            5,
+            hash,
+            Coverage::Equal,
+            content_key(metadata.as_bytes()),
+        );
         let mut escaped = row.clone();
         escaped.metadata = entry.stamped_metadata(&row, "quoted\"op", "now").unwrap();
         escaped.content.clear();
@@ -283,6 +387,34 @@ fn proposed_stamp_and_inverse_round_trip_raw_metadata_and_refuse_foreign_or_dama
         );
     }
 }
+#[test]
+fn metadata_only_replacements_in_original_and_stamped_rows_break_approval() {
+    let (_dir, db) = fixture();
+    let store = db.store();
+    seed(&store, "d", "full");
+    let a = add(&store, "d", "full", r#"{"v":1}"#);
+    let b = add(&store, "d", "full", r#"{"v":1}"#);
+    let report = plan(&store).unwrap();
+    let entry: Entry = serde_json::from_str(report.inventory.lines().last().unwrap()).unwrap();
+    let original = Revisions::new(&store).revision("d", b).unwrap().unwrap();
+    let stamp = entry.stamped_metadata(&original, "op", "now").unwrap();
+    let (_copy_dir, copy) = fixture();
+    let copy = copy.store();
+    seed(&copy, "d", "full");
+    add(&copy, "d", "full", r#"{"v":2}"#);
+    add(&copy, "d", "", &stamp.replace("\"v\":1", "\"v\":2"));
+    let status = reconcile(&copy, &report.inventory, &report.inventory_digest, "op").unwrap();
+    assert_eq!(status.conflicts, [a, b]);
+    let (_changed_dir, changed) = fixture();
+    seed(&changed.store(), "d", "full");
+    add(&changed.store(), "d", "full", r#"{"v":1 }"#);
+    add(&changed.store(), "d", "full", r#"{"v":1}"#);
+    assert_ne!(
+        plan(&changed.store()).unwrap().inventory_digest,
+        report.inventory_digest
+    );
+}
+
 #[test]
 fn reconcile_uses_the_saved_inventory_after_a_partial_batch() {
     let (_dir, db) = fixture();

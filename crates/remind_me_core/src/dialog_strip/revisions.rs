@@ -1,5 +1,7 @@
 //! Offline revision inventory (#1909). Internal until the CLI and history
 //! port changes have their separate approval. No back door around the port.
+//! Use only with a quiescent offline copy. The caller supplies the open
+//! memory store and must exclude writers to both stores throughout.
 
 use super::RevisionText as Total;
 use super::{checked_blob, CheckedBlob, Mode};
@@ -19,7 +21,6 @@ enum Reason {
     NoStoreRow,
     BlobMissing,
     BlobMismatch,
-    PrefixPending,
     Other,
 }
 
@@ -56,7 +57,7 @@ fn metadata_refusal(raw: &str) -> Option<Reason> {
 /// JSON escaping makes even a tab or newline in a memory id unambiguous.
 pub(crate) fn plan(store: &Store<'_>) -> Result<Report> {
     let dir = store_dir(store)?;
-    let dialogs = SqliteDialogs::open_read_only(&dir.join(DIALOGS_FILE))?;
+    let dialogs = SqliteDialogs::open_closed_copy(&dir.join(DIALOGS_FILE))?;
     let blobs = BlobStore::new(dir.join("blobs"));
     let history = Revisions::new(store);
     let mut report = Report::default();
@@ -72,7 +73,10 @@ pub(crate) fn plan(store: &Store<'_>) -> Result<Report> {
             Some(record) => match checked_blob(&blobs, &record)? {
                 CheckedBlob::Missing => Err(Reason::BlobMissing),
                 CheckedBlob::Mismatch => Err(Reason::BlobMismatch),
-                CheckedBlob::Verified(body) => Ok((record.body_hash, body)),
+                CheckedBlob::Verified(body) if std::str::from_utf8(&body).is_ok() => {
+                    Ok((record.body_hash, body))
+                }
+                CheckedBlob::Verified(_) => Err(Reason::BlobMismatch),
             },
         };
         for rev in revisions {
@@ -85,17 +89,21 @@ pub(crate) fn plan(store: &Store<'_>) -> Result<Report> {
             };
             let text = rev.content.as_bytes();
             let len = text.len() as u64;
-            let (total, refusal) = if text == body {
-                (&mut report.equal, None)
+            let (total, coverage) = if text == body {
+                (&mut report.equal, Some(Coverage::Equal))
             } else if body.starts_with(text) {
-                // Classify independently of permission to discard a prefix.
-                (&mut report.prefix, Some(Reason::PrefixPending))
+                // Earlier recaptures can be shorter than the final dialog (D1281).
+                (&mut report.prefix, Some(Coverage::Prefix))
             } else {
-                (&mut report.other, Some(Reason::Other))
+                (&mut report.other, None)
             };
             total.revisions += 1;
             total.bytes += len;
-            if let Some(reason) = refusal.or_else(|| metadata_refusal(&rev.metadata)) {
+            let Some(coverage) = coverage else {
+                report.refusals.insert(rev.id, Reason::Other);
+                continue;
+            };
+            if let Some(reason) = metadata_refusal(&rev.metadata) {
                 report.refusals.insert(rev.id, reason);
                 continue;
             }
@@ -105,7 +113,8 @@ pub(crate) fn plan(store: &Store<'_>) -> Result<Report> {
                 content_key(text),
                 len,
                 hash.clone(),
-                Coverage::Equal,
+                coverage,
+                content_key(rev.metadata.as_bytes()),
             ));
         }
     }
@@ -113,7 +122,7 @@ pub(crate) fn plan(store: &Store<'_>) -> Result<Report> {
     if !report.refusals.is_empty() {
         return Ok(report);
     }
-    report.would_free_bytes = report.equal.bytes;
+    report.would_free_bytes = report.equal.bytes + report.prefix.bytes;
     rows.sort_unstable_by_key(|row| row.0);
     for row in rows {
         let line = serde_json::to_string(&row).map_err(|e| StoreError::Engine(e.to_string()))?;
@@ -213,10 +222,11 @@ pub(crate) fn check_backup_revisions(
         None,
     )?;
     let copy = copy.store();
-    approved_plan(source, approved)?;
+    let report = approved_plan(source, approved)?;
+    // A second source read could agree with a changed backup but no longer
+    // with the approved rows. Independently bind the copy to the inventory.
+    let copies = verify_inventory_rows(&copy, &report)?;
     let originals = store_dialogs(source)?;
-    let copies: std::collections::HashSet<_> =
-        store_dialogs(&copy)?.into_iter().map(|m| m.id).collect();
     if originals.len() != copies.len() {
         return Err(StoreError::Invalid("backup dialog count differs".into()));
     }
@@ -235,17 +245,43 @@ pub(crate) fn check_backup_revisions(
     Ok(())
 }
 
-/// Only equal rows are currently eligible. Do not deserialize an unapproved
-/// class from an inventory even if it has a valid digest.
+/// No source handle here: every approved pair must exist in the copy under
+/// a live store dialog with the original byte length, text and metadata hashes.
+#[cfg(unix)]
+fn verify_inventory_rows(
+    copy: &Store<'_>,
+    report: &Report,
+) -> Result<std::collections::HashSet<String>> {
+    let dialogs: std::collections::HashSet<_> =
+        store_dialogs(copy)?.into_iter().map(|m| m.id).collect();
+    let saved = Revisions::new(copy);
+    for line in report.inventory.lines() {
+        let entry: Entry = serde_json::from_str(line)
+            .map_err(|_| StoreError::Invalid("invalid revision inventory line".into()))?;
+        let Entry(id, ref memory, ..) = entry;
+        if !dialogs.contains(memory)
+            || !saved
+                .revision(memory, id)?
+                .is_some_and(|row| entry.matches_original(&row))
+        {
+            return Err(entry.mismatch());
+        }
+    }
+    Ok(dialogs)
+}
+
+/// The only two reversible classes. `other` is never an inventory entry.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Coverage {
     Equal,
+    Prefix,
 }
 
-/// Wire order: revision id, memory id, text hash, byte length, blob hash, class.
+/// Wire order: revision id, memory id, text hash, byte length, blob hash,
+/// class, raw original metadata hash. Even whitespace must round-trip.
 #[derive(Serialize, Deserialize)]
-struct Entry(i64, String, String, u64, String, Coverage);
+struct Entry(i64, String, String, u64, String, Coverage, String);
 
 #[derive(Serialize, Deserialize)]
 struct Stamp {
@@ -265,11 +301,22 @@ impl Entry {
     }
 
     fn matches_text(&self, text: &str) -> bool {
-        let Self(_, _, hash, bytes, blob, Coverage::Equal) = self;
-        !text.is_empty()
-            && text.len() as u64 == *bytes
-            && hash == blob
-            && content_key(text.as_bytes()) == *hash
+        let Self(_, _, hash, bytes, ..) = self;
+        !text.is_empty() && text.len() as u64 == *bytes && content_key(text.as_bytes()) == *hash
+    }
+
+    fn covered_text<'a>(&self, body: &'a str) -> Option<&'a str> {
+        let Self(_, _, _, bytes, blob, class, _) = self;
+        if content_key(body.as_bytes()) != *blob {
+            return None;
+        }
+        let len = usize::try_from(*bytes).ok()?;
+        let text = match class {
+            Coverage::Equal if len == body.len() => body,
+            Coverage::Prefix if len < body.len() => body.get(..len)?,
+            _ => return None,
+        };
+        self.matches_text(text).then_some(text)
     }
 
     // Prefix exactly these fields inside the original object. Re-serializing
@@ -289,8 +336,14 @@ impl Entry {
         Ok(json[1..json.len() - 1].to_owned())
     }
 
+    fn matches_original(&self, row: &Tracked) -> bool {
+        self.matches_text(&row.content)
+            && content_key(row.metadata.as_bytes()) == self.6
+            && metadata_refusal(&row.metadata).is_none()
+    }
+
     fn stamped_metadata(&self, row: &Tracked, op: &str, at: &str) -> Result<String> {
-        if !self.matches_text(&row.content) || metadata_refusal(&row.metadata).is_some() {
+        if !self.matches_original(row) {
             return Err(self.mismatch());
         }
         let (start, rest) = row
@@ -306,9 +359,10 @@ impl Entry {
     }
 
     fn restored(&self, row: &Tracked, op: &str, body: &str) -> Result<Tracked> {
-        if !row.content.is_empty() || !self.matches_text(body) {
+        if !row.content.is_empty() {
             return Err(self.mismatch());
         }
+        let text = self.covered_text(body).ok_or_else(|| self.mismatch())?;
         let stamp: Stamp = serde_json::from_str(&row.metadata).map_err(|_| self.mismatch())?;
         let (start, rest) = row
             .metadata
@@ -320,7 +374,7 @@ impl Entry {
         let rest = rest.strip_prefix(',').unwrap_or(rest);
         let mut original = row.clone();
         original.metadata = format!("{start}{{{rest}");
-        original.content = body.to_owned();
+        original.content = text.to_owned();
         if self.stamped_metadata(&original, op, &stamp.stripped_at)? != row.metadata {
             return Err(self.mismatch());
         }
@@ -354,7 +408,7 @@ pub(crate) fn reconcile(
         ));
     }
     let dir = store_dir(store)?;
-    let dialogs = SqliteDialogs::open_read_only(&dir.join(DIALOGS_FILE))?;
+    let dialogs = SqliteDialogs::open_closed_copy(&dir.join(DIALOGS_FILE))?;
     let blobs = BlobStore::new(dir.join("blobs"));
     let history = Revisions::new(store);
     let live: std::collections::HashSet<_> =
@@ -364,7 +418,7 @@ pub(crate) fn reconcile(
     for line in inventory.lines() {
         let entry: Entry = serde_json::from_str(line)
             .map_err(|_| StoreError::Invalid("invalid revision inventory line".into()))?;
-        let Entry(id, ref memory, _, _, ref hash, _) = entry;
+        let Entry(id, ref memory, _, _, ref hash, ..) = entry;
         if previous.is_some_and(|last| last >= id) {
             return Err(entry.mismatch());
         }
@@ -383,9 +437,8 @@ pub(crate) fn reconcile(
         let body = std::str::from_utf8(&bytes).map_err(|_| entry.mismatch())?;
         match history.revision(memory, id)? {
             Some(row)
-                if row.content == body
-                    && entry.matches_text(body)
-                    && metadata_refusal(&row.metadata).is_none() =>
+                if entry.covered_text(body) == Some(row.content.as_str())
+                    && entry.matches_original(&row) =>
             {
                 status.original.push(id)
             }
