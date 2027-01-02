@@ -144,7 +144,7 @@ pub(crate) struct Space {
 
 /// Rebuild only for a *new* operation, never to resume one. Passing this
 /// gate permits backup preflight, not a mutation.
-#[allow(dead_code)] // Pending the separately gated writer.
+#[allow(dead_code)] // Recovery publication is Linux-only.
 pub(crate) fn before_backup(
     store: &Store<'_>,
     mode: Mode,
@@ -193,7 +193,7 @@ fn check_space(space: Option<Space>) -> Result<()> {
 /// for each live store dialog, including blank revisions and raw metadata,
 /// not just counts. This does not attest to the rest of the database or
 /// replace independent backup publication and durability checks.
-#[allow(dead_code)] // Pending the separately gated writer.
+#[allow(dead_code)] // Recovery publication is Linux-only.
 #[cfg(unix)]
 pub(crate) fn check_backup_revisions(
     source: &Store<'_>,
@@ -225,7 +225,7 @@ pub(crate) fn check_backup_revisions(
     let report = approved_plan(source, approved)?;
     // A second source read could agree with a changed backup but no longer
     // with the approved rows. Independently bind the copy to the inventory.
-    let copies = verify_inventory_rows(&copy, &report)?;
+    let copies = verify_inventory_rows(&copy, &report.inventory)?;
     let originals = store_dialogs(source)?;
     if originals.len() != copies.len() {
         return Err(StoreError::Invalid("backup dialog count differs".into()));
@@ -250,12 +250,12 @@ pub(crate) fn check_backup_revisions(
 #[cfg(unix)]
 fn verify_inventory_rows(
     copy: &Store<'_>,
-    report: &Report,
+    inventory: &str,
 ) -> Result<std::collections::HashSet<String>> {
     let dialogs: std::collections::HashSet<_> =
         store_dialogs(copy)?.into_iter().map(|m| m.id).collect();
     let saved = Revisions::new(copy);
-    for line in report.inventory.lines() {
+    for line in inventory.lines() {
         let entry: Entry = serde_json::from_str(line)
             .map_err(|_| StoreError::Invalid("invalid revision inventory line".into()))?;
         let Entry(id, ref memory, ..) = entry;
@@ -452,6 +452,12 @@ pub(crate) fn reconcile(
     }
     Ok(status)
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) mod recovery;
 
 #[cfg(test)]
 mod tests;

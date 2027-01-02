@@ -6,7 +6,7 @@ use crate::Database;
 use std::fs;
 use std::path::PathBuf;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -14,14 +14,14 @@ impl Drop for Fixture {
     }
 }
 
-fn fixture() -> (Fixture, Database) {
+pub(super) fn fixture() -> (Fixture, Database) {
     let dir = std::env::temp_dir().join(format!("revstrip-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
     let db = Database::create_sqlite(&dir.join("fixture.db")).unwrap();
     (Fixture(dir), db)
 }
 
-fn seed(store: &Store<'_>, id: &str, body: &str) -> PathBuf {
+pub(super) fn seed(store: &Store<'_>, id: &str, body: &str) -> PathBuf {
     let mut memory = NewMemory::new(id, "", "now");
     memory.category = DIALOG_CATEGORY.into();
     memory.metadata = serde_json::json!({"dialog_store":true});
@@ -42,7 +42,7 @@ fn seed(store: &Store<'_>, id: &str, body: &str) -> PathBuf {
     path
 }
 
-fn add(store: &Store<'_>, id: &str, body: &str, metadata: &str) -> i64 {
+pub(super) fn add(store: &Store<'_>, id: &str, body: &str, metadata: &str) -> i64 {
     let history = Revisions::new(store);
     let mut row = history.current(id).unwrap().unwrap();
     row.content = body.into();
@@ -307,7 +307,10 @@ fn backup_is_bound_to_inventory_even_if_a_later_source_read_matches_the_copy() {
         }
         add(&copy, id, text, metadata);
         let matches = id == "d" && text == "fu" && metadata == "{}" && !shift;
-        assert_eq!(verify_inventory_rows(&copy, &approved).is_ok(), matches);
+        assert_eq!(
+            verify_inventory_rows(&copy, &approved.inventory).is_ok(),
+            matches
+        );
     }
 }
 
