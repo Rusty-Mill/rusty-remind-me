@@ -94,6 +94,79 @@ fn torn_or_foreign_package_never_publishes_a_restore() {
 }
 
 #[test]
+fn retry_verifies_existing_backup_without_probing_for_a_second_copy() {
+    let (dir, path, digest) = closed();
+    let receipt = prepare(&path, Mode::Primary, &digest).unwrap();
+    let backup = receipt.backup(&path, Mode::Primary).unwrap();
+    let count = entries(&dir.0);
+    let retry = |mode| receipt.backup_with_probe(&path, mode, |_| panic!("no allocation on retry"));
+    assert_eq!(retry(Mode::Primary).unwrap(), backup);
+    assert!(retry(Mode::Shadow).is_err());
+    let wal = sqlite_dir(&path).join(format!("{FILE}-wal"));
+    fs::write(&wal, b"pending").unwrap();
+    assert!(retry(Mode::Primary).is_err());
+    fs::remove_file(&wal).unwrap();
+    let state = receipt.state(&backup);
+    fs::remove_file(&state).unwrap();
+    write_new(&state, &b"bad"[..]).unwrap();
+    assert!(retry(Mode::Primary).is_err());
+    assert_eq!(entries(&dir.0), count);
+}
+
+#[test]
+fn publication_rejects_unexpected_stage_permissions_before_rename() {
+    let (dir, _db) = fixture();
+    let dest = dir.0.join("not-published");
+    let stage = stage_in(&dir.0).unwrap();
+    let file = stage.join(FILE);
+    write_new(&file, &b"fixture"[..]).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(publish(&stage, &dest, 1).is_err());
+    assert!(!dest.exists());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(publish(&stage, &dest, 1).is_err());
+    assert!(!dest.exists());
+    assert!(stage.exists());
+}
+
+#[test]
+fn restrictive_umask_still_publishes_restartable_private_copies() {
+    // Build the disposable input before changing the mask in a child process.
+    // Never change the test runner's umask, even temporarily.
+    const CHILD: &str = "REVSTRIP_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let receipt: Receipt = serde_json::from_reader(io::stdin().lock()).unwrap();
+        let dir = std::env::current_dir().unwrap();
+        let path = dir.join("fixture.db");
+        let backup = receipt.backup(&path, Mode::Primary).unwrap();
+        assert!(published(&backup, 3).unwrap());
+        let restored = receipt.restore(&dir).unwrap();
+        assert!(published(&restored, 1).unwrap());
+        assert_eq!(receipt.backup(&path, Mode::Primary).unwrap(), backup);
+        assert_eq!(receipt.restore(&dir).unwrap(), restored);
+        return;
+    }
+    let (dir, path, digest) = closed();
+    let receipt = prepare(&path, Mode::Primary, &digest).unwrap();
+    let name = std::thread::current().name().unwrap().to_owned();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "umask 0777 && exec \"$@\"", "child"])
+        .arg(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(name)
+        .current_dir(&dir.0)
+        .env(CHILD, "1")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &receipt).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(published(&receipt.package(&dir.0).unwrap(), 3).unwrap());
+    assert!(published(&dir.0.join(format!("recovered-{}.sqlite", receipt.op)), 1).unwrap());
+}
+
+#[test]
 fn missing_or_low_capacity_prevents_creating_any_staging_directory() {
     let (dir, path, digest) = closed();
     let receipt = prepare(&path, Mode::Primary, &digest).unwrap();
@@ -138,7 +211,7 @@ fn late_destination_and_same_length_corruption_are_never_adopted() {
     let dest = dir.0.join("appeared");
     fs::create_dir(&dest).unwrap();
     let inode = dest.metadata().unwrap().ino();
-    assert!(publish(&stage, &dest).is_err());
+    assert!(publish(&stage, &dest, 0).is_err());
     assert_eq!(dest.metadata().unwrap().ino(), inode);
     assert!(stage.is_dir());
     let backup = receipt.backup(&path, Mode::Primary).unwrap();

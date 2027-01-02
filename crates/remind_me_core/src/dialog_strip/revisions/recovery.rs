@@ -17,7 +17,7 @@ use crate::Database;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
@@ -93,12 +93,7 @@ fn available(dir: &Path) -> Result<u64> {
         .ok_or_else(|| invalid("invalid available bytes"))
 }
 
-fn source(
-    path: &Path,
-    mode: Mode,
-    approved: &str,
-    probe: impl FnOnce(&Path) -> Result<u64>,
-) -> Result<(Database, Report, u64)> {
+fn source(path: &Path) -> Result<(Database, u64)> {
     let parent = path.parent().ok_or_else(|| invalid("missing parent"))?;
     require_dir(parent)?;
     let dir = sqlite_dir(path);
@@ -107,8 +102,10 @@ fn source(
     if m.dev() != fs::metadata(parent).map_err(io_error(parent))?.dev() {
         return Err(invalid("source and backup must share a volume"));
     }
-    let bytes = m.len();
-    let free = probe(parent)?;
+    Ok((db, m.len()))
+}
+
+fn new_package(db: &Database, mode: Mode, approved: &str, bytes: u64, free: u64) -> Result<Report> {
     let report = before_backup(
         &db.store(),
         mode,
@@ -128,14 +125,16 @@ fn source(
         backup: package_bytes,
         available: free,
     }))?;
-    Ok((db, report, bytes))
+    Ok(report)
 }
 
 /// Prepare without writing. Pin the whole database as well as the approved
 /// rows: a change outside the revision inventory must not silently follow it.
 #[allow(dead_code)] // Not a public command.
 pub(crate) fn prepare(path: &Path, mode: Mode, approved: &str) -> Result<Receipt> {
-    let (_db, _, bytes) = source(path, mode, approved, available)?;
+    let (db, bytes) = source(path)?;
+    let parent = path.parent().ok_or_else(|| invalid("missing parent"))?;
+    new_package(&db, mode, approved, bytes, available(parent)?)?;
     Ok(Receipt {
         op: Uuid::new_v4().to_string(),
         inventory_digest: approved.into(),
@@ -152,11 +151,16 @@ fn write_new(path: &Path, mut input: impl Read) -> Result<()> {
         .open(path)
         .map_err(io_error(path))?;
     io::copy(&mut input, &mut out)
+        .and_then(|_| out.set_permissions(fs::Permissions::from_mode(0o400)))
         .and_then(|_| out.sync_all())
         .map_err(io_error(path))
 }
 
-fn publish(stage: &Path, dest: &Path) -> Result<()> {
+fn publish(stage: &Path, dest: &Path, expected_files: usize) -> Result<()> {
+    // Enforce the same permissions and layout on first publication and retry.
+    if !published(stage, expected_files)? {
+        return Err(invalid("missing recovery stage"));
+    }
     sync_dir(stage)?;
     rename_new(stage, dest)?;
     flush_parent(dest)
@@ -167,12 +171,12 @@ fn publish(stage: &Path, dest: &Path) -> Result<()> {
 fn published(dest: &Path, expected_files: usize) -> Result<bool> {
     match dest.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Ok(m) if m.is_dir() && m.mode() & 0o077 == 0 => {
+        Ok(m) if m.is_dir() && m.mode() & 0o7777 == 0o700 => {
             let entries = fs::read_dir(dest).map_err(io_error(dest))?;
             let mut count = 0;
             for entry in entries {
                 let path = entry.map_err(io_error(dest))?.path();
-                if regular(&path)?.mode() & 0o777 != 0o400 {
+                if regular(&path)?.mode() & 0o7777 != 0o400 {
                     return Err(invalid("unexpected recovery file permissions"));
                 }
                 count += 1;
@@ -192,6 +196,9 @@ fn stage_in(parent: &Path) -> Result<PathBuf> {
         .mode(0o700)
         .create(&stage)
         .map_err(io_error(&stage))?;
+    // Creation modes are filtered by umask. Repair only our fresh stage,
+    // never an existing package or another process's permissions.
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o700)).map_err(io_error(&stage))?;
     Ok(stage)
 }
 
@@ -257,17 +264,23 @@ impl Receipt {
     ) -> Result<PathBuf> {
         let parent = path.parent().ok_or_else(|| invalid("missing parent"))?;
         let dest = self.package(parent)?;
-        let (db, report, bytes) = source(path, mode, &self.inventory_digest, probe)?;
+        let (db, bytes) = source(path)?;
         let file = sqlite_dir(path).join(FILE);
         if bytes != self.bytes || digest(&file)? != self.database_digest {
             return Err(invalid("source changed"));
         }
         if published(&dest, 3)? {
+            // Nothing to allocate. Still require primary and recheck the
+            // approved source inventory inside check_backup_revisions.
+            if mode != Mode::Primary {
+                return Err(invalid("backup retry requires primary"));
+            }
             self.verify_package(&dest)?;
             check_backup_revisions(&db.store(), &dest, &self.inventory_digest)?;
             flush_parent(&dest)?;
             return Ok(dest);
         }
+        let report = new_package(&db, mode, &self.inventory_digest, bytes, probe(parent)?)?;
         let stage = stage_in(parent)?;
         write_new(
             &stage.join(FILE),
@@ -281,7 +294,7 @@ impl Receipt {
         if digest(&file)? != self.database_digest {
             return Err(invalid("source changed while copying"));
         }
-        publish(&stage, &dest)?;
+        publish(&stage, &dest, 3)?;
         self.verify_package(&dest)?;
         Ok(dest)
     }
@@ -313,7 +326,7 @@ impl Receipt {
             File::open(&file).map_err(io_error(&file))?,
         )?;
         self.verify_database(&stage, &inventory)?;
-        publish(&stage, &dest)?;
+        publish(&stage, &dest, 1)?;
         self.verify_database(&dest, &inventory)?;
         Ok(dest)
     }
