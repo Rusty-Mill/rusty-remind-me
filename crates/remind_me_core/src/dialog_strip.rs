@@ -41,6 +41,8 @@ use crate::Database;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod revisions;
+
 /// Rows stripped or restored per transaction.
 pub const BATCH: usize = crate::dialog_apply::BATCH;
 
@@ -121,21 +123,34 @@ enum Refusal {
     BodyDiffers,
 }
 
-/// Check `record`'s blob against itself and against `body` (D225).
-fn check_blob(blobs: &BlobStore, record: &DialogRecord, body: &str) -> Result<Option<Refusal>> {
+enum CheckedBlob {
+    Missing,
+    Mismatch,
+    Verified(Vec<u8>),
+}
+
+/// Share the size and hash checks, not the coverage policy: S2 always
+/// requires byte equality, even for a prefix of an intact blob.
+fn checked_blob(blobs: &BlobStore, record: &DialogRecord) -> Result<CheckedBlob> {
     let bytes = blobs
         .get(&record.body_hash)
         .map_err(|e| StoreError::Engine(format!("dialog blob of {}: {e}", record.id)))?;
     let Some(bytes) = bytes else {
-        return Ok(Some(Refusal::BlobMissing));
+        return Ok(CheckedBlob::Missing);
     };
     if bytes.len() as u64 != record.body_bytes || content_key(&bytes) != record.body_hash {
-        return Ok(Some(Refusal::BlobMismatch));
+        return Ok(CheckedBlob::Mismatch);
     }
-    if bytes != body.as_bytes() {
-        return Ok(Some(Refusal::BodyDiffers));
-    }
-    Ok(None)
+    Ok(CheckedBlob::Verified(bytes))
+}
+
+fn check_blob(blobs: &BlobStore, record: &DialogRecord, body: &str) -> Result<Option<Refusal>> {
+    Ok(match checked_blob(blobs, record)? {
+        CheckedBlob::Missing => Some(Refusal::BlobMissing),
+        CheckedBlob::Mismatch => Some(Refusal::BlobMismatch),
+        CheckedBlob::Verified(bytes) if bytes != body.as_bytes() => Some(Refusal::BodyDiffers),
+        CheckedBlob::Verified(_) => None,
+    })
 }
 
 /// Live store dialog rows of `store`, sensitive and quarantined ones too.
